@@ -1,7 +1,7 @@
-"""校验通用性能基线的指标、单位和优化方向，不换算或填补缺失字段。
+"""Validate performance baseline metric keys, units, and optimization direction without coercing missing fields.
 
-供 lite task.yaml 编译与标定汇总共同调用。
-示例：validate_performance_baseline(config["verifier"]["scoring"])
+Shared by task.yaml compilation and calibration aggregation.
+Example: validate_performance_baseline(config["verifier"]["scoring"])
 """
 
 from __future__ import annotations
@@ -21,29 +21,29 @@ INFER_UNITS = {
 
 
 def validate_performance_baseline(scoring: dict[str, Any]) -> dict[str, Any]:
-    """返回可直接进入测量报告的推理基线元数据。"""
+    """Return inference baseline metadata ready for measurement reports."""
     path = "verifier.scoring.performance_baseline"
     baseline = scoring.get("performance_baseline")
     if not isinstance(baseline, dict):
-        raise ValueError(f"{path} 必须是对象")
+        raise ValueError(f"{path} must be a mapping")
     kind = scoring.get("gate", {}).get("kind")
     if kind not in INFER_UNITS:
-        raise ValueError(f"{path} 未定义 gate.kind={kind!r} 的指标单位")
+        raise ValueError(f"{path} has no defined metric/unit for gate.kind={kind!r}")
     metric, unit, higher = "output_throughput", INFER_UNITS[kind], True
     for other_metric in {"output_throughput", "timed_steps_sec", "steps_per_hour"} - {metric}:
         if other_metric in baseline:
-            raise ValueError(f"{path} 应使用 {metric}，不能含 {other_metric}")
+            raise ValueError(f"{path} must use {metric} and cannot contain {other_metric}")
     value = baseline.get(metric)
     if type(value) not in (int, float) or not math.isfinite(value) or value <= 0:
-        raise ValueError(f"{path}.{metric} 必须为有限正数")
+        raise ValueError(f"{path}.{metric} must be a finite positive number")
     if baseline.get("unit") != unit:
-        raise ValueError(f"{path}.unit 必须为 {unit!r}，实际为 {baseline.get('unit')!r}")
+        raise ValueError(f"{path}.unit must be {unit!r}, got {baseline.get('unit')!r}")
     if baseline.get("higher_is_better") is not higher:
-        raise ValueError(f"{path}.higher_is_better 必须为布尔值 {higher}")
+        raise ValueError(f"{path}.higher_is_better must be boolean {higher}")
     extra = baseline.get("extra", {})
     if isinstance(extra, dict) and "unit" in extra and extra["unit"] != unit:
-        raise ValueError(f"{path}.extra.unit 与顶层 unit 不一致")
+        raise ValueError(f"{path}.extra.unit differs from top-level unit")
     result = {"metric": metric, "unit": unit, "higher_is_better": higher}
     if "timed_step_count" in baseline:
-        raise ValueError(f"{path}.timed_step_count 仅适用于训练总耗时")
+        raise ValueError(f"{path}.timed_step_count applies only to training wall-time baselines")
     return result

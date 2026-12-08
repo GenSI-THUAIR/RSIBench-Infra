@@ -160,7 +160,7 @@ class VideoOnlyProtocolTest(unittest.TestCase):
             receipt["runs"].pop()
             receipt_path.write_text(json.dumps(receipt))
             benchmark["calibration"]["sha256"] = video._sha256(receipt_path)
-            with self.assertRaisesRegex(ValueError, "缺重复"):
+            with self.assertRaisesRegex(ValueError, "Missing repeated baseline"):
                 video._load_video_pool(path, benchmark)
 
     def test_timed_pool_cannot_reuse_warmup_input(self) -> None:
@@ -170,7 +170,7 @@ class VideoOnlyProtocolTest(unittest.TestCase):
             benchmark = synthetic_benchmark()
             benchmark["warmup"] = {"prompt": "scene-a", "seed": 42}
             pool = write_pool(root, benchmark)
-            with self.assertRaisesRegex(ValueError, "不得复用 warmup"):
+            with self.assertRaisesRegex(ValueError, "cannot reuse warmup"):
                 video._load_video_pool(pool, benchmark)
 
     def test_negative_label_cannot_force_failure(self) -> None:
@@ -190,7 +190,7 @@ class VideoOnlyProtocolTest(unittest.TestCase):
             run["sha256"] = video._sha256(report_path)
             receipt_path.write_text(json.dumps(receipt))
             benchmark["calibration"]["sha256"] = video._sha256(receipt_path)
-            with self.assertRaisesRegex(ValueError, "负控未被指标拒绝"):
+            with self.assertRaisesRegex(ValueError, "not rejected by quality metrics"):
                 video._load_video_pool(path, benchmark)
 
     def test_reference_or_protocol_drift_rejected(self) -> None:
@@ -200,11 +200,11 @@ class VideoOnlyProtocolTest(unittest.TestCase):
             benchmark = synthetic_benchmark()
             path = write_pool(root, benchmark)
             benchmark["quality"]["lpips_max"] = 0.8
-            with self.assertRaisesRegex(ValueError, "calibration 未绑定"):
+            with self.assertRaisesRegex(ValueError, "Calibration is not bound"):
                 video._load_video_pool(path, benchmark)
             benchmark["quality"]["lpips_max"] = 0.01
             (root / "a-42.mp4").write_bytes(b"changed")
-            with self.assertRaisesRegex(ValueError, "内容漂移"):
+            with self.assertRaisesRegex(ValueError, "content drift"):
                 video._load_video_pool(path, benchmark)
 
     def test_exact_reference_quality_is_not_execution_proof(self) -> None:
@@ -241,7 +241,7 @@ class VideoOnlyProtocolTest(unittest.TestCase):
         for candidate in negatives:
             metrics = {**synthetic_metrics(), **video._temporal_metrics(reference, candidate)}
             self.assertFalse(all(video._quality_checks(metrics, quality).values()))
-        with self.assertRaisesRegex(ValueError, "非零"):
+        with self.assertRaisesRegex(ValueError, "non-zero motion"):
             video._temporal_metrics(negatives[0], negatives[0])
 
     @unittest.skipUnless(importlib.util.find_spec("av"), "requires PyAV")
@@ -403,7 +403,7 @@ class CompiledVideoReceiptTest(unittest.TestCase):
             self.assertEqual(len(video._load_video_pool(pool, compiled)), 4)
             wrong = copy.deepcopy(compiled)
             wrong["request"]["guidance_scale"] = 5
-            with self.assertRaisesRegex(ValueError, "calibration 未绑定"):
+            with self.assertRaisesRegex(ValueError, "Calibration is not bound"):
                 video._load_video_pool(pool, wrong)
             report = output / "baseline-2/report.json"
             report.write_text(report.read_text() + " ")

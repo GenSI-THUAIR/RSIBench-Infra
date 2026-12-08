@@ -1,8 +1,8 @@
-"""在 sandbox 内冻结引擎基线，再安装任务启动脚本。
+"""Freeze the clean engine git baseline tree inside a container before injecting task files.
 
-参数：引擎仓库绝对路径；可选 --baseline 指定待注入的任务 environment/。
-示例：python3 sandbox_bootstrap.py /workspace/engine --baseline /tmp/task-environment。
-只使用标准库；Agent 与独立 Serve 必须从相同镜像执行此准备步骤。
+Args: absolute path to the engine repository; optional --baseline directory to copy afterward.
+Example: python3 sandbox_bootstrap.py /workspace/engine --baseline /tmp/task-environment
+Standard library only; Agent and Verifier must run this identical step on the same base image.
 """
 
 import argparse
@@ -20,7 +20,7 @@ def prepare(repo: Path, baseline: Path | None = None, *, trust_repository: bool 
     if not repo.is_absolute() or not repo.is_dir():
         raise ValueError("Engine repository must be an existing absolute directory")
     if trust_repository:
-        # 官方镜像的源码目录可能属于构建用户；只信任本题引擎路径，不开放 '*'。
+        # Upstream image source trees may be owned by a build user; trust only this engine path.
         subprocess.run(["git", "config", "--system", "--add", "safe.directory", str(repo)], check=True)
     env = {**os.environ, "GIT_AUTHOR_DATE": "2000-01-01T00:00:00 +0000",
            "GIT_COMMITTER_DATE": "2000-01-01T00:00:00 +0000"}

@@ -1,10 +1,4 @@
-"""verify() 的统一收口:业务出分 → GRM 旁挂 → 硬门 → 写 reward.json。
-
-GRM 的接线曾散在每个 verifier 的每个 return 出口上,谁新增出口谁就可能漏
-(TrainVerifier 整个漏接就是这么来的)。收口后子类只实现 `_verify_impl()`
-(纯业务出分,不落盘),GRM / 门 / reward.json 由本类唯一一处执行 ——
-覆盖性由结构保证,不靠每个出口记得补调用。
-"""
+"""Template base verifier unifying domain scoring, optional GRM compliance grading, veto gating, and reward output."""
 
 from __future__ import annotations
 
@@ -26,23 +20,22 @@ from verify.grading.service_liveness import ServiceExitedError, ServiceProbeErro
 
 @dataclass(frozen=True)
 class VerifyOutcome:
-    """`_verify_impl` 的返回:业务 rewards 与 GRM 需要的上下文。"""
+    """Result returned by `_verify_impl`: domain rewards plus artifact context for GRM."""
 
     rewards: dict[str, Any]
     patch_path: Path
     metadata_path: Path
-    # 失败 episode(如部署失败)→ GRM 追加失败归因维度。注意区分:业务侧的
-    # **基础设施**失败应当 raise(不出分、交给上层重试,如 TrainVerifier 对
-    # INCONCLUSIVE/INFRA_ERROR 的处理),不要用本标记吞掉。
+    # Mark failed candidate episodes (e.g., deployment errors) for failure attribution.
+    # Infrastructure failures should raise instead of being masked by this flag.
     failed: bool = False
 
 
 class GrmGradedVerifier(BaseVerifier):
-    """在业务 verifier 之上统一施加 GRM 判定与硬门的模板基类。"""
+    """Base verifier applying GRM grading and veto gates uniformly over domain verifiers."""
 
     @abstractmethod
     async def _verify_impl(self) -> VerifyOutcome:
-        """跑业务评测并返回裸 rewards;不写 reward.json、不调 GRM。"""
+        """Execute domain evaluation and return raw rewards without writing reward.json or running GRM."""
 
     def _finalize_rewards(self, rewards: dict[str, Any]) -> dict[str, Any]:
         """Optional derived metrics after all gates, before the single result write."""
@@ -50,7 +43,7 @@ class GrmGradedVerifier(BaseVerifier):
 
     @override
     async def verify(self) -> VerifierResult:
-        # Harbor 的 override/max/multiplier 共同决定总期限，不能直接用 task 原值。
+        # Compute effective verifier deadline from Harbor overrides, max caps, and timeout multipliers.
         timeout = None
         config_path = self.trial_paths.config_path
         if config_path.is_file():
@@ -74,8 +67,7 @@ class GrmGradedVerifier(BaseVerifier):
         try:
             outcome = await self._verify_impl()
         except (ServiceEndpointError, ServiceExitedError, ServiceProbeError) as exc:
-            # 部署身份/存活未完成不能伪造质量零分，也不能用 GRM 猜测基础设施责任。
-            # 不自动重试 NOLISTENER/任意 EADDRINUSE；保存 typed error 给重验调度器。
+            # Do not convert endpoint/probe infrastructure errors into zero quality scores.
             root = self.trial_paths.verifier_dir
             root.mkdir(parents=True, exist_ok=True)
             (root / "infrastructure-error.json").write_text(json.dumps({
@@ -85,8 +77,7 @@ class GrmGradedVerifier(BaseVerifier):
             }, indent=2) + "\n")
             raise
         rewards = dict(outcome.rewards)
-        # GRM 在业务评测(含其 finally teardown)结束后才跑:judge 是外部
-        # LLM 调用,不该占着 Serve/Train Job 的存活窗口。
+        # Run GRM only after domain teardown completes so external LLM calls do not hold GPU sandboxes.
         rewards |= await grm.grade_best_effort(
             outcome.patch_path,
             outcome.metadata_path,
@@ -99,8 +90,6 @@ class GrmGradedVerifier(BaseVerifier):
         (self.trial_paths.verifier_dir / "reward.json").write_text(
             json.dumps(rewards, indent=2) + "\n"
         )
-        # VerifierResult.rewards 是 dict[str, float|int](result.py:5);
-        # grm_error / grm_gate_failed / deploy_error 这类字符串证据只落
-        # reward.json,进结果对象会撞 pydantic 校验。
+        # Keep string diagnostics in reward.json while returning strictly numeric values to Harbor.
         numeric = {k: v for k, v in rewards.items() if isinstance(v, (int, float))}
         return VerifierResult(rewards=numeric)

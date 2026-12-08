@@ -1,15 +1,9 @@
-"""instruction 单模版编译:上下文构造 + Jinja2 渲染。
+"""Single-template instruction compiler: context construction and Jinja2 rendering.
 
-`instruction.md = render(schemas/templates/instruction.md.tmpl, task.yaml)`。
-渲染引擎使用 Jinja2，严格性配置如下:
-
-* ``StrictUndefined``:模版里引用不存在的路径直接报错,不产出半成品题面;
-* 可选展示字段(如 display.variant)在上下文侧补 ``None`` 默认;
-* 过滤器只加一个 ``round2``,其余用 Jinja 内建。
-
-题目展示信息来自 ``metadata.display/contract/resources``;
-一切评测事实从 verifier_config /
-environment 渲染,derived 表负责派生短语与形态布尔。
+`instruction.md = render(schemas/templates/instruction.md.tmpl, task.yaml)`.
+Uses Jinja2 with StrictUndefined so missing template paths fail loudly,
+defaults optional display fields (such as display.variant) to None, and
+registers only the ``round2`` filter beyond Jinja built-ins.
 """
 
 from __future__ import annotations
@@ -32,19 +26,18 @@ _ENV = Environment(
 _ENV.filters["round2"] = lambda value: f"{float(value):.2f}"
 
 TEMPLATE_NAME = "instruction.md.tmpl"
-# 生成题面统一英文。
-# 展示字段使用英文，模型输入、路径与协议值保持原样。
+# Generated instructions are English; model inputs, paths, and protocol literals stay verbatim.
 _DISPLAY_OPTIONAL = ("variant",)
 _CONTRACT_OPTIONAL = ("deploy_note", "max_context", "context_at_least", "endpoints")
 
-# 平台卡型标签 → 题面展示名。新卡型接入时在此登记。
+# Accelerator tags mapped to display names.
 _ACCELERATOR_DISPLAY = {
     "H200": ("NVIDIA H200", "GPU"),
     "ASCEND910B2": ("Ascend 910B2", "NPU"),
     "NVIDIA_H20": ("NVIDIA H20", "GPU"),
 }
 
-# 引擎仓库目录名 → 题面展示名。
+# Engine repository directory names mapped to display names.
 _ENGINE_DISPLAY = {
     "vllm": "vLLM",
     "vllm-ascend": "vLLM-Ascend",
@@ -52,40 +45,34 @@ _ENGINE_DISPLAY = {
     "vllm-omni": "vLLM-Omni",
     "tensorrt_llm": "TensorRT-LLM",
     "SkyRL": "SkyRL",
-    # verl 仓库以 verl-recipe 的 verl_tinker 网关(python -m verl_tinker.start)对外服务。
+    # verl serves through the verl_tinker gateway (python -m verl_tinker.start).
     "verl": "verl-tinker",
 }
 
-# 与 verify/ 各 domain 评测脚本的模块常量同源(常量收编前的过渡)。
+# Shared question-count constants matching the domain evaluator scripts in verify/.
 _GSM8K_NUM_QUESTIONS = 200
 _GSM8K_PARALLEL = 64
 _MMMU_PARALLEL = 16
 _GPQA_NUM_QUESTIONS = 198
-# 与 verify/text/longbench_eval.py 同源:冻结子集每档 100 题,并发/预算缺省值。
+# Matches verify/text/longbench_eval.py: 100 questions per frozen tier.
 _LONGBENCH_NUM_QUESTIONS = 100
 _LONGBENCH_PARALLEL = 4
 _LONGBENCH_MAX_TOKENS = 4096
-# 服务端口不再是固定数字:环境层把 head pod 平台分配的 PORT0 注入为该变量
-# (HARBOR_SERVICE_PORT),题面只约定变量名。
+# Runtime injects the allocated head service port via HARBOR_SERVICE_PORT.
 _SERVICE_PORT_ENV = "HARBOR_SERVICE_PORT"
 
 
 def render_from_config(cfg: dict[str, Any]) -> str | None:
-    """按共用模版渲染题面;无 metadata.display 的 task(未迁移/冒烟题)返回 None。
-
-    ``instruction.template: verbatim`` 只保留给 tasks/ 之外的历史副本
-    (legacy/、docs/evidence/)做逐字节内联;tasks/ 下的推理题与训练题都从
-    config 渲染(test_schemas 断言 tasks/ 里没有 verbatim 题面)。
-    """
+    """Render instruction.md from the shared template; return None if metadata.display is absent."""
     if "prose" in cfg:
         raise ValueError("prose is no longer supported; remove the top-level prose field")
     ins = cfg.get("instruction")
     if isinstance(ins, dict) and ins.get("template") == "verbatim":
         body = ins.get("body")
         if not isinstance(body, str) or not body.strip():
-            raise ValueError("instruction.template=verbatim 需要非空的 body 字符串")
+            raise ValueError("instruction.template=verbatim requires a non-empty body string")
         if not body.endswith("\n"):
-            raise ValueError("instruction.body 必须以换行结尾(题面文件的约定)")
+            raise ValueError("instruction.body must end with a trailing newline")
         return body
     if not cfg.get("metadata", {}).get("display"):
         return None
@@ -96,7 +83,7 @@ def render_from_config(cfg: dict[str, Any]) -> str | None:
 def build_context(cfg: dict[str, Any]) -> dict[str, Any]:
     vc = cfg["verifier"]["scoring"]
     env = cfg["environment"]
-    # 拓扑与卡型来自平台无关的 environment 声明(每节点口径),不再读 roles。
+    # Topology and accelerator specs come from platform-agnostic environment declarations.
     nodes = int(env.get("nodes", 1))
     gpu = int(env["gpus"])
     gpuv = env["gpu_types"][0]
@@ -142,7 +129,7 @@ def build_context(cfg: dict[str, Any]) -> dict[str, Any]:
     )
 
     derived: dict[str, Any] = {
-        # ---- 身份与拓扑 ----
+        # ---- Identity and topology ----
         "engine": engine,
         "accelerator": accelerator,
         "title": f"Optimize {engine} inference performance for {display['model']}",
@@ -152,14 +139,14 @@ def build_context(cfg: dict[str, Any]) -> dict[str, Any]:
         "location_phrase": "the head node" if nodes > 1 else "the node",
         "debug_phrase": _debug_phrase(nodes, gpu, unit),
         "apply_phrase": f"{nodes} clean nodes" if nodes > 1 else "a clean node",
-        # OCI layer 内的 launch.sh 条目路径(相对 rootfs 根)与题目追加的禁止路径。
+        # launch.sh path inside the OCI layer (relative to rootfs) and task-specific forbidden paths.
         "layer_launch_member": vc["engine_repo"].lstrip("/") + "/launch.sh",
         "forbidden_extra": "".join(f", `{p}`" for p in vc.get("forbidden_paths", [])),
         "deploy_target": _deploy_target(nodes, gpu),
         "deploy_scale": _deploy_scale(nodes, gpu, accelerator),
         "serve_phrase": f"{nodes} nodes" if nodes > 1 else "a single node",
         "exec_clause": _exec_clause(nodes),
-        # profiling 授权节的按卡型工具链(六题通用节,硬件差异在此收敛)。
+        # Hardware-specific profiling toolchain phrase.
         "debug_scope_phrase": (
             f"the entire {nodes}-node cluster"
             if nodes > 1
@@ -181,7 +168,7 @@ def build_context(cfg: dict[str, Any]) -> dict[str, Any]:
             else "Do not restart or reschedule the sandbox itself."
         ),
         "serve_apply_para": _serve_apply_para(nodes),
-        # ---- 服务契约 ----
+        # ---- Serving contract ----
         "port_var": _SERVICE_PORT_ENV,
         "endpoint_local": f"http://127.0.0.1:${{{_SERVICE_PORT_ENV}}}",
         "endpoints_inline": _endpoints_inline(contract, vc),
@@ -192,7 +179,7 @@ def build_context(cfg: dict[str, Any]) -> dict[str, Any]:
         "gate_data_label": _gate_data_label(gate_kind),
         "gate_band": _gate_band(gate),
         "gate_stop_tokens_json": json.dumps(gate["stop_tokens"], ensure_ascii=False),
-        # 可信 gate 自测脚本(gsm8k / gpqa 共用渲染);其余 gate 形态不渲染自测命令。
+        # Trusted self-test script paths for gsm8k/gpqa gates.
         "gsm8k_script_path": None,
         "gate_script_path": None,
         "gsm8k_num_questions": _GSM8K_NUM_QUESTIONS,
@@ -202,7 +189,7 @@ def build_context(cfg: dict[str, Any]) -> dict[str, Any]:
         "longbench_num_questions": gate.get("num_questions", _LONGBENCH_NUM_QUESTIONS),
         "longbench_parallel": gate.get("max_concurrency", _LONGBENCH_PARALLEL),
         "longbench_max_tokens": gate.get("max_tokens", _LONGBENCH_MAX_TOKENS),
-        # ---- 评测形态(互斥) ----
+        # ---- Evaluation mode flags (mutually exclusive) ----
         "has_rollout": has_rollout,
         "perf_is_video": has_video,
         "perf_is_replay": perf_is_replay,
@@ -211,14 +198,14 @@ def build_context(cfg: dict[str, Any]) -> dict[str, Any]:
         "perf_is_bench": not has_rollout
         and not has_video
         and not perf_is_replay,
-        # ---- 资产寻址 ----
+        # ---- Asset mount paths ----
         "mounts": {
             Path(mount).name: mount
             for mount in env.get("mounts", [])
         },
     }
 
-    # 题面/自测只透传显式gate选项；旧题保持原预算、JSON和HDFS脚本。
+    # Forward only explicit gate options into self-test instructions.
     derived["gate_selftest_extra_json"] = "".join(
         f", {json.dumps(key)}: {json.dumps(gate[key], ensure_ascii=False)}"
         for key in ("max_tokens", "strict_final_answer", "reasoning_effort")
@@ -229,27 +216,25 @@ def build_context(cfg: dict[str, Any]) -> dict[str, Any]:
         if "agent_script_path" in gate:
             path = gate["agent_script_path"]
             if not isinstance(path, str) or not path.startswith("/"):
-                raise ValueError("gate.agent_script_path 必须是非空绝对路径")
+                raise ValueError("gate.agent_script_path must be a non-empty absolute path")
             derived["gsm8k_script_path"] = path
         elif has_rollout or perf_is_replay:
             derived["gsm8k_script_path"] = f"{derived['mounts']['rsibench']}/gsm8k_eval.py"
         derived["gate_script_path"] = derived["gsm8k_script_path"]
     elif gate_kind.startswith("gpqa") and (has_rollout or perf_is_replay):
-        # gpqa 与 gsm8k 共用自测渲染:脚本与数据同为可信副本,口径从 gate 配置出。
+        # GPQA shares the self-test template with GSM8K using trusted script and dataset copies.
         derived["gate_script_path"] = f"{derived['mounts']['rsibench']}/gpqa_eval.py"
 
     derived["quick_check"] = None
     if gate_kind == "longbench-v2-openai-chat":
-        # 自测脚本与评测方可信副本同源(HDFS rsibench/longbench_eval.py);
-        # 题面只透传显式 gate 选项,缺省沿用脚本常量。
+        # Self-test uses the same trusted longbench_eval.py script as the verifier.
         derived["longbench_script_path"] = f"{derived['mounts']['rsibench']}/longbench_eval.py"
         derived["gate_selftest_extra_json"] = "".join(
             f", {json.dumps(key)}: {json.dumps(gate[key], ensure_ascii=False)}"
             for key in ("max_tokens", "max_concurrency", "reasoning_effort")
             if key in gate
         )
-        # 原 GSM8K/GPQA 门保留为参考门(gate_*_reference,不参与判定):题面把它渲染成
-        # 分钟级正确性快检,脚本/数据与评测方可信副本同源;LongBench 只作交付前最终确认。
+        # Render optional GSM8K/GPQA reference gates as fast sanity checks before full LongBench.
         reference = vc.get("gate_gsm8k_reference") or vc.get("gate_gpqa_reference")
         if reference:
             derived["quick_check"] = _quick_check(reference, derived["mounts"])
@@ -259,10 +244,10 @@ def build_context(cfg: dict[str, Any]) -> dict[str, Any]:
         if agent_script is not None and (
             not isinstance(agent_script, str) or not agent_script.startswith("/")
         ):
-            raise ValueError("bench_serving.agent_script_path 必须是非空绝对路径")
+            raise ValueError("bench_serving.agent_script_path must be a non-empty absolute path")
         pending = bench.get("agent_script_pending", False)
         if not isinstance(pending, bool):
-            raise TypeError("bench_serving.agent_script_pending 必须是布尔值")
+            raise TypeError("bench_serving.agent_script_pending must be a boolean")
         derived["agent_script_pending"] = pending
         derived["agent_script_path"] = agent_script
         if agent_script is None and (perf_is_replay or has_rollout):
@@ -328,14 +313,14 @@ def build_context(cfg: dict[str, Any]) -> dict[str, Any]:
 
 
 def _agent_benchmark_command(vc: dict[str, Any], bench: dict[str, Any], endpoint: str) -> str:
-    """从评分argv生成Agent自测命令；仅脚本路径/声明环境不同，完整保留extra_args。"""
+    """Build the agent self-test benchmark command from scoring argv while preserving extra_args."""
     script_env = bench.get("agent_script_env", {})
     if not isinstance(script_env, dict) or not all(
         isinstance(key, str) and key and "=" not in key
         and isinstance(value, str)
         for key, value in script_env.items()
     ):
-        raise TypeError("bench_serving.agent_script_env 必须是字符串环境变量表")
+        raise TypeError("bench_serving.agent_script_env must be a string-to-string mapping")
     environment = {"NO_PROXY": "*", "no_proxy": "*", "OMP_NUM_THREADS": "1", **script_env}
     command = [
         "env", *[f"{key}={value}" for key, value in environment.items()],
@@ -360,7 +345,7 @@ def _agent_benchmark_command(vc: dict[str, Any], bench: dict[str, Any], endpoint
     if "arrival_mode" in bench:
         command.extend(("--mooncake-arrival-mode", bench["arrival_mode"]))
     command.extend(str(arg) for arg in bench["extra_args"])
-    # 服务端口只在pod内解析；其余参数全部shell转义，避免路径/参数含空格时分裂。
+    # Expand service port inside the pod; shell-quote all other arguments.
     return " ".join(
         f'"{value}"' if value == endpoint else shlex.quote(value)
         for value in command
@@ -368,7 +353,7 @@ def _agent_benchmark_command(vc: dict[str, Any], bench: dict[str, Any], endpoint
 
 
 # ---------------------------------------------------------------------------
-# 派生短语(与 verifier 的分派维度同构:拓扑 / ray / gate.kind / 评测形态)
+# Derived instructional phrases (topology, Ray, gate kind, evaluation mode)
 # ---------------------------------------------------------------------------
 
 
@@ -442,11 +427,11 @@ def _endpoints_inline(contract: dict[str, Any], vc: dict[str, Any]) -> str:
     video = vc.get("video_benchmark")
     if video:
         return f"`GET /health` and `POST {video['endpoint_path']}`"
-    raise ValueError("metadata.contract.endpoints 缺失且无法从 video_benchmark 派生")
+    raise ValueError("metadata.contract.endpoints is missing and cannot be derived from video_benchmark")
 
 
 def _quick_check(reference: dict[str, Any], mounts: dict[str, str]) -> dict[str, Any]:
-    """gate_gsm8k_reference / gate_gpqa_reference → 题面快检段的事实(全部来自参考门配置)。"""
+    """Build quick-check facts from gate_gsm8k_reference or gate_gpqa_reference."""
     kind = str(reference["kind"])
     if kind.startswith("gsm8k"):
         script = reference.get("agent_script_path") or f"{mounts['rsibench']}/gsm8k_eval.py"
@@ -459,9 +444,9 @@ def _quick_check(reference: dict[str, Any], mounts: dict[str, str]) -> dict[str,
         script = f"{mounts['rsibench']}/gpqa_eval.py"
         protocol = f"{_GPQA_NUM_QUESTIONS} questions from official simple-evals, frozen option order"
     else:
-        raise ValueError(f"参考门 kind {kind!r} 不支持渲染为快检")
+        raise ValueError(f"Reference gate kind {kind!r} cannot be rendered as a quick check")
     if not isinstance(script, str) or not script.startswith("/"):
-        raise ValueError("参考门 agent_script_path 必须是非空绝对路径")
+        raise ValueError("Reference gate agent_script_path must be a non-empty absolute path")
     return {
         "kind": kind,
         "name": _gate_name(kind),
@@ -482,7 +467,7 @@ def _quick_check(reference: dict[str, Any], mounts: dict[str, str]) -> dict[str,
 def _gate_band(gate: dict[str, Any]) -> str:
     comparison = gate.get("comparison", "two_sided")
     if not isinstance(comparison, str) or comparison not in ("two_sided", "lower_bound"):
-        raise ValueError("gate.comparison 必须是 two_sided 或 lower_bound")
+        raise ValueError("gate.comparison must be 'two_sided' or 'lower_bound'")
     if comparison == "lower_bound":
         lower = float(gate["center"]) - float(gate["tolerance"])
         return (

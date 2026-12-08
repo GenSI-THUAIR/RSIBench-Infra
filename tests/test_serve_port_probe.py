@@ -274,7 +274,7 @@ class AssertPortOwnedTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_foreign_raises(self) -> None:
         environment = _FakeServeEnvironment([_FOREIGN])
-        with self.assertRaisesRegex(ForeignPortOwner, "同宿主机"):
+        with self.assertRaisesRegex(ForeignPortOwner, "foreign host listener"):
             await assert_port_owned(cast(Any, environment), _LOGGER, port=8000)
 
     async def test_transient_ssh_failure_retries(self) -> None:

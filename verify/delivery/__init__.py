@@ -1,1 +1,1 @@
-"""delivery 评测组件。"""
+"""Remote delivery, OCI layer application, port probes, and isolation helpers."""

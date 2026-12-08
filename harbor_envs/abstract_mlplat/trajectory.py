@@ -1,8 +1,7 @@
-"""同步全部原生轨迹，先保全 raw，再复用上游转换器生成 trial 级 ATIF。
+"""Sync raw agent trajectories first, then project canonical trial-level ATIF via upstream converters.
 
-remote source 按原生相对路径记账，逻辑 session 只用于转换去重；轮询不追加历史。
-collector-owned ``trajectory-raw/manifest.json`` 保存 trial 身份和采集诊断，最终
-日志下载/上游 post-convert 后可离线重建。示例：
+Remote sources are tracked by native relative paths in ``trajectory-raw/manifest.json``
+and can be reconciled offline after log collection. Example:
     trajectory = reconcile_trial_trajectory(Path("trial/agent"), model_name="model")
     await environment.finalize_trajectory_sync(strict=True)
 """
@@ -44,7 +43,7 @@ _USAGE_FIELDS = (
 
 
 def _atomic_write(path: Path, content: bytes) -> None:
-    """在目标目录原子替换文件；失败清理临时文件，不碰旧产物。"""
+    """Atomically write content to path, cleaning temporary files on error."""
     path.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as handle:
         temporary = Path(handle.name)
@@ -62,10 +61,10 @@ def _atomic_write(path: Path, content: bytes) -> None:
 
 
 class _RawArchive:
-    """单个 trial 的原生源账本；只有非追加改写才保留冲突版本，不存轮询快照。"""
+    """Per-trial ledger of raw trajectory sources, archiving conflict copies only on non-append rewrites."""
 
     def __init__(self, agent_dir: Path, session_id: str | None = None) -> None:
-        """加载已有账本；新账本必须由环境提供稳定 trial/session 身份。"""
+        """Load an existing archive or initialize one with a stable trial session ID."""
         self.root = agent_dir / _RAW_DIR
         self.path = self.root / "manifest.json"
         if self.path.exists():
@@ -79,10 +78,7 @@ class _RawArchive:
             }
 
     def _refresh(self) -> None:
-        """采集器可跨远端await持有旧实例；同步写入前重读同一事件循环的最新账本。
-
-        refresh到save之间不能await；这不提供跨进程写锁，也不修复已有哈希损坏。
-        """
+        """Reload the latest manifest before synchronous mutation; callers must not await before save()."""
         if self.path.exists():
             data = json.loads(self.path.read_bytes())
             if data["version"] != 1:
@@ -90,7 +86,7 @@ class _RawArchive:
             self.data = data
 
     def save(self) -> None:
-        """原子提交账本；raw 必须在调用前已落盘。"""
+        """Atomically persist manifest.json after raw files are already written."""
         if not self.data["trial_session_id"]:
             raise ValueError("Trajectory archive requires a stable trial session id")
         _atomic_write(
@@ -98,7 +94,7 @@ class _RawArchive:
         )
 
     def store(self, family: str, relative: str, raw: bytes, origin: str) -> None:
-        """先存 raw 再记来源；镜像的旧前缀不覆盖新数据，原源截断明确报诊断。"""
+        """Store raw source bytes and record origin without letting stale mirrors overwrite newer data."""
         relative_path = PurePosixPath(relative)
         if relative_path.is_absolute() or ".." in relative_path.parts:
             raise ValueError(f"Unsafe trajectory source path: {relative}")
@@ -125,8 +121,7 @@ class _RawArchive:
         }:
             previous = path.read_bytes()
             if not raw.startswith(previous):
-                # final 的 cp/download 可以比最后一次 live snapshot 旧，但同一
-                # origin 从长变短是截断；两者不能根据 mtime/长度混为一谈。
+                # A final mirror can lag a live snapshot, whereas shrinking at the same origin is truncation.
                 stale_mirror = previous.startswith(raw) and (
                     origin != entry["primary_origin"] or origin.startswith("download:")
                 )
@@ -148,7 +143,7 @@ class _RawArchive:
         self.save()
 
     def collection_error(self, key: str, error: Exception | None) -> None:
-        """持久化未解决的传输错误；成功重采后才清除，离线 final 不假装完整。"""
+        """Persist unresolved transport errors until a subsequent sync succeeds."""
         self._refresh()
         errors = self.data["collection_errors"]
         if error is not None:
@@ -161,29 +156,29 @@ class _RawArchive:
 
 
 class TrajectoryCollector(ABC):
-    """声明原生路径及单文件转换；多 session 的 canonical 投影由 reconcile 负责。"""
+    """Declare native trajectory paths and single-file conversion; reconciliation handles multi-session projection."""
 
     remote_path: str
     family: str
 
     @property
     def remote_paths(self) -> tuple[str, ...]:
-        """返回所有发现模式，固定文件是单一模式的特例。"""
+        """Return remote path glob patterns for discovery."""
         return (self.remote_path,)
 
     def relative_path(self, remote: str) -> str:
-        """固定文件使用原生文件名作为稳定 source identity。"""
+        """Map a remote path to its stable archive-relative source identity."""
         return PurePosixPath(remote).name
 
     @abstractmethod
     def artifacts(self, raw: bytes, session_id: str) -> dict[str, bytes]:
-        """把原生字节转换为兼容快照；调用者须先独立归档 raw。"""
+        """Convert raw bytes into compatibility artifacts after raw archiving."""
 
 
 def _session_bytes_to_atif(
     raw: bytes, agent_factory: Callable[..., Any], native_name: str
 ) -> dict[str, bytes]:
-    """单文件兼容接口：临时目录喂给真实上游转换器，不复制事件映射。"""
+    """Single-file compatibility helper delegating directly to the upstream converter."""
     with tempfile.TemporaryDirectory() as staging:
         session_dir = Path(staging)
         (session_dir / "session.jsonl").write_bytes(_conversion_jsonl_bytes(raw))
@@ -199,27 +194,27 @@ def _session_bytes_to_atif(
 
 
 class AtifTrajectoryCollector(TrajectoryCollector):
-    """直接输出 ATIF 的 agent；存在原生历史时它不是覆盖历史的事实源。"""
+    """Collector for agents that write ATIF directly."""
 
     family = "atif"
 
     def __init__(self, remote_path: str = "/logs/agent/trajectory.json") -> None:
-        """设置远端 ATIF 文件，默认使用上游标准日志路径。"""
+        """Configure the remote ATIF path (defaults to Harbor's standard trajectory path)."""
         self.remote_path = remote_path
 
     def artifacts(self, raw: bytes, session_id: str) -> dict[str, bytes]:
-        """保留直接 ATIF 的兼容输出约定。"""
+        """Return the direct ATIF bytes under trajectory.json."""
         return {"trajectory.json": raw}
 
 
 class MiniSweTrajectoryCollector(TrajectoryCollector):
-    """mini-swe-agent 的原生轨迹及上游 ATIF 转换。"""
+    """Collector for mini-swe-agent native trajectories and upstream ATIF conversion."""
 
     family = "mini-swe"
     remote_path = "/logs/agent/mini-swe-agent.trajectory.json"
 
     def artifacts(self, raw: bytes, session_id: str) -> dict[str, bytes]:
-        """保留原文件并调用上游 mini-swe 转换。"""
+        """Preserve raw trajectory and delegate to upstream mini-swe-agent conversion."""
         from harbor.agents.installed.mini_swe_agent import (
             convert_mini_swe_agent_to_atif,
         )
@@ -232,7 +227,7 @@ class MiniSweTrajectoryCollector(TrajectoryCollector):
 
 
 class CodexTrajectoryCollector(TrajectoryCollector):
-    """Codex 全部 live/final rollout，两个根下相同相对路径是同一物理源。"""
+    """Collector for Codex live and final rollout JSONL files."""
 
     family = "codex"
     remote_path = "/tmp/codex-home/sessions/*/*/*/rollout-*.jsonl"
@@ -240,24 +235,24 @@ class CodexTrajectoryCollector(TrajectoryCollector):
 
     @property
     def remote_paths(self) -> tuple[str, ...]:
-        """同时发现 live home 和上游 finally 的 sessions 归档。"""
+        """Discover rollout files across both live home and final session archive roots."""
         return tuple(root + "**/rollout-*.jsonl" for root in self.roots)
 
     def relative_path(self, remote: str) -> str:
-        """去掉 live/final 根，保留原生日期和 rollout 文件名。"""
+        """Strip live/final root prefixes while preserving date and rollout filename."""
         return next(
             remote.removeprefix(root) for root in self.roots if remote.startswith(root)
         )
 
     def artifacts(self, raw: bytes, session_id: str) -> dict[str, bytes]:
-        """兼容单文件调用；正常同步不会靠该快照累计 session。"""
+        """Single-file compatibility converter for Codex rollouts."""
         from harbor.agents.installed.codex import Codex
 
         return _session_bytes_to_atif(raw, Codex, "codex-session.jsonl")
 
 
 class ClaudeCodeTrajectoryCollector(TrajectoryCollector):
-    """Claude 的主 transcript 和新版本单独落盘的 subagent transcript。"""
+    """Collector for Claude Code main and subagent JSONL transcripts."""
 
     family = "claude-code"
     root = "/logs/agent/sessions/projects/"
@@ -265,28 +260,28 @@ class ClaudeCodeTrajectoryCollector(TrajectoryCollector):
 
     @property
     def remote_paths(self) -> tuple[str, ...]:
-        """发现全部 project 主会话及 subagent，转换时仍整目录去重。"""
+        """Discover all project transcripts and subagents for whole-directory deduplication."""
         return (self.root + "**/*.jsonl",)
 
     def relative_path(self, remote: str) -> str:
-        """保留 project/session/subagent 原生相对路径。"""
+        """Preserve project/session/subagent relative path under the projects root."""
         return remote.removeprefix(self.root)
 
     def artifacts(self, raw: bytes, session_id: str) -> dict[str, bytes]:
-        """兼容单文件调用；reconcile 使用上游整目录 UUID/message 去重。"""
+        """Single-file compatibility converter; reconcile runs full-directory deduplication."""
         from harbor.agents.installed.claude_code import ClaudeCode
 
         return _session_bytes_to_atif(raw, ClaudeCode, "claude-code-session.jsonl")
 
 
 class OpenCodeTrajectoryCollector(TrajectoryCollector):
-    """保留 OpenCode completed-step 转换与 opencode.txt 输出约定。"""
+    """Collector for OpenCode completed-step conversion and opencode.txt output."""
 
     family = "opencode"
     remote_path = "/logs/agent/opencode.txt"
 
     def artifacts(self, raw: bytes, session_id: str) -> dict[str, bytes]:
-        """容忍 banner/半行，只让上游转换已有 completed steps。"""
+        """Tolerate banners and partial trailing lines while converting completed steps."""
         from harbor.agents.installed.opencode import OpenCode
 
         events, _ = _jsonl_events(raw, allow_banner=True)
@@ -301,7 +296,7 @@ class OpenCodeTrajectoryCollector(TrajectoryCollector):
 
 
 def _conversion_jsonl_bytes(raw: bytes) -> bytes:
-    """仅在 UTF-8 码点半写于 EOF 时给 converter 完整行；原始字节始终另存。"""
+    """Trim only an incomplete trailing UTF-8 sequence at EOF for conversion while keeping raw intact."""
     try:
         raw.decode()
     except UnicodeDecodeError as exc:
@@ -314,7 +309,7 @@ def _conversion_jsonl_bytes(raw: bytes) -> bytes:
 def _jsonl_events(
     raw: bytes, *, allow_banner: bool = False
 ) -> tuple[list[dict], list[str]]:
-    """仅解析原文以取身份/诊断；半写尾行不丢已有事件，禁止猜测补造事件。"""
+    """Parse raw JSONL for identity and diagnostics without dropping prior events or inventing data."""
     converted = _conversion_jsonl_bytes(raw)
     events, issues = [], [] if converted == raw else ["partial_jsonl_tail:utf8"]
     lines = converted.decode().splitlines()
@@ -337,7 +332,7 @@ def _jsonl_events(
 
 
 def _ingest_downloaded_sources(archive: _RawArchive, agent_dir: Path) -> None:
-    """离线吸收上游 download_dir 的原生文件；不把其 latest-only ATIF 当新历史。"""
+    """Ingest native logs downloaded by Harbor offline without treating derived ATIF as new history."""
     collectors = (CodexTrajectoryCollector(), ClaudeCodeTrajectoryCollector())
     for collector in collectors:
         root = agent_dir / "sessions"
@@ -356,8 +351,7 @@ def _ingest_downloaded_sources(archive: _RawArchive, agent_dir: Path) -> None:
             archive.store(
                 collector.family, path.name, path.read_bytes(), f"download:{path.name}"
             )
-    # OpenCode 旧版事件流不带 user；保全 upstream post-convert 已记录的真实
-    # instruction，之后重建从该证据读取，不从自身 canonical 递归采集。
+    # Preserve real instructions recorded by upstream post-convert for older OpenCode streams.
     previous = agent_dir / "trajectory.json"
     if previous.is_file() and any(
         entry["family"] == "opencode" for entry in archive.data["sources"].values()
@@ -372,7 +366,7 @@ def _ingest_downloaded_sources(archive: _RawArchive, agent_dir: Path) -> None:
 
 
 def _codex_metrics(trajectory: Trajectory, events: list[dict]) -> None:
-    """保留原生 total usage 的 0/unknown 语义；缓存已包含在 input 中，绝不再加。"""
+    """Preserve native 0 vs unknown usage semantics without double-counting cached input tokens."""
     for event in reversed(events):
         payload = event.get("payload", {})
         if event.get("type") != "event_msg" or payload.get("type") != "token_count":
@@ -400,7 +394,7 @@ def _source_events(
     *,
     allow_banner: bool = False,
 ) -> list[dict]:
-    """分别记录输入错误和正常半写尾行，后者不冒充已完成历史丢失。"""
+    """Record parse errors separately from benign partial trailing lines."""
     events, diagnostics = _jsonl_events(raw, allow_banner=allow_banner)
     if any(diagnostic.startswith("non_object_jsonl:") for diagnostic in diagnostics):
         raise ValueError("Native JSONL contains a non-object event")
@@ -416,7 +410,7 @@ def _convert_codex(
     issues: list[dict],
     pending: list[dict],
 ) -> list[tuple[Trajectory, list[str], list[str]]]:
-    """按真实 session ID 合并前缀快照；每个独立会话只调用一次上游 converter。"""
+    """Merge prefix snapshots by session ID and invoke the upstream converter once per session."""
     from harbor.agents.installed.codex import Codex
 
     sessions: dict[str, list[tuple[str, bytes, list[dict]]]] = {}
@@ -467,7 +461,7 @@ def _convert_codex(
                 }
             )
         try:
-            # 只使用原生不透明事件/调用 ID 检测 copied history；文本相似不去重。
+            # Detect copied history only via opaque native event/call IDs, never text similarity.
             previous_usage: dict[str, int] = {}
             for event in events:
                 payload = event.get("payload", {})
@@ -514,7 +508,7 @@ def _convert_codex(
                     root, model_name=model_name
                 )._convert_events_to_trajectory(root)
             if trajectory is None:
-                # Codex 上游只有 message/已配对 output 才产步骤；单独 call 尚在等待。
+                # Upstream Codex emits steps only for messages or paired tool outputs.
                 completed = any(
                     event.get("type") == "response_item"
                     and event.get("payload", {}).get("type")
@@ -542,8 +536,7 @@ def _convert_codex(
                 or meta_event.get("timestamp"),
             }
             converted.append((trajectory, keys, [sid]))
-        except Exception as exc:  # noqa: BLE001 - 隔离原生 converter，strict final 会重抛
-            # 隔离单 session，不允许 converter 失败阻止其余 raw/历史贡献。
+        except Exception as exc:  # noqa: BLE001 - isolate single-session converter failure
             issues.append(
                 {
                     "sources": keys,
@@ -561,15 +554,15 @@ def _convert_claude(
     issues: list[dict],
     pending: list[dict],
 ) -> list[tuple[Trajectory, list[str], list[str]]]:
-    """所有 Claude 文件一次整目录转换，复用 UUID/message/subagent 去重与原生成本。"""
+    """Convert all Claude Code files in one whole-directory pass reusing upstream deduplication."""
     from harbor.agents.installed.claude_code import ClaudeCode
 
     class ArchiveClaudeCode(ClaudeCode):
-        """仅纠正上游缺失 usage 被补 0 的语义，不改事件/去重映射。"""
+        """Preserve unknown usage semantics instead of filling missing values with zero."""
 
         @staticmethod
         def _build_metrics(usage: Any) -> Any:
-            """沿用上游 metrics，再保持原生未提供字段为 unknown。"""
+            """Delegate to upstream metrics while keeping omitted fields as None."""
             metrics = ClaudeCode._build_metrics(usage)
             if metrics is not None:
                 if any(
@@ -610,8 +603,7 @@ def _convert_claude(
                                 "uuid": uuid,
                             }
                         )
-                # 上游扫描根 *.jsonl 和递归 subagents/*.jsonl；平铺主文件仅改
-                # staging 路径，不更改原生事件，更不按文件自行累加 usage。
+                # Stage main files flat while keeping subagents nested for upstream whole-directory scan.
                 name = hashlib.sha256(key.encode()).hexdigest() + ".jsonl"
                 path = (
                     root
@@ -639,7 +631,7 @@ def _convert_claude(
             raise ValueError("Completed Claude history produced no steps")
         pending.append({"family": "claude-code", "kind": "no_steps_yet"})
         return []
-    # 上游 whole-directory 去重已经完成，这里只传播 unknown，不再算另一遍和。
+    # Whole-directory deduplication is already complete; propagate unknown usage fields only.
     agent_steps = [step for step in trajectory.steps if step.source == "agent"]
     metrics = trajectory.final_metrics
     if metrics is not None:
@@ -662,7 +654,7 @@ def _convert_opencode(
     agent_dir: Path,
     model_name: str | None,
 ) -> Trajectory | None:
-    """复用 completed-step 转换；最终重建保留上游已记录的真实 instruction。"""
+    """Reuse completed-step conversion while preserving real instructions recorded upstream."""
     from harbor.agents.installed.opencode import OpenCode
 
     converter = OpenCode(agent_dir, model_name=model_name)
@@ -692,7 +684,7 @@ def _convert_opencode(
                 "kind": "upstream_recorded_instruction",
             }
         }
-    # 不重写 completed-step 映射，只检查上游聚合是否把缺失项算成了 0。
+    # Check whether upstream aggregation replaced missing usage fields with zero.
     finishes = []
     in_step = False
     for event in events:
@@ -739,7 +731,7 @@ def _flatten_trajectories(
     issues: list[dict],
     pending: list[dict],
 ) -> Trajectory:
-    """按原生创建顺序平铺真实步骤；范围级 provenance 不冒充逐事件精确归因。"""
+    """Flatten steps across contributions in native creation order with scope-level provenance."""
     contributions.sort(
         key=lambda item: (
             (item[0].extra or {}).get("native_session_created_at")
@@ -777,8 +769,7 @@ def _flatten_trajectories(
                 else None,
             }
         )
-    # 只加每个独立贡献的 final metrics，不重加 step totals；任何未知贡献
-    # 都使该总量未知，不用 0 冒充完整总量。诊断 partial view 同样不能报全量。
+    # Sum per-contribution final metrics; any unknown contribution marks that total unknown.
     totals: dict[str, Any] = {}
     for field in _USAGE_FIELDS:
         values = [getattr(item[0].final_metrics, field, None) for item in contributions]
@@ -806,13 +797,7 @@ def reconcile_trial_trajectory(
     *,
     model_name: str | None = None,
 ) -> Trajectory | None:
-    """下载/上游 post-convert 后离线重建 canonical ATIF。
-
-    无受管 raw，或仅有正常 session_meta/pending 且无可发布步骤，返回 None。
-    意外转换错误发布 partial 并设置 extra.collection_incomplete/collection_issues；
-    若没有有效贡献可发布则报错，绝不留下伪装完整的陈旧派生物。I/O 错误不吞掉。
-    调用不依赖远端环境，也不会吸收自己的 canonical。
-    """
+    """Reconcile canonical trial-level ATIF offline from archived raw sources and downloaded logs."""
     archive = _RawArchive(agent_dir)
     if not archive.path.exists():
         return None
@@ -831,7 +816,7 @@ def reconcile_trial_trajectory(
     contributions = []
     pending: list[dict] = []
     for family, sources in families.items():
-        # 直接 ATIF 是派生快照，不得把它与原生贡献再算一次或覆盖整个历史。
+        # Skip derived ATIF snapshots when native raw sources are present.
         if family == "atif" and len(families) > 1:
             continue
         try:
@@ -875,7 +860,7 @@ def reconcile_trial_trajectory(
                             [trajectory.session_id] if trajectory.session_id else [],
                         )
                     )
-        except Exception as exc:  # noqa: BLE001 - 保留其他 family 的有效贡献并显式标错
+        except Exception as exc:  # noqa: BLE001 - preserve other families and record the issue
             issues.append(
                 {
                     "family": family,
@@ -906,7 +891,7 @@ def reconcile_trial_trajectory(
 
 
 class TrajectorySyncMixin:
-    """exec-only 环境的全源采集；后台 best-effort，销毁 live home 前支持严格屏障。"""
+    """Multi-source trajectory syncing over exec-only environments with a strict final barrier."""
 
     if TYPE_CHECKING:
         logger: logging.Logger
@@ -917,7 +902,7 @@ class TrajectorySyncMixin:
         _exec_cmd_platform: Callable[..., Awaitable[ExecResult]]
 
     def _trajectory_collectors(self) -> Sequence[TrajectoryCollector]:
-        """声明支持的原生格式；没运行的 agent 没有对应文件。"""
+        """Declare supported native trajectory collectors."""
         return (
             MiniSweTrajectoryCollector(),
             OpenCodeTrajectoryCollector(),
@@ -927,7 +912,7 @@ class TrajectorySyncMixin:
         )
 
     async def _resolve_remote_paths(self, pattern: str) -> list[str]:
-        """展开全部 glob，不按 mtime 选一个；NUL 分隔避免路径空格歧义。"""
+        """Expand all matching remote glob paths using NUL delimiters."""
         if "/**/" in pattern:
             root, name = pattern.split("/**/", 1)
             command = (
@@ -941,8 +926,7 @@ class TrajectorySyncMixin:
             raise RuntimeError(
                 f"Trajectory discovery failed for {pattern}: {result.stderr}"
             )
-        # legacy transport 的退出码 sentinel 解析会留下恰好一个传输换行。只移除该
-        # 后缀，不 strip 单条路径：原生文件名可以含空格、tab，甚至换行。
+        # Strip only the single trailing transport newline without altering embedded whitespace.
         payload = (result.stdout or "").removesuffix("\n")
         if payload in {"", "\0"}:
             return []
@@ -960,7 +944,7 @@ class TrajectorySyncMixin:
     async def _sync_collector_once(
         self, collector: TrajectoryCollector
     ) -> list[Exception]:
-        """逐源比对内容签名，先原子归档；某文件失败不阻止其他文件被保全。"""
+        """Compare remote signatures and archive each source atomically without one error blocking others."""
         archive = _RawArchive(self.trial_paths.agent_dir, self.session_id)
         errors = []
         for pattern in collector.remote_paths:
@@ -990,7 +974,7 @@ class TrajectorySyncMixin:
                     if not signature_parts or len(signature_parts[0]) != 64:
                         raise RuntimeError(f"Invalid trajectory signature for {remote}")
                     signature = signature_parts[0]
-                    # 缓存按具体物理路径而非模式；live/final 身份仅在 raw 账本归一。
+                    # Cache signatures by concrete remote path; archive normalizes live/final identity.
                     if signature == self._trajectory_remote_signatures.get(remote):
                         archive.collection_error(remote, None)
                         continue
@@ -1006,8 +990,7 @@ class TrajectorySyncMixin:
                     )
                     digest = hashlib.sha256(raw).hexdigest()
                     if digest != signature:
-                        # 文件可能在 hash 与读取之间追加；第二次 hash 允许这种正常
-                        # 情形。未验证的传输字节独立保全，不伪装成原生 source 截断。
+                        # Re-hash once to tolerate benign appends between signature check and read.
                         after = await self._exec_cmd_platform(
                             f"sha256sum {quoted}", timeout_sec=30
                         )
@@ -1039,8 +1022,8 @@ class TrajectorySyncMixin:
         return errors
 
     async def _sync_trajectory_once(self, *, strict: bool = False) -> None:
-        """全源保全后统一投影；strict 在发布有效 partial 后显式抛出未解决错误。"""
-        # 独立评测环境共享trial目录，但不拥有Agent轨迹；手动finalize也不能污染账本。
+        """Archive all sources then project canonical ATIF; strict mode raises unresolved errors."""
+        # Verifier environments share the trial directory but must not touch the agent archive.
         if not getattr(self, '_collect_agent_trajectory', True):
             return
         errors = []
@@ -1048,7 +1031,7 @@ class TrajectorySyncMixin:
         for collector in self._trajectory_collectors():
             try:
                 errors.extend(await self._sync_collector_once(collector))
-            except Exception as exc:  # noqa: BLE001 - 先采其余 collector，strict 边界统一抛错
+            except Exception as exc:  # noqa: BLE001 - collect remaining sources before strict check
                 errors.append(exc)
         if (
             not strict
@@ -1067,7 +1050,7 @@ class TrajectorySyncMixin:
                         f"Incomplete trajectory projection: {trajectory.extra['collection_issues']}"
                     )
                 )
-        except Exception as exc:  # noqa: BLE001 - live 记录问题，strict 必须失败
+        except Exception as exc:  # noqa: BLE001 - record live issues and fail under strict mode
             errors.append(exc)
         self._trajectory_projection_needed = bool(errors)
         if errors:
@@ -1076,7 +1059,7 @@ class TrajectorySyncMixin:
             self.logger.warning("trajectory collection incomplete: %s", errors)
 
     async def _sync_trajectory_loop(self) -> None:
-        """环境存活期间尽力采集；取消只终止本地任务，不创建远端常驻进程。"""
+        """Best-effort background polling while the environment is active."""
         while True:
             try:
                 await self._sync_trajectory_once()
@@ -1085,7 +1068,7 @@ class TrajectorySyncMixin:
             await asyncio.sleep(_TRAJECTORY_SYNC_INTERVAL_SEC)
 
     async def _stop_trajectory_sync(self) -> None:
-        """取消并 await 轮询器，确保之后不会晚写覆盖 final projection。"""
+        """Cancel and await the background poller before final projection."""
         task = self._trajectory_sync_task
         if task is None:
             return
@@ -1094,20 +1077,17 @@ class TrajectorySyncMixin:
             await task
         except asyncio.CancelledError:
             pass
-        except Exception as exc:  # noqa: BLE001 - 不让旧 poller 异常跳过末次保全
+        except Exception as exc:  # noqa: BLE001 - do not let prior poller errors skip final sync
             self.logger.warning("trajectory sync task ended with error: %s", exc)
         finally:
             if self._trajectory_sync_task is task:
                 self._trajectory_sync_task = None
 
     async def finalize_trajectory_sync(self, *, strict: bool = False) -> None:
-        """停止并回收 poller 后末次采集；strict 拒绝未解决归档/转换错误。
-
-        正常 pending/尾部半行仅记录状态；重复调用只替换贡献，不追加历史。
-        """
+        """Stop the poller and perform a final sync; strict mode rejects unresolved archive/conversion errors."""
         if not hasattr(self, "_trajectory_finalization_lock"):
             self._trajectory_finalization_lock = asyncio.Lock()
         async with self._trajectory_finalization_lock:
             await self._stop_trajectory_sync()
-            self._trajectory_projection_needed = True  # final 必须修复上游可能的覆盖
+            self._trajectory_projection_needed = True  # Always re-project on finalization
             await self._sync_trajectory_once(strict=strict)

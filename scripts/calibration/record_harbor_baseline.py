@@ -1,7 +1,7 @@
-"""把通过完整原生Modal Oracle标定的结果登记为本环境基线；拒绝smoke或失败任务。
+"""Register verified native Modal Oracle calibration results as task baselines; rejects smoke or failed runs.
 
-参数：Harbor job目录。示例：python3 scripts/calibration/record_harbor_baseline.py jobs/modal-calibration。
-先核验全部输入，再写各题基线；下次启动时自动读取，无需手动生成任务包。
+Args: Harbor job directory. Example: python3 scripts/calibration/record_harbor_baseline.py jobs/modal-calibration
+Validates all inputs before writing per-task baselines; subsequent runs pick them up automatically.
 """
 import argparse
 import hashlib
@@ -20,7 +20,7 @@ from verify.inference.infer_verifier import _accuracy_passes
 
 
 def validate_full_workload(summary, scoring, inputs):
-    """用本次冻结配置及可信输入收据验证完整工作量，禁止把 smoke 登记为基线。"""
+    """Verify complete workload execution against frozen configs and trusted receipts; reject smoke runs."""
     gate, performance = summary['gate'], summary['performance']
     if scoring['gate']['kind'] == 'video-reference':
         expected = scoring['video_benchmark']['case_ids']

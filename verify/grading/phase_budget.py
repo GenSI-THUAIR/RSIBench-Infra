@@ -1,7 +1,7 @@
-"""用单调时钟记录 verifier 阶段期限、异常和取消；不改变评分或自动重试。
+"""Track verifier phase deadlines, exceptions, and cancellations using a monotonic clock without altering scores.
 
-参数：证据文件、阶段名及秒数；嵌套工作不能延长父期限，cleanup 仅供限时资源回收。
-示例：async with phase(path, 'gate', 60): await gate()
+Args: receipt directory, phase name, and budget in seconds; nested phases cannot extend parent deadlines.
+Example: async with phase(path, 'gate', 60): await gate()
 """
 from __future__ import annotations
 
@@ -19,7 +19,7 @@ _deadline: ContextVar[float | None] = ContextVar("verifier_phase_deadline", defa
 
 @asynccontextmanager
 async def phase(path: Path, name: str, seconds: float | None = None, *, cleanup: bool = False):
-    """工作受父期限约束；清理必须显式给出上限，不能继承已耗尽的工作期限。"""
+    """Enforce parent deadline bounds; cleanup phases require an explicit finite budget."""
     if cleanup and seconds is None:
         raise ValueError("cleanup requires a finite budget")
     if seconds is not None and (not math.isfinite(seconds) or seconds <= 0):
@@ -37,7 +37,7 @@ async def phase(path: Path, name: str, seconds: float | None = None, *, cleanup:
     path.mkdir(parents=True, exist_ok=True)
 
     def write():
-        # 每个 id 单独文件，Gate/Performance 并发不会互相覆盖。
+        # Write one file per phase ID so concurrent gate/performance phases do not overwrite each other.
         output = path / f"{record['id']}.json"
         temporary = output.with_suffix(".tmp")
         temporary.write_text(json.dumps(record, indent=2) + "\n")

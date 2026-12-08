@@ -1,16 +1,18 @@
 #!/usr/bin/env python3
-"""准备并校验自包含 Harbor 任务的冻结评测数据与公开模型权重。
+"""Prepare and SHA-256 verify frozen evaluation data and public model weights.
 
-参数：
-  --model-manifest  冻结模型清单 JSON（必填）
-  --model-dir       模型目标路径，如 /mnt/rsibench/qwen3p8_27b_fp8（必填）
-  --data-manifest   冻结评测数据清单 JSON（可选）
-  --data-source     内置冻结数据目录，如 /tests/data（可选）
-  --data-mount      评测数据挂载目标，如 /mnt/rsibench/rsibench（可选）
-  --skip-model      跳过模型权重准备（仅准备数据）
+Arguments:
+  --model-manifest  Frozen model manifest JSON (required)
+  --model-dir       Target model path, e.g. /mnt/rsibench/qwen3p8_27b_fp8 (required)
+  --data-manifest   Frozen evaluation data manifest JSON (optional)
+  --data-source     Bundled frozen data directory, e.g. /tests/data (optional)
+  --data-mount      Mount destination for evaluation data, e.g. /mnt/rsibench/rsibench (optional)
+  --skip-model      Skip model weight preparation
 
-示例：
-  python3 /tests/prepare_assets.py --model-manifest /tests/model-manifest.json --model-dir /mnt/rsibench/qwen3p8_27b_fp8
+Environment variables:
+  RSIBENCH_MODEL_CACHE_DIR  Optional persistent directory to cache verified model weights across runs
+  RSIBENCH_OFFLINE          Set to 1/true to forbid network downloads and require pre-cached weights
+  RSIBENCH_HF_WORKERS       Download concurrency for huggingface_hub (default: 8)
 """
 from __future__ import annotations
 
@@ -24,7 +26,7 @@ import shutil
 
 
 def sha256_file(path: Path) -> str:
-    """流式计算文件 SHA-256。"""
+    """Stream-compute the SHA-256 digest of a file."""
     digest = hashlib.sha256()
     with path.open("rb") as stream:
         for chunk in iter(lambda: stream.read(4 * 1024 * 1024), b""):
@@ -40,7 +42,7 @@ def _safe_relative(rel: str) -> Path:
 
 
 def verify_manifest_dir(manifest: dict, directory: Path, *, label: str) -> None:
-    """逐文件校验目录中的大小和 SHA-256 是否与冻结清单一致。"""
+    """Verify file sizes and SHA-256 digests in a directory against a frozen manifest."""
     files = manifest.get("files")
     if not isinstance(files, list) or not files:
         raise ValueError(f"{label}: manifest has no files")
@@ -65,7 +67,7 @@ def verify_manifest_dir(manifest: dict, directory: Path, *, label: str) -> None:
 
 
 def _dir_matches_manifest(manifest: dict, directory: Path) -> bool:
-    """快速判断目录是否已有与清单匹配的文件，再按需回退下载。"""
+    """Check whether a readiness marker and file sizes already match the manifest."""
     marker = directory / ".rsibench-ready.json"
     expected_sha = manifest.get("_manifest_sha256")
     if marker.is_file() and expected_sha:
@@ -83,7 +85,7 @@ def _dir_matches_manifest(manifest: dict, directory: Path) -> bool:
 
 
 def prepare_data(manifest_path: Path, source_dir: Path, mount_dir: Path) -> dict:
-    """校验内置冻结评测数据并映射到任务约定的只读挂载目录。"""
+    """Verify bundled frozen evaluation data and link it to the expected mount path."""
     raw = manifest_path.read_bytes()
     manifest = json.loads(raw)
     manifest_sha = hashlib.sha256(raw).hexdigest()
@@ -116,7 +118,7 @@ def prepare_data(manifest_path: Path, source_dir: Path, mount_dir: Path) -> dict
 
 
 def prepare_model(manifest_path: Path, target_dir: Path) -> dict:
-    """按冻结 Hugging Face revision 下载或复用缓存，并逐文件校验 SHA-256。"""
+    """Download or reuse cached weights for a pinned Hugging Face revision and verify SHA-256."""
     raw = manifest_path.read_bytes()
     manifest = json.loads(raw)
     manifest_sha = hashlib.sha256(raw).hexdigest()
@@ -150,6 +152,12 @@ def prepare_model(manifest_path: Path, target_dir: Path) -> dict:
         download_dir = target_dir
 
     if not _dir_matches_manifest(manifest, download_dir):
+        offline = os.environ.get("RSIBENCH_OFFLINE", "0").strip().lower() in {"1", "true", "yes"}
+        if offline:
+            raise RuntimeError(
+                f"RSIBENCH_OFFLINE is enabled but verified weights for {repo_id}@{revision} "
+                f"were not found at {target_dir} or {download_dir}"
+            )
         from huggingface_hub import snapshot_download
 
         old_offline = os.environ.pop("HF_HUB_OFFLINE", None)

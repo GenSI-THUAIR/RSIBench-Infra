@@ -1,7 +1,7 @@
-"""在可信 CPU Benchmark 中读取冻结输入；只下载 tokenizer/评测数据，不下载模型权重。
+"""Fetch and SHA-256 verify frozen tokenizer metadata and evaluation data inside the trusted benchmark sandbox.
 
-参数：runtime.json、输出收据。示例：python3 modal_inputs.py runtime.json /logs/verifier/inputs.json。
-Modal 凭据仅在可信 Benchmark 的这一次执行中注入，不传给 Agent。
+Args: runtime.json path and receipt output path. Example: python3 modal_inputs.py runtime.json /logs/verifier/inputs.json
+Modal credentials are scoped solely to this verifier step and are never exposed to the agent.
 """
 import argparse
 import asyncio

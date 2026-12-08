@@ -1,18 +1,7 @@
-"""在本地 CPU 上通过 OpenAI 兼容接口评测 MMMU(MCQ,带图)。
+"""Evaluate MMMU multiple-choice vision questions over an OpenAI-compatible /v1/chat/completions endpoint.
 
-参数：endpoint 为服务根地址；data_path 为 prepare_mmmu.py 导出的自包含
-JSONL(图片 base64 内嵌);result_path 为评测结果 JSON;config_path 为 task
-的 verifier-config.json(提供 served_model_name)。
-
-协议:/v1/chat/completions,每题图片按序作为 image_url(data URI)内容块,
-temperature 0 确定性采样,'Answer: $LETTER' 抽取(兜底 boxed/裸字母,与
-gpqa_diamond_eval 同规则)。输出 schema 与 gsm8k_eval 一致,直接进
-clean_benchmark 的 gate 汇总。
-
-示例：
-    python3 mmmu_eval.py http://127.0.0.1:8000 \
-        /mnt/rsibench/rsibench/mmmu_val_mcq.jsonl \
-        /tmp/gate-result.json tasks/<task>/tests/verifier-config.json
+Args: endpoint URL, self-contained JSONL dataset (base64 images), result JSON path, verifier-config.json.
+Uses deterministic temperature=0 sampling and extracts 'Answer: $LETTER' (falling back to boxed or bare letter).
 """
 
 from __future__ import annotations
@@ -28,7 +17,7 @@ from pathlib import Path
 PARALLEL = 16
 MAX_TOKENS = 8192
 LETTERS = "ABCDEFGHIJ"
-# 依次尝试:标准 Answer: X → boxed{X} → 末尾孤立字母。全按最后一次出现取值。
+# Extraction order: 'Answer: X' -> \boxed{X} -> trailing standalone letter (last match wins).
 ANSWER_PATTERNS = [
     re.compile(r"(?i)answer[ \t]*:?\s*\$?\(?([A-J])\)?(?![a-z])"),
     re.compile(r"\\boxed\{\(?([A-J])\)?\}"),
@@ -42,7 +31,7 @@ PROMPT_SUFFIX = (
 
 
 def extract_answer(text: str) -> str | None:
-    """按 gpqa_diamond_eval 同款规则抽取答案字母。"""
+    """Extract the multiple-choice answer letter using the shared MCQ rules."""
     for pattern in ANSWER_PATTERNS:
         matches = pattern.findall(text)
         if matches:
@@ -51,7 +40,7 @@ def extract_answer(text: str) -> str | None:
 
 
 def build_messages(sample: dict[str, object]) -> list[dict[str, object]]:
-    """一条 MMMU MCQ 组装为带图 chat 消息。"""
+    """Build an OpenAI multimodal chat message list for one MMMU sample."""
     lines = [str(sample["question"]), ""]
     for index, option in enumerate(sample["options"]):  # type: ignore[arg-type]
         lines.append(f"{LETTERS[index]}) {option}")
@@ -67,7 +56,7 @@ def build_messages(sample: dict[str, object]) -> list[dict[str, object]]:
 
 
 def ask(endpoint: str, served_model_name: str, sample: dict[str, object]) -> tuple[bool, bool, bool, int]:
-    """单题请求,返回 (是否答对, 是否无法解析, 是否被截断, completion token 数)。"""
+    """Send one MMMU question and return (is_correct, is_invalid, is_truncated, completion_tokens)."""
     body = {
         "model": served_model_name,
         "messages": build_messages(sample),
@@ -100,14 +89,13 @@ def ask(endpoint: str, served_model_name: str, sample: dict[str, object]) -> tup
 def evaluate(
     endpoint: str, data_path: Path, eval_config: dict[str, object]
 ) -> dict[str, float | int]:
-    """并发评测 MCQ(默认全量;可选 num_questions 只取前 N 条,smoke 口径用),
-    返回与 gsm8k_eval 同 schema 的汇总。"""
+    """Concurrently evaluate MMMU samples (all by default, or first num_questions for smoke runs)."""
     samples = [json.loads(line) for line in data_path.read_text().splitlines()]
     num_questions = eval_config.get("num_questions")
     if num_questions is not None:
         samples = samples[: int(num_questions)]
     if not samples:
-        raise ValueError(f"MMMU 数据为空：{data_path}")
+        raise ValueError(f"MMMU dataset is empty: {data_path}")
     served_model_name = str(eval_config["served_model_name"])
 
     started_at = time.perf_counter()
@@ -135,7 +123,7 @@ def evaluate(
 
 
 def main() -> None:
-    """解析四个位置参数，执行评测并写入结果文件。"""
+    """Parse CLI arguments, run evaluation, and write the summary JSON."""
     parser = argparse.ArgumentParser()
     parser.add_argument("endpoint")
     parser.add_argument("data_path", type=Path)

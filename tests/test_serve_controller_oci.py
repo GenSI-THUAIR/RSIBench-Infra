@@ -166,13 +166,13 @@ class ApplyOciLayerTest(unittest.TestCase):
         self.assertEqual(self.oci_calls[0][-1], "")
 
     def test_sha_mismatch_fails_before_touching_rootfs(self) -> None:
-        with self.assertRaisesRegex(RuntimeError, "SHA256 不一致"):
+        with self.assertRaisesRegex(RuntimeError, "SHA256 mismatch"):
             self._apply(expected_sha="sha256:" + "0" * 64)
         self.assertEqual(self.oci_calls, [])
 
     def test_helper_digest_mismatch_fails(self) -> None:
         self.summary["diff_id"] = "sha256:" + "1" * 64
-        with self.assertRaisesRegex(RuntimeError, "diff_id 不一致"):
+        with self.assertRaisesRegex(RuntimeError, "diff_id mismatch"):
             self._apply()
         self.summary["diff_id"] = DIFF_ID
         self.summary["layer_sha256"] = "sha256:" + "2" * 64

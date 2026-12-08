@@ -1,1 +1,1 @@
-"""GRM、rubric 与 Reward Kit 评分适配。"""
+"""GRM compliance judging, rubrics, and Reward Kit runtime adapters."""

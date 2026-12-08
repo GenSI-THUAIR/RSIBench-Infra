@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# 功能：在官方 vLLM 镜像内恢复同 commit 的可编辑源码，复用镜像已有 CUDA 二进制。
-# 参数：无。调用：bash open-lite-setup.sh；仅在独有远端 Sandbox 内执行。
+# Restore an editable vLLM source checkout at the image's exact build commit while reusing precompiled CUDA extensions.
+# Usage: bash open-lite-setup.sh (runs inside an isolated image build).
 set -euo pipefail
-test "${VLLM_BUILD_COMMIT:?镜像必须声明构建 commit}" = 2cf0a6915ce544dc493a0990f2ea38d81601128a
+test "${VLLM_BUILD_COMMIT:?Base image must declare VLLM_BUILD_COMMIT}" = 2cf0a6915ce544dc493a0990f2ea38d81601128a
 apt-get update
 apt-get install -y --no-install-recommends git ca-certificates
 PACKAGE_PARENT=$(python3 -c 'import importlib.util,pathlib; print(pathlib.Path(importlib.util.find_spec("vllm").origin).parent.parent)')
@@ -13,7 +13,7 @@ git remote add origin https://github.com/vllm-project/vllm.git
 git fetch --depth=1 origin refs/tags/v0.28.0:refs/tags/v0.28.0
 git checkout --detach v0.28.0
 test "$(git rev-parse HEAD)" = 2cf0a6915ce544dc493a0990f2ea38d81601128a
-# CPU准备只复用同commit已编译的扩展，避免把整个安装包重打成巨型临时wheel。
+# Reuse precompiled extensions from the matching commit without rebuilding a full wheel.
 python3 - "$PACKAGE_PARENT/vllm" <<'PY'
 from pathlib import Path
 import sys
@@ -33,7 +33,7 @@ for path in source.rglob('*'):
     if path.suffix=='.so' or path==version:
         destination.symlink_to(path)
     else:
-        # wheel还包含构建时收集的第三方Python包/数据，不能只搬.so。
+        # Preserve wheel-bundled Python packages and data files alongside .so extensions.
         shutil.copy2(path,destination)
 assert (target/'vllm_flash_attn/layers/rotary.py').is_file(), 'Missing wheel-provided FlashAttention Python package'
 PY

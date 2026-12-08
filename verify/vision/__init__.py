@@ -1,1 +1,1 @@
-"""vision 评测组件。"""
+"""Multimodal vision correctness evaluation scripts."""

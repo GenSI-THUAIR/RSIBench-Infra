@@ -1,8 +1,8 @@
-"""在 CPU sandbox 从固定公开 HF revision 准备模型，只读使用前逐文件验 hash。
+"""Download a pinned public Hugging Face model revision inside a Modal CPU sandbox and verify file hashes.
 
-参数：task.yaml；--output 指定小型本地回执目录。
-示例：python3 scripts/prepare/prepare_modal_model.py tasks/infer-qwen3p8-27b/task.yaml。
-权重只写入 Modal Volume，不落控制机磁盘；准备阶段始终不传 GPU 参数。
+Args: task.yaml path; optional --output directory for small local receipts.
+Example: python3 scripts/prepare/prepare_modal_model.py tasks/infer-qwen3p8-27b/task.yaml
+Weights are written directly to the Modal Volume rather than local host disk, with no GPU allocated.
 """
 
 import argparse

@@ -1,6 +1,6 @@
-"""Modal 平台入口；纯配置模块不加载可选的 Modal SDK。
+"""Modal platform entry point; pure configuration modules avoid importing the optional Modal SDK.
 
-Harbor 配置继续使用 harbor_envs.modal:ModalEnvironment。
+Harbor configs reference harbor_envs.modal:ModalEnvironment.
 """
 
 __all__ = ["ModalEnvironment"]

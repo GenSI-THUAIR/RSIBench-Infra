@@ -43,13 +43,13 @@ class InferRewardValuesTest(unittest.TestCase):
                     with self.subTest(group=group, key=key, bad=bad):
                         invalid = copy.deepcopy(original)
                         invalid[group][key] = bad
-                        with self.assertRaisesRegex(ValueError, "有限数值"):
+                        with self.assertRaisesRegex(ValueError, "finite number"):
                             _build_rewards(invalid, 100.0, 0.95, 0.05)
 
     def test_invalid_baseline_is_rejected_before_division(self):
         for bad in (0.0, -1.0, float("nan"), float("inf"), float("-inf")):
             with self.subTest(baseline=bad):
-                with self.assertRaisesRegex(ValueError, "有限正数"):
+                with self.assertRaisesRegex(ValueError, "finite positive"):
                     _build_rewards(summary(), bad, 0.95, 0.05)
 
     def test_finite_operands_cannot_overflow_to_positive_infinite_reward(self):
@@ -82,7 +82,7 @@ class InferRewardValuesTest(unittest.TestCase):
                 with self.subTest(baseline=bad):
                     raw["performance_baseline"]["output_throughput"] = bad
                     (directory / CONFIG_NAME).write_text(json.dumps(raw))
-                    with self.assertRaisesRegex(ValueError, "有限正数"):
+                    with self.assertRaisesRegex(ValueError, "finite positive"):
                         _load_verifier_config(directory)
 
 

@@ -1,7 +1,6 @@
-"""启动时整合运行 YAML 和 task.yaml，生成本次运行独占的 Harbor 任务包。
+"""Compile run YAML and task.yaml into an isolated per-run Harbor task snapshot at launch time.
 
-无独立 CLI；由 scripts/run/run_task_model.py 调用 prepare_run。
-只写小型配置/源码快照，不申请资源，不修改源任务，不删除其他运行的文件。
+Invoked via prepare_run from scripts/run/run_task_model.py; never modifies source tasks or allocates cloud resources.
 """
 from __future__ import annotations
 
@@ -52,7 +51,7 @@ def modal_environment(base, allocation, driver_env):
         raise ValueError('Modal currently supports one node per service')
     if allocation.get('storage_mb') is not None:
         raise ValueError('Modal storage_mb is unsupported; explicitly set storage_mb: null to use platform storage')
-    # 运行 YAML 的 environment.env 由 Harbor 合并。
+    # Run-level environment.env overrides are merged downstream by Harbor.
     return {'os': base.get('os', 'linux'), 'workdir': base['workdir'],
             'build_timeout_sec': base.get('build_timeout_sec', 3600),
             **{k:v for k,v in allocation.items() if k != 'nodes' and v is not None},
@@ -60,12 +59,12 @@ def modal_environment(base, allocation, driver_env):
 
 
 def step_files(source: Path, cfg: dict, instruction_cfg: dict) -> dict[Path, bytes]:
-    """原开源任务的单 step OCI 交付，两后端共用，避免改变基线注入顺序。"""
+    """Emit single-step OCI delivery files while keeping baseline launch.sh injection after the git snapshot."""
     files = {}
     def put(name, value):
         files[Path(name)] = value.encode() if isinstance(value, str) else value
     scoring = cfg['verifier']['scoring']
-    # 保持现有 OCI 单 step 交付：launch 注入必须晚于镜像 Git 基线快照。
+    # Preserve baseline ordering: inject launch.sh only after recording the clean git baseline tree.
     launch = (source/'environment/launch.sh').read_bytes()
     repo = shlex.quote(scoring['engine_repo'])
     instruction = (
@@ -85,7 +84,7 @@ def step_files(source: Path, cfg: dict, instruction_cfg: dict) -> dict[Path, byt
 
 def modal_files(source: Path, cfg: dict, overrides: dict, mode: str,
                 baseline_policy: str = 'strict', evaluation_mode: str = 'separate') -> dict[Path, bytes]:
-    """生成一题 Modal 运行文件；配置只来自调用方与该题 YAML。"""
+    """Materialize Modal runtime files for one task from the caller config and task.yaml."""
     cfg = deepcopy(cfg)
     platform = cfg.get('platforms', {}).get('modal')
     if not platform:
@@ -201,7 +200,7 @@ def modal_files(source: Path, cfg: dict, overrides: dict, mode: str,
 
 
 def prepare_run(config: dict, *, root: Path = ROOT, directory: Path | None = None) -> dict:
-    """生成独占快照并返回原生 JobConfig；快照保留以支持 Harbor resume。"""
+    """Generate an isolated task snapshot and return a native Harbor JobConfig (retained for Harbor resume)."""
     config = deepcopy(config)
     runtime = config.pop('runtime', {})
     unknown = set(config)-set(JobConfig.model_fields)
@@ -229,7 +228,7 @@ def prepare_run(config: dict, *, root: Path = ROOT, directory: Path | None = Non
         raise ValueError('Use explicit tasks paths in the run YAML; generated datasets are no longer configuration sources')
     if not config.get('tasks'):
         raise ValueError('Run YAML requires at least one task')
-    # 所有配置在启动 Harbor 前解析；没有隐式外部 setting 或 runtime YAML。
+    # Resolve all configuration before invoking Harbor without implicit external settings.
     work = root/'.agents/workdir'
     work.mkdir(parents=True,exist_ok=True)
     directory = directory or Path(tempfile.mkdtemp(prefix='run-config-',dir=work))

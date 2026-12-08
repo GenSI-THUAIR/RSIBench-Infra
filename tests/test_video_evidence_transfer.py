@@ -54,7 +54,7 @@ class VideoEvidenceTransferTest(unittest.IsolatedAsyncioTestCase):
             verifier=SimpleNamespace(environment=environment,trial_paths=SimpleNamespace(verifier_dir=root))
             async def collect(ids,**kwargs):return await InferVerifier._download_video_evidence(verifier,ids,**kwargs)
             verifier._download_video_evidence=collect
-            with self.assertRaisesRegex(ValueError,'不一致'):
+            with self.assertRaisesRegex(ValueError,'mismatch'):
                 await InferVerifier._collect_clean_benchmark(verifier,0,{'video_benchmark':{'mode':'video-only','case_ids':['case-1']}},
                     SimpleNamespace(gate_kind='video-reference',collect_video_outputs=False))
 
@@ -68,7 +68,7 @@ class VideoEvidenceTransferTest(unittest.IsolatedAsyncioTestCase):
             folder=Path(tmp)
             raw['collect_video_outputs']='false'
             (folder/'verifier-config.json').write_text(json.dumps(raw))
-            with self.assertRaisesRegex(TypeError,'布尔'):_load_verifier_config(folder)
+            with self.assertRaisesRegex(TypeError,'boolean'):_load_verifier_config(folder)
 
     async def test_video_files_use_completed_download_contract(self):
         with tempfile.TemporaryDirectory() as tmp:

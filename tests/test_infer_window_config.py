@@ -212,7 +212,7 @@ class WindowConfigTest(unittest.TestCase):
     def test_nonpositive_baseline_still_rejected(self):
         for value in (0, -1):
             self.raw["performance_baseline"]["output_throughput"] = value
-            with self.assertRaisesRegex(ValueError, "output_throughput.*正数"):
+            with self.assertRaisesRegex(ValueError, "output_throughput.*positive"):
                 self.load()
 
 

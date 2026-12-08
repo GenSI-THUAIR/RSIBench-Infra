@@ -194,7 +194,7 @@ class EvaluateStubServerTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "num_questions"):
                 module.evaluate("http://127.0.0.1:9", data, {"served_model_name": "m", "num_questions": 4})
             (Path(tmp) / "empty.jsonl").write_text("")
-            with self.assertRaisesRegex(ValueError, "为空"):
+            with self.assertRaisesRegex(ValueError, "empty"):
                 module.evaluate("http://127.0.0.1:9", Path(tmp) / "empty.jsonl", {"served_model_name": "m"})
 
 

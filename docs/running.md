@@ -152,3 +152,35 @@ recorded in `baseline-usage.json`; these are not newly measured local-mode basel
 `baseline_policy: strict` to require an exact resource match. Separate concurrently launched
 jobs have independent GPU budgets.
 
+## Standalone Harbor Hub execution
+
+The public Harbor Hub dataset (`rsibench-infra/rsibench-infra-lite`) bundles the frozen evaluation
+data and standalone verifier scripts inside each task image so you can run without local asset
+preparation:
+
+```bash
+harbor run -d rsibench-infra/rsibench-infra-lite --env modal --agent oracle
+```
+
+### Environment variables for standalone verifier runs
+
+Pass verifier flags using Harbor's `--ve KEY=VALUE` option:
+
+| Variable | Purpose |
+| --- | --- |
+| `RSIBENCH_SMOKE=1` | Fast smoke check (reduced prompt/question counts; video keeps all four cases) |
+| `RSIBENCH_MODEL_CACHE_DIR` | Pre-populated local or mounted directory containing verified model weights |
+| `RSIBENCH_OFFLINE=1` | Disallow Hugging Face network downloads; requires complete weights in `RSIBENCH_MODEL_CACHE_DIR` |
+| `GRM_JUDGE_BASE_URL`, `GRM_JUDGE_API_KEY` | Optional OpenAI-compatible judge endpoint for standalone RewardKit GRM compliance checks (falls back to `OPENAI_BASE_URL` / `OPENAI_API_KEY`) |
+| `GRM_DISABLED=1` | Explicitly skip standalone GRM compliance judging even if judge credentials exist in the environment |
+| `REWARDKIT_JUDGE` | Optional model override for the standalone GRM judge |
+
+### Prebuilt GHCR base images
+
+Prebuilt base images with `git`, `sandbox_bootstrap.py`, `huggingface_hub`, and the isolated
+`/opt/rsibench-grm` RewardKit virtualenv are published under
+`ghcr.io/gensi-thuair/rsibench-infra-<task>:v1.0.0`. When building custom Harbor dataset bundles
+from source, pass `--prebuilt-images-json <manifest.json>` to
+`scripts/release/build_harbor_dataset.py` to layer thin task contexts directly onto those base
+images.
+

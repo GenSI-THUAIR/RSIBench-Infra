@@ -1,8 +1,6 @@
-"""本仓 Reward Kit 入口：仅为 CLI judge 保留历史非零退出重试。
+"""Reward Kit entry point preserving CLI judge non-zero exit retries on top of harbor-rewardkit 0.1.7.
 
-函数参数沿用 rewardkit.run；调用示例：run(rubric_dir, workspace=workdir, output=output)。
-LLM、判分、格式校验、隔离与产物格式沿用官方 0.1.7，不修改其安装文件或全局函数。
-CLI 调用方法迁自 npu-fly 1da796b2（Apache-2.0）。
+Arguments follow rewardkit.run; example: run(rubric_dir, workspace=workdir, output=output).
 """
 import asyncio
 from contextlib import nullcontext

@@ -1,9 +1,9 @@
-"""扫描公开源码并导出不含 Git 历史、凭据和运行产物的源码包。
+"""Scan public source files and optionally export a clean tar.gz archive without Git history or runtime artifacts.
 
-参数：可选 --output 指定 tar.gz；省略时只扫描。
-示例：python scripts/release/export_source.py --output .agents/workdir/rsibench-lite.tar.gz
-只包含 Git 索引中的现存普通文件。新增公开文件须先 git add；不跟随符号链接。
-扫描是发布前检查，不能替代对新文件及二进制内容的人工审阅。
+Args: optional --output tar.gz path (scan-only when omitted).
+Example: python scripts/release/export_source.py --output /tmp/rsibench-infra.tar.gz
+Includes only tracked regular files from the Git index and rejects symlinks, credentials, or private paths.
+Automated scanning complements, rather than replaces, manual review of new files and binaries.
 """
 from __future__ import annotations
 

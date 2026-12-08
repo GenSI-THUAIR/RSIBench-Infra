@@ -1,15 +1,6 @@
-"""在 CPU job 中执行官方 bench_serving，并修正 native SGLang 的图文模板传输。
+"""Run upstream bench_serving with a minimal in-memory fix for native SGLang multimodal prompt templates.
 
-参数：全部命令行参数直接传给 bench_serving;脚本位置由环境变量
-HARBOR_BENCH_SERVING 指定(task 的 verifier-config.json 的
-bench_serving.script_path,由 clean_benchmark.py 注入)。adapter 提供未使用的
-PD 常量，避免 eager import 初始化 Triton 驱动；仅在 sglang + image 路径把
-create_mm_data_row 的发送文本改为其计数所用的未展开图文模板，不修改镜像文件。
-其他 backend/dataset（含 mooncake）仍原样执行。
-
-示例：
-    HARBOR_BENCH_SERVING=/logs/verifier/vendored_bench_serving.py \
-        python3 run_official_bench.py --backend vllm --base-url http://localhost:8000
+All CLI arguments are forwarded verbatim; script location is passed via HARBOR_BENCH_SERVING.
 """
 
 from __future__ import annotations
@@ -24,7 +15,7 @@ from types import CodeType, ModuleType
 
 
 def native_image_benchmark_code(path: Path) -> CodeType:
-    """只修正官方图文 row 的 native prompt 选择；实现漂移时拒绝静默计分。"""
+    """Patch native SGLang image row prompt selection in memory; fail loud if upstream structure drifts."""
     tree = ast.parse(path.read_text(), filename=str(path))
     functions = [
         node for node in tree.body
@@ -46,8 +37,7 @@ def native_image_benchmark_code(path: Path) -> CodeType:
             "Unsupported native image benchmark: expected create_mm_data_row "
             "to select raw/template prompt; review the installed script before scoring"
         )
-    # 传的是 apply_chat_template 的字符串，不是 processor 展开后的 input_ids；
-    # 服务端仍负责按每张图展开视觉 token，避免重复展开。其他 backend 选择不变。
+    # Send the unexpanded chat template string so the server expands vision tokens once.
     prompts[0].value.test = ast.parse(
         "use_raw_prompt and backend != 'sglang'", mode="eval"
     ).body
@@ -55,7 +45,7 @@ def native_image_benchmark_code(path: Path) -> CodeType:
 
 
 def run_native_image_benchmark(path: Path) -> None:
-    """在独立 __main__ 命名空间执行内存修正，保留脚本文件名及 dataclass 语义。"""
+    """Execute the patched benchmark module in an isolated __main__ namespace."""
     code = native_image_benchmark_code(path)
     module = ModuleType("__main__")
     module.__file__ = str(path)
@@ -71,16 +61,15 @@ def run_native_image_benchmark(path: Path) -> None:
 
 
 def main() -> None:
-    """注入 PD 常量；仅 native image benchmark 使用图文模板传输修正。"""
+    """Stub unused PD constants to avoid eager Triton initialization and dispatch bench_serving."""
     bench_serving_raw = os.environ.get("HARBOR_BENCH_SERVING")
     if not bench_serving_raw:
         raise RuntimeError(
-            "HARBOR_BENCH_SERVING 未设置(应为 verifier-config.json 的 "
-            "bench_serving.script_path)"
+            "HARBOR_BENCH_SERVING is unset (expected bench_serving.script_path from verifier-config.json)"
         )
     bench_serving = Path(bench_serving_raw)
     if not bench_serving.is_file():
-        raise FileNotFoundError(f"bench_serving 不存在：{bench_serving}")
+        raise FileNotFoundError(f"bench_serving script not found: {bench_serving}")
     disaggregation_utils = ModuleType("sglang.srt.disaggregation.utils")
     disaggregation_utils.FAKE_BOOTSTRAP_HOST = "2.2.2.2"
     sys.modules[disaggregation_utils.__name__] = disaggregation_utils

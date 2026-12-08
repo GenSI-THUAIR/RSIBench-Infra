@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# 功能：在 Modal CPU 镜像构建阶段安装与原题一致的 Wan 引擎和质量指标依赖。
-# 参数：无。示例：bash open-lite-setup.sh；仅在独占 Sandbox 镜像中运行。
+# Install the pinned vLLM-Omni checkout and video quality metric dependencies during image build.
+# Usage: bash open-lite-setup.sh (runs inside an isolated image build).
 set -euo pipefail
 export DEBIAN_FRONTEND=noninteractive
 apt-get update

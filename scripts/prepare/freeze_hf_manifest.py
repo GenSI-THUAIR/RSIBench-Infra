@@ -1,8 +1,8 @@
-"""冻结公开 Hugging Face 模型的文件身份，不下载权重。
+"""Freeze file identities of a public Hugging Face model repository without downloading weights.
 
-参数：模型仓库、revision、输出 JSON。revision 可用 main，输出始终固定为 commit。
-示例：python3 scripts/prepare/freeze_hf_manifest.py inclusionAI/LLaDA2.1-mini main manifest.json。
-大文件取 Hub 的 LFS SHA256；只读取不超过 32 MiB 的 Git 文件并核验 blob SHA1。
+Args: repository ID, revision (branch or commit), and output JSON path; output pins the exact commit SHA.
+Example: python3 scripts/prepare/freeze_hf_manifest.py inclusionAI/LLaDA2.1-mini main manifest.json
+Reads LFS SHA-256 metadata for large files and verifies Git blob SHA-1 for files up to 32 MiB.
 """
 import argparse
 import hashlib

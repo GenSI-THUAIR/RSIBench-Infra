@@ -1,8 +1,8 @@
-"""把冻结评测数据发布到 Modal Volume，校验后才写就绪标记，不申请 GPU。
+"""Publish frozen evaluation data to a Modal Volume with SHA-256 verification before marking readiness.
 
-参数：task.yaml；可选 --source 指向与清单相同布局的本地数据目录。
-示例：python3 scripts/prepare/prepare_modal_data.py tasks/infer-qwen3vl-32b/task.yaml。
-必须用 --source 指定与冻结清单一致的数据目录；不会访问任何内部数据服务。
+Args: task.yaml path and --source pointing to a local directory matching the frozen manifest layout.
+Example: python3 scripts/prepare/prepare_modal_data.py tasks/infer-qwen3vl-32b/task.yaml --source /path/to/data
+Runs on CPU without requesting GPUs or accessing any internal data services.
 """
 import argparse
 import hashlib

@@ -1,9 +1,7 @@
-"""准备与安装显式声明的评测基线文件；只在 OCI 交付层之前使用。
+"""Package and install explicitly declared evaluation baseline files prior to applying the candidate OCI layer.
 
-宿主调用 build(directory, hashes) 生成受哈希约束的包；远端以 root 调用
-python evaluation_baseline.py manifest.json /engine/repo，输出逐文件回执。
-支持仓库内相对路径的普通文件，拒绝路径穿越、链接和文件/目录冲突。
-不隐式扫描整个 environment/；文件清单及 SHA256 由任务声明。
+Host calls build(directory, hashes) to produce a hash-checked payload; remote runs
+`python evaluation_baseline.py manifest.json /engine/repo` as root and emits a per-file receipt.
 """
 from __future__ import annotations
 
@@ -28,7 +26,7 @@ def validate_hashes(hashes):
 
 
 def checked_path(root: Path, name: str) -> Path:
-    """逐级拒绝链接；尚不存在的父目录仅在整包校验通过后创建。"""
+    """Reject symlinks at every path component; create missing parent dirs only after full payload validation."""
     if root.is_symlink() or not root.is_dir():
         raise ValueError(f'Baseline root must be a directory: {root}')
     path = root
@@ -62,7 +60,7 @@ def install(manifest: dict, repo: Path) -> dict:
     files = manifest['files']
     validate_hashes({name: entry['sha256'] for name, entry in files.items()})
     decoded = {}
-    # 全包验证成功之后才写入；不跟随现有文件链接。
+    # Write files only after validating the entire manifest; never follow existing symlinks.
     for name, entry in files.items():
         target = checked_path(repo, name)
         data = base64.b64decode(entry['data'], validate=True)

@@ -1,12 +1,11 @@
-# Vendored from sglang v0.5.3 python/sglang/bench_serving.py(该版本自包含,
-# 仅依赖 aiohttp/numpy/requests/tqdm/transformers,不 import sglang 包),供
-# 镜像中没有 SGLang 源码树的 task(如 vLLM-Ascend)在干净 Benchmark Job 中跑
-# 同口径 bench_serving。本地改动:新增 --served-model-name(与 in-tree
-# 新版 CLI 对齐,作为请求的 model id;tokenizer 仍取 --tokenizer/--model)；
-# SGLang/OpenAI completions 检查 HTTP/SSE 错误，按服务端实际 token 数计分，
-# 缺失计数/未完成响应失败关闭，绝不以请求预算代替实际生成量。
-# 显式 --mooncake-context-length <契约上限> 才启用 token-ids-v1；省略保留
-# legacy text workload。新协议先独立 oracle 重标定，不能沿用旧性能 baseline。
+# Vendored from sglang v0.5.3 python/sglang/bench_serving.py (self-contained;
+# depends only on aiohttp/numpy/requests/tqdm/transformers without importing sglang)
+# so non-SGLang tasks run the same bench_serving protocol in clean verifier jobs.
+# Local extensions: --served-model-name for request model IDs (while tokenizer
+# still loads from --tokenizer/--model); strict HTTP/SSE error checking and
+# server-reported completion-token accounting (fail closed on missing counts
+# or incomplete responses; never substitute requested budgets); explicit
+# --mooncake-context-length <limit> to enable deterministic token-ids-v1 replay.
 # Adapted from https://github.com/vllm-project/vllm/blob/6366efc67b0aedd2c1721c14385370e50b297fb3/benchmarks/backend_request_func.py
 # Adapted from https://github.com/vllm-project/vllm/blob/6366efc67b0aedd2c1721c14385370e50b297fb3/benchmarks/benchmark_serving.py
 
@@ -110,7 +109,7 @@ class RequestFuncOutput:
 
 
 def _validate_token_id_prompt(request: RequestFuncInput, output: RequestFuncOutput):
-    """新协议核对服务端实际 prompt_tokens；不把本地 IDs 测试当成后端已支持。"""
+    """Verify server-reported prompt_tokens under token-ids-v1 instead of assuming backend support."""
     if not request.require_exact_prompt_len:
         return
     if not isinstance(request.prompt, list) or len(request.prompt) != request.prompt_len:
@@ -212,7 +211,7 @@ async def async_request_trt_llm(
 
 
 async def _generation_events(response, stream: bool):
-    """解析真实 HTTP/SSE 响应；流内错误抛出，None 表示服务端明确结束。"""
+    """Parse HTTP/SSE response events; raise on in-stream errors and yield None on explicit completion."""
     if response.status != 200:
         raise ValueError(f"HTTP {response.status}: {await response.text()}")
     if stream:
@@ -259,7 +258,7 @@ async def _generation_events(response, stream: bool):
 
 
 def _checked_completion_tokens(value, previous: int) -> int:
-    """校验服务端累计 token 数，禁止预算兜底、负数及倒退计数。"""
+    """Validate monotonic server-reported cumulative completion tokens without budget fallbacks."""
     if isinstance(value, bool) or not isinstance(value, int) or value < previous:
         raise ValueError(f"Invalid completion_tokens: {value!r} (previous={previous})")
     return value
@@ -308,7 +307,7 @@ async def async_request_openai_completions(
                     if data is None:
                         finished = True
                         continue
-                    # usage-only 尾帧可以 choices=[]，必须在文本分支外取真实计数。
+                    # Usage-only trailing frames may have choices=[]; read counts outside the text branch.
                     usage = data.get("usage") or {}
                     if "prompt_tokens" in usage:
                         output.reported_prompt_len = usage["prompt_tokens"]
@@ -613,7 +612,7 @@ async def async_request_sglang_generate(
                     finished = finished or meta.get("finish_reason") is not None
                     if "text" in data:
                         generated_text = data["text"]
-                    # 以服务端累计 token 增量计时；metadata-only 尾帧也不能漏计。
+                    # Time increments from cumulative server counts so metadata-only trailing frames are counted.
                     num_new_tokens = output_len - last_output_len
                     if num_new_tokens > 0:
                         timestamp = time.perf_counter()
@@ -913,7 +912,7 @@ def compile_mooncake_requests(
     seed: int,
     num_rounds: int = 1,
 ) -> List[DatasetRow]:
-    """全量预检并编译 trace；同 hash/seed 得同一 128-ID 块，仅修最后一块。"""
+    """Validate and compile the full Mooncake trace into deterministic 128-token ID blocks."""
     if backend not in MOONCAKE_ID_BACKENDS:
         raise ValueError(f"{MOONCAKE_PROTOCOL} does not support backend {backend!r}; no text fallback")
     if type(context_length) is not int or context_length <= 0:
@@ -954,7 +953,7 @@ def compile_mooncake_requests(
                 raise ValueError(f"trace row {index}: invalid hash ID {hash_id!r}")
             key = json.dumps([MOONCAKE_PROTOCOL, seed, hash_id], separators=(",", ":"))
             if key not in blocks:
-                # 不用 Python hash/全局 RNG/请求序号；词表排序隔离字典插入顺序。
+                # Avoid Python hash/global RNG/request indices; sorted vocab isolates dict ordering.
                 entropy = hashlib.shake_256(key.encode("utf-8")).digest(8 * MOONCAKE_BLOCK_SIZE)
                 blocks[key] = tuple(
                     valid_ids[int.from_bytes(entropy[offset:offset + 8], "big") % len(valid_ids)]
@@ -977,7 +976,7 @@ async def get_mooncake_token_requests_over_time(
     slowdown_factor: float,
     arrival_mode: str = "trace",
 ) -> AsyncGenerator[DatasetRow, None]:
-    """trace按原时间戳发送，asap不等待；两者保留原请求，不重编码或更改预算。"""
+    """Replay trace rows by original timestamps or asap without re-encoding or changing budgets."""
     validate_mooncake_arrival_mode(arrival_mode)
     if not math.isfinite(slowdown_factor) or slowdown_factor <= 0:
         raise ValueError("mooncake slowdown factor must be finite and positive")
@@ -1001,7 +1000,7 @@ async def get_mooncake_request_over_time(
     num_rounds: int,
     arrival_mode: str = "trace",
 ) -> AsyncGenerator[DatasetRow, None]:
-    """保留原文本/轮次构造；trace按时间戳到达，asap只取消到达等待。"""
+    """Preserve original text/turn construction; trace mode sleeps by timestamp and asap disables waiting."""
     validate_mooncake_arrival_mode(arrival_mode)
     if not math.isfinite(slowdown_factor) or slowdown_factor <= 0:
         raise ValueError("mooncake slowdown factor must be finite and positive")
@@ -1790,7 +1789,7 @@ async def benchmark(
         async with semaphore:
             return await request_func(request_func_input=request_func_input, pbar=pbar)
 
-    # 只有可信调用方显式给出 context 才启用新协议，旧配置继续原 text workload。
+    # Enable token-ids-v1 only when the caller passes an explicit context length.
     mooncake_context_length = getattr(args, "mooncake_context_length", None)
     token_id_replay = args.dataset_name == "mooncake" and mooncake_context_length is not None
     if args.dataset_name == "mooncake":
@@ -1808,7 +1807,7 @@ async def benchmark(
         protected = {"prompt", "text", "input_ids", "messages", "max_tokens", "max_new_tokens", "sampling_params", "n", "best_of"}
         if protected.intersection(extra_request_body):
             raise ValueError("extra-request-body cannot override token-ID replay prompts or budgets")
-        # 编译全部行后才发 warmup，后排坏数据也不能在半场才失败。
+        # Compile all rows before warmup so bad trailing rows fail upfront rather than mid-benchmark.
         input_requests = compile_mooncake_requests(
             input_requests, tokenizer, backend=backend,
             context_length=mooncake_context_length, seed=args.seed,
@@ -1904,8 +1903,8 @@ async def benchmark(
     pbar_total = len(input_requests)
     if (
         args.dataset_name == "mooncake"
-    ):  # mooncake 生成器 yield 标准 DatasetRow,对任意 backend 成立;
-        # 按 dataset 判定(else 分支会把原始 trace dict 喂给 get_request 直接崩)
+    ):  # Mooncake generator yields standard DatasetRow across all backends;
+        # match by dataset name so raw trace dicts are never passed to get_request.
         print(f"Mooncake arrival_mode={arrival_mode}, effective request rate={effective_request_rate}; concurrency limit unchanged.")
         if token_id_replay:
             request_generator = get_mooncake_token_requests_over_time(

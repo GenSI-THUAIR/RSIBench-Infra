@@ -1,5 +1,5 @@
-# 资源继承 task.yaml，仅替换 GPU 类型；Modal Sandbox 无磁盘容量请求接口。
-# reuse_resources 按用户决定暂用旧分母；原测量条件和记录保持不变。
+# Resources inherit task.yaml and override only the GPU type; Modal Sandbox has no storage_mb limit.
+# reuse_resources allows reusing the calibrated H200 baseline when CPU/memory allocations differ.
 jobs_dir: jobs
 n_attempts: 1
 n_concurrent_trials: 1

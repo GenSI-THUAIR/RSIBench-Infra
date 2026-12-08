@@ -1,4 +1,4 @@
-# 手写运行配置；run_task.sh 启动时与每题 task.yaml 整合。
+# CPU-only delivery check configuration merged with each task.yaml at launch time.
 jobs_dir: jobs
 n_attempts: 1
 n_concurrent_trials: 1

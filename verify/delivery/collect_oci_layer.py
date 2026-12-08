@@ -1,21 +1,13 @@
-"""Agent Job 收尾时校验 agent 交付的 OCI image layer 并生成元数据(不再生成 Git diff)。
+"""Validate an agent-submitted OCI filesystem layer and emit patch-metadata.json.
 
-本文件由 schemas/build.py 原样嵌进每道 layer 型 task 的 [[verifier.collect]] heredoc,
-在 Agent Job 的 pod 内以 root 执行;只依赖标准库。agent 自己负责生成并维护
-`<output_dir>/<layer_artifact>`(标准 OCI layer tar+gzip,路径相对 rootfs 根);
-这里只做:文件存在、体积上限、gzip 可解、是 tar、含约定 launch.sh 条目,并计算
-压缩 blob sha256 与未压缩 diff_id,连同引擎仓库的 git 基线/终态 tree 一起写入
-`<output_dir>/patch-metadata.json`(文件名沿用,verifier 按 layer_* 字段分派)。
+Embedded into each task's [[verifier.collect]] hook by schemas/build.py and executed as root
+at the end of the agent phase using standard-library Python only.
 
-参数:
-  argv[1] engine_repo          引擎源码树(须是 git 仓库)
-  argv[2] output_dir           交付目录(/logs/submission)
-  argv[3] baseline_tree_file   环境层在 agent 起跑前写下的基线 worktree tree
-  argv[4] layer_artifact       约定的层文件名(submit_oci.tar.gz)
-
-示例:
-  python3 collect_oci_layer.py /sgl-workspace/sglang /logs/submission \
-      /tmp/.harbor-git-baseline-tree submit_oci.tar.gz
+Args:
+  argv[1] engine_repo         Engine git repository path
+  argv[2] output_dir          Submission directory (/logs/submission)
+  argv[3] baseline_tree_file  Clean baseline git tree recorded before agent start
+  argv[4] layer_artifact      Expected OCI layer filename (submit_oci.tar.gz)
 """
 import gzip
 import hashlib
@@ -35,15 +27,15 @@ baseline_tree_file = Path(sys.argv[3])
 layer_artifact = sys.argv[4]
 layer_path = output / layer_artifact
 if not (repo / ".git").is_dir():
-    raise RuntimeError(f"引擎 Git 仓库不存在：{repo}")
+    raise RuntimeError(f"Engine git repository not found: {repo}")
 if not baseline_tree_file.is_file():
-    raise RuntimeError(f"缺少 Agent 启动前的 worktree snapshot：{baseline_tree_file}")
+    raise RuntimeError(f"Missing pre-agent baseline tree snapshot: {baseline_tree_file}")
 if not layer_path.is_file():
-    raise RuntimeError(f"agent 未交付 OCI layer：{layer_path}")
+    raise RuntimeError(f"Agent did not submit OCI layer: {layer_path}")
 
 size = layer_path.stat().st_size
 if size > MAX_LAYER_BYTES:
-    raise RuntimeError(f"OCI layer 压缩体积 {size} 超过上限 {MAX_LAYER_BYTES}")
+    raise RuntimeError(f"Compressed OCI layer size {size} exceeds limit {MAX_LAYER_BYTES}")
 blob = hashlib.sha256(layer_path.read_bytes()).hexdigest()
 diff = hashlib.sha256()
 unpacked = 0
@@ -55,12 +47,12 @@ with gzip.open(layer_path, "rb") as stream:
         diff.update(chunk)
         unpacked += len(chunk)
         if unpacked > MAX_UNPACKED_BYTES:
-            raise RuntimeError(f"OCI layer 解压体积超过上限 {MAX_UNPACKED_BYTES}")
+            raise RuntimeError(f"Uncompressed OCI layer size exceeds limit {MAX_UNPACKED_BYTES}")
 launch_member = str(Path(*repo.parts[1:]) / "launch.sh")
 with tarfile.open(layer_path, "r:gz") as tar:
     names = [name.removeprefix("./") for name in tar.getnames()]
 if launch_member not in names:
-    raise RuntimeError(f"OCI layer 未包含约定启动脚本条目：{launch_member}")
+    raise RuntimeError(f"OCI layer is missing required launch script entry: {launch_member}")
 
 base_commit = subprocess.check_output(
     ["git", "-C", str(repo), "rev-parse", "HEAD"], text=True

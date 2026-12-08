@@ -1,7 +1,7 @@
-"""通过已创建的命名 actor 查询全部 Ray rank 状态，不启动模型或重新创建 actor。
+"""Query all named Ray rank actors for status diagnostics without launching models or creating actors.
 
-参数：期望节点数。示例：python ray_service_probe.py 4
-缺 rank、连接错误原样失败；stdout 唯一 HARBOR_RAY_STATUS 帧供宿主解析。
+Args: expected rank count. Example: python ray_service_probe.py 4
+Emits a single HARBOR_RAY_STATUS JSON line on stdout for host-side parsing.
 """
 import json
 import sys

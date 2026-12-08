@@ -1,1 +1,1 @@
-"""video 评测组件。"""
+"""Video and audio-video evaluation scripts."""

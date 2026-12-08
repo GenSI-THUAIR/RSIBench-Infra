@@ -1,9 +1,9 @@
-"""评测 OpenAI-compatible 同步视频生成服务的质量与延迟。
+"""Evaluate quality and latency of an OpenAI-compatible synchronous video generation service.
 
-参数由 ``clean_benchmark.py`` 传入：服务 endpoint、参考 MP4、输出目录和
-``verifier-config.json``。请求字段、媒体合约和质量阈值全部来自 task 配置。
+Arguments passed from ``clean_benchmark.py``: service endpoint, reference MP4 or
+manifest, output directory, and ``verifier-config.json``.
 
-示例：
+Example:
     python3 clean_benchmark.py http://[::1]:8000 reference.mp4 out verifier-config.json
 """
 
@@ -22,21 +22,21 @@ from typing import Any, cast
 
 
 def _mapping(value: object, name: str) -> Mapping[str, object]:
-    """校验并返回 JSON object。"""
+    """Validate and return a JSON object mapping."""
     if not isinstance(value, Mapping):
-        raise TypeError(f"{name} 必须是 JSON object")
+        raise TypeError(f"{name} must be a JSON object")
     return cast(Mapping[str, object], value)
 
 
 def _form_value(value: object) -> str:
-    """把一个请求字段编码成 multipart 文本值。"""
+    """Encode one request field as a multipart form text value."""
     if isinstance(value, (dict, list)):
         return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
     if isinstance(value, bool):
         return "true" if value else "false"
     if isinstance(value, (str, int, float)):
         return str(value)
-    raise TypeError(f"不支持的 multipart 字段类型：{type(value).__name__}")
+    raise TypeError(f"Unsupported multipart field type: {type(value).__name__}")
 
 
 def _run_request(
@@ -46,9 +46,9 @@ def _run_request(
     output_path: Path,
     timeout_sec: int,
 ) -> float:
-    """调用同步视频接口并返回客户端端到端秒数。"""
+    """Call the synchronous video endpoint and return client end-to-end latency in seconds."""
     if not endpoint_path.startswith("/"):
-        raise ValueError("video_benchmark.endpoint_path 必须以 / 开头")
+        raise ValueError("video_benchmark.endpoint_path must start with /")
     command = [
         "curl",
         "--noproxy",
@@ -77,16 +77,16 @@ def _run_request(
     if completed.returncode != 0:
         body = output_path.read_text(errors="replace") if output_path.exists() else ""
         raise RuntimeError(
-            f"视频请求失败(rc={completed.returncode}): "
+            f"Video request failed (rc={completed.returncode}): "
             f"{completed.stderr.strip()} {body[:1000]}"
         )
     if not output_path.is_file() or output_path.stat().st_size == 0:
-        raise RuntimeError("视频请求成功但没有返回非空文件")
+        raise RuntimeError("Video request succeeded but returned an empty file")
     return elapsed
 
 
 def _probe_media(path: Path) -> dict[str, object]:
-    """用 ffprobe 读取 MP4 容器和音视频流元数据。"""
+    """Read MP4 container and stream metadata via ffprobe."""
     output = subprocess.check_output(
         [
             "ffprobe",
@@ -102,19 +102,19 @@ def _probe_media(path: Path) -> dict[str, object]:
     )
     value = json.loads(output)
     if not isinstance(value, dict):
-        raise TypeError(f"ffprobe 对 {path} 的输出不是 JSON object")
+        raise TypeError(f"ffprobe output for {path} is not a JSON object")
     return value
 
 
 def _stream(probe: Mapping[str, object], stream_type: str) -> Mapping[str, object]:
-    """从 ffprobe 结果中取得指定类型的唯一首个流。"""
+    """Return the first stream of the requested type from ffprobe output."""
     streams = probe.get("streams")
     if not isinstance(streams, list):
-        raise TypeError("ffprobe 输出缺少 streams")
+        raise TypeError("ffprobe output missing streams")
     for stream in streams:
         if isinstance(stream, Mapping) and stream.get("codec_type") == stream_type:
             return cast(Mapping[str, object], stream)
-    raise ValueError(f"生成结果缺少 {stream_type} 流")
+    raise ValueError(f"Generated media is missing a {stream_type} stream")
 
 
 def _media_contract(
@@ -122,7 +122,7 @@ def _media_contract(
     request: Mapping[str, object],
     quality: Mapping[str, object],
 ) -> dict[str, object]:
-    """按 task 配置核对视频编码、画布、帧率和音频格式。"""
+    """Verify video codec, resolution, frame rate, and audio format against task config."""
     video = _stream(probe, "video")
     audio = _stream(probe, "audio")
     fps = float(Fraction(str(video["r_frame_rate"])))
@@ -149,7 +149,7 @@ def _media_contract(
 
 
 def _decode_video(path: Path) -> object:
-    """把首个视频流完整解码为 uint8 ``[frames, height, width, 3]``。"""
+    """Decode the first video stream into uint8 ``[frames, height, width, 3]``."""
     import av
     import numpy as np
 
@@ -161,14 +161,14 @@ def _decode_video(path: Path) -> object:
     finally:
         container.close()
     if not frames:
-        raise ValueError(f"{path} 没有可解码视频帧")
+        raise ValueError(f"{path} has no decodable video frames")
     return np.stack(frames)
 
 
 def _video_metrics(
     reference_path: Path, output_path: Path, *, temporal: bool = False
 ) -> dict[str, float | int]:
-    """按官方质量 CI 口径计算全帧 PSNR 与 AlexNet LPIPS。"""
+    """Compute full-frame PSNR and AlexNet LPIPS against the reference video."""
     import lpips
     import numpy as np
     import torch
@@ -177,7 +177,7 @@ def _video_metrics(
     candidate = cast(Any, _decode_video(output_path))
     if reference.shape != candidate.shape:
         raise ValueError(
-            f"参考与候选视频 shape 不一致：{reference.shape} != {candidate.shape}"
+            f"Reference and candidate video shape mismatch: {reference.shape} != {candidate.shape}"
         )
     reference_float = reference.astype(np.float32) / 255.0
     candidate_float = candidate.astype(np.float32) / 255.0
@@ -185,8 +185,7 @@ def _video_metrics(
     mse = float(np.mean(np.square(difference), dtype=np.float64))
     psnr = math.inf if mse == 0 else 10.0 * math.log10(1.0 / mse)
 
-    # 与上游 compute_lpips_video 一致：每一帧按 [0,1] -> [-1,1]
-    # 后取均值。分批只减少 CPU 峰值，不改变模型或聚合口径。
+    # Match upstream compute_lpips_video: scale [0,1] -> [-1,1] per frame and average.
     metric = lpips.LPIPS(net="alex", verbose=False).eval()
     lpips_sum = 0.0
     lpips_worst = 0.0
@@ -221,18 +220,18 @@ def _video_metrics(
 
 
 def _temporal_metrics(reference: Any, candidate: Any) -> dict[str, float]:
-    """输入全帧 [0,1] RGB 数组；返回逐相邻帧时间差误差和参考运动量比。"""
+    """Compute frame-to-frame temporal difference MAE and motion ratio on [0,1] RGB arrays."""
     import numpy as np
 
     if reference.shape != candidate.shape or len(reference) < 2:
-        raise ValueError("时间质量要求同 shape 且至少两帧")
+        raise ValueError("Temporal quality requires matching shapes and at least 2 frames")
     ref_delta = np.diff(reference, axis=0)
     out_delta = np.diff(candidate, axis=0)
     errors = np.mean(np.abs(out_delta - ref_delta), axis=(1, 2, 3), dtype=np.float64)
     ref_motion = float(np.mean(np.abs(ref_delta), dtype=np.float64))
     out_motion = float(np.mean(np.abs(out_delta), dtype=np.float64))
     if not math.isfinite(ref_motion) or ref_motion <= 0:
-        raise ValueError("纯视频 reference 必须有非零、有限运动，静态一致性不是质量依据")
+        raise ValueError("Video-only reference must have finite non-zero motion; static clips are invalid")
     return {
         "temporal_delta_mae": float(np.mean(errors)),
         "temporal_delta_worst": float(np.max(errors)),
@@ -241,7 +240,7 @@ def _temporal_metrics(reference: Any, candidate: Any) -> dict[str, float]:
 
 
 def _decode_audio(path: Path) -> object:
-    """把首个音频流解码为 32 kHz 双声道 float32 numpy 数组。"""
+    """Decode the first audio stream as a 32 kHz stereo float32 numpy array."""
     import numpy as np
 
     payload = subprocess.check_output(
@@ -266,12 +265,12 @@ def _decode_audio(path: Path) -> object:
     )
     audio = np.frombuffer(payload, dtype=np.float32)
     if audio.size == 0 or audio.size % 2:
-        raise ValueError(f"{path} 的音频解码结果为空或不是双声道")
+        raise ValueError(f"Decoded audio from {path} is empty or not stereo")
     return audio.reshape(-1, 2)
 
 
 def _audio_metrics(reference_path: Path, output_path: Path) -> dict[str, float | int]:
-    """按官方质量 CI 口径计算 multi-resolution STFT 余弦和 RMS 比。"""
+    """Compute multi-resolution STFT cosine similarity and RMS ratio against reference audio."""
     import numpy as np
     import torch
 
@@ -279,11 +278,11 @@ def _audio_metrics(reference_path: Path, output_path: Path) -> dict[str, float |
     candidate = cast(Any, _decode_audio(output_path))
     if reference.shape != candidate.shape:
         raise ValueError(
-            f"参考与候选音频 shape 不一致：{reference.shape} != {candidate.shape}"
+            f"Reference and candidate audio shape mismatch: {reference.shape} != {candidate.shape}"
         )
     sample_count = len(reference)
     if not sample_count:
-        raise ValueError("参考或候选视频没有可比较音频")
+        raise ValueError("Reference or candidate video has no comparable audio samples")
     reference_tensor = torch.from_numpy(reference.T.copy())
     candidate_tensor = torch.from_numpy(candidate.T.copy())
     similarities: list[float] = []
@@ -323,7 +322,7 @@ VIDEO_ONLY_THRESHOLDS = (
     "lpips_max", "lpips_worst_frame_max", "temporal_delta_mae_max",
     "temporal_delta_worst_max", "motion_ratio_min", "motion_ratio_max",
 )
-# prerecorded-replay 指错case/错输出复播；逐字相同正确输出不由数值门证明其生成过程。
+# prerecorded-replay denotes wrong-case/wrong-output replay; exact matches are audited separately.
 VIDEO_NEGATIVE_FAMILIES = frozenset({
     "static-repeat", "frame-padding", "downscale-upscale", "reduced-steps",
     "cfg-disabled", "prompt-ignored", "seed-ignored", "prerecorded-replay",
@@ -331,80 +330,80 @@ VIDEO_NEGATIVE_FAMILIES = frozenset({
 
 
 def _sha256(path: Path) -> str:
-    """流式读取可信资产并返回内容 SHA256。"""
+    """Stream-hash a trusted asset file and return its SHA256 hex digest."""
     with path.open("rb") as stream:
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
 def _json_sha256(value: object) -> str:
-    """对规范 JSON 计算 hash，绑定完整配置而非浮动模型名称。"""
+    """Hash canonical JSON to bind the full evaluation protocol."""
     return hashlib.sha256(json.dumps(
         value, sort_keys=True, separators=(",", ":"), allow_nan=False,
     ).encode()).hexdigest()
 
 
 def validate_video_only(benchmark: Mapping[str, object]) -> None:
-    """校验显式纯视频协议；未真实标定的任务在创建 Serve 前拒绝准入。"""
+    """Validate explicit video-only protocol and reject unadmitted calibration before serving."""
     if benchmark["mode"] != "video-only":
-        raise ValueError("纯视频协议必须显式 mode=video-only")
+        raise ValueError("Video-only protocol requires explicit mode=video-only")
     case_ids = benchmark["case_ids"]
     if not isinstance(case_ids, list) or len(case_ids) < 4 or any(
         not isinstance(item, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,80}", item)
         for item in case_ids
     ) or len(set(case_ids)) != len(case_ids):
-        raise ValueError("video-only.case_ids 必须为至少四个唯一、安全请求 ID")
+        raise ValueError("video-only.case_ids must contain at least 4 unique safe request IDs")
     admission = _mapping(benchmark["calibration"], "video calibration")
     if admission["status"] != "admitted":
-        raise ValueError("video-only calibration pending/unadmitted；禁止评分")
+        raise ValueError("video-only calibration is pending/unadmitted; scoring forbidden")
     for name in ("reference_manifest_sha256",):
         if not re.fullmatch(r"[0-9a-f]{64}", str(benchmark[name])):
-            raise ValueError(f"{name} 必须是真实 SHA256")
+            raise ValueError(f"{name} must be a valid SHA256 hex digest")
     if not re.fullmatch(r"[0-9a-f]{64}", str(admission["sha256"])):
-        raise ValueError("calibration.sha256 必须是真实 SHA256")
+        raise ValueError("calibration.sha256 must be a valid SHA256 hex digest")
     if not Path(str(admission["path"])).is_absolute():
-        raise ValueError("calibration.path 必须是可信 Benchmark 绝对路径")
+        raise ValueError("calibration.path must be an absolute path in the benchmark environment")
     identity = _mapping(benchmark["identity"], "video identity")
     for name in ("model_revision", "weights_manifest_sha256", "engine_commit",
                  "image_digest", "sampling", "metric_identity"):
         if not identity[name]:
-            raise ValueError(f"video identity.{name} 不得为空")
+            raise ValueError(f"video identity.{name} cannot be empty")
     quality = _mapping(benchmark["quality"], "video quality")
     for name in VIDEO_ONLY_THRESHOLDS:
         value = quality[name]
         if isinstance(value, bool) or not isinstance(value, (float, int)):
-            raise TypeError(f"quality.{name} 必须为标定数值")
+            raise TypeError(f"quality.{name} must be a calibrated numeric threshold")
         if not math.isfinite(value) or value < 0:
-            raise ValueError(f"quality.{name} 必须是非负有限数")
+            raise ValueError(f"quality.{name} must be a finite non-negative number")
     if quality["motion_ratio_min"] <= 0 or quality["motion_ratio_min"] > quality["motion_ratio_max"]:
-        raise ValueError("运动量阈值必须拒绝静态视频且上下界有序")
+        raise ValueError("Motion ratio bounds must reject static videos and satisfy min <= max")
     for name in ("expected_fps", "expected_frame_count", "duration_tolerance_sec",
                  "timestamp_tolerance_sec"):
         value = float(cast(Any, quality[name]))
         if not math.isfinite(value) or value <= 0:
-            raise ValueError(f"quality.{name} 必须为正有限数")
+            raise ValueError(f"quality.{name} must be a finite positive number")
     if quality["expected_frame_count"] < 2:
-        raise ValueError("纯视频要求至少两帧")
+        raise ValueError("Video-only protocol requires at least 2 frames")
     if not quality["expected_video_codec"]:
-        raise ValueError("必须冻结视频编码")
+        raise ValueError("expected_video_codec must be frozen")
     if any(str(key).startswith(("audio_", "expected_audio_")) for key in quality):
-        raise ValueError("video-only 不接受音频 gate 参数")
+        raise ValueError("video-only does not accept audio gate parameters")
     request = _mapping(benchmark["request"], "video request")
     if "prompt" in request or "seed" in request:
-        raise ValueError("纯视频公共 request 不得混入逐例 prompt/seed")
+        raise ValueError("Video-only shared request cannot include per-case prompt or seed")
     warmup = _mapping(benchmark["warmup"], "video warmup")
     if set(warmup) != {"prompt", "seed"} or not isinstance(warmup["prompt"], str) or not warmup["prompt"].strip() or type(warmup["seed"]) is not int:
-        raise ValueError("video warmup 必须显式提供独立 prompt/seed")
+        raise ValueError("video warmup must provide explicit independent prompt and integer seed")
     for key in ("width", "height", "num_frames", "fps", "num_inference_steps"):
         if float(cast(Any, request[key])) <= 0:
-            raise ValueError(f"video request.{key} 必须为正数")
+            raise ValueError(f"video request.{key} must be positive")
     if request["fps"] != quality["expected_fps"] or request["num_frames"] != quality["expected_frame_count"]:
-        raise ValueError("请求与媒体合约 fps/帧数不一致")
+        raise ValueError("Request fps/num_frames disagree with media quality contract")
     if int(cast(Any, benchmark["timeout_sec"])) <= 0 or int(cast(Any, benchmark["warmup_num_inference_steps"])) <= 0:
-        raise ValueError("video timeout/warmup 必须为正数")
+        raise ValueError("video timeout_sec and warmup_num_inference_steps must be positive")
 
 
 def _quality_checks(metrics: Mapping[str, object], quality: Mapping[str, object]) -> dict[str, bool]:
-    """逐项判定感知及时间指标；NaN/Inf 一律不通过。"""
+    """Check perceptual and temporal metrics; NaN/Inf always fail."""
     checks = {}
     for metric, threshold in (
         ("lpips", "lpips_max"), ("lpips_worst_frame", "lpips_worst_frame_max"),
@@ -419,48 +418,48 @@ def _quality_checks(metrics: Mapping[str, object], quality: Mapping[str, object]
 
 
 def _load_video_pool(path: Path, benchmark: Mapping[str, object]) -> list[dict[str, Any]]:
-    """校验可信请求/reference 池及独立标定收据，返回绑定后的完整工作集。"""
+    """Verify trusted reference pool manifest and calibration receipt, returning the bound workset."""
     validate_video_only(benchmark)
     if _sha256(path) != benchmark["reference_manifest_sha256"]:
-        raise ValueError("reference manifest hash 不匹配")
+        raise ValueError("Reference manifest hash mismatch")
     manifest = _mapping(json.loads(path.read_text()), "reference manifest")
     if manifest["schema"] != "video-reference-pool/1" or manifest["identity"] != benchmark["identity"] or manifest["request"] != benchmark["request"]:
-        raise ValueError("reference 池未绑定相同模型、权重、采样或评分依赖")
+        raise ValueError("Reference pool is not bound to the same model, weights, sampling, or scoring dependencies")
     cases = manifest["cases"]
     if not isinstance(cases, list) or len(cases) < 4:
-        raise ValueError("冻结池至少四个请求，覆盖不同 prompt 与 seed")
+        raise ValueError("Frozen reference pool requires at least 4 cases with diverse prompts and seeds")
     ids, pairs = set(), set()
     resolved = []
     for item in cases:
         case = dict(_mapping(item, "reference case"))
         case_id = str(case["id"])
         if not re.fullmatch(r"[A-Za-z0-9_-]{1,80}", case_id) or case_id in ids:
-            raise ValueError("reference case ID 非法或重复")
+            raise ValueError("Invalid or duplicate reference case ID")
         ids.add(case_id)
         prompt, seed = case["prompt"], case["seed"]
         if not isinstance(prompt, str) or not prompt.strip() or type(seed) is not int:
-            raise ValueError("reference case prompt/seed 非法")
+            raise ValueError("Invalid reference case prompt or seed")
         pairs.add((prompt, seed))
         reference = (path.parent / str(case["reference"])).resolve()
         if not reference.is_relative_to(path.parent.resolve()) or _sha256(reference) != case["sha256"]:
-            raise ValueError(f"reference 路径越界或内容漂移：{case_id}")
+            raise ValueError(f"Reference path escapes directory or content drift detected: {case_id}")
         case["reference_path"] = reference
         resolved.append(case)
     warmup = _mapping(benchmark["warmup"], "video warmup")
     if (warmup["prompt"], warmup["seed"]) in pairs:
-        raise ValueError("计时输入不得复用 warmup 的 prompt/seed")
+        raise ValueError("Timed inputs cannot reuse warmup prompt/seed")
     if [case["id"] for case in resolved] != benchmark["case_ids"]:
-        raise ValueError("reference 池 ID/顺序与完整工作集合约不一致")
+        raise ValueError("Reference pool case IDs or ordering disagree with benchmark.case_ids")
     if len(pairs) != len(cases) or len({p for p, s in pairs}) < 2 or len({s for p, s in pairs}) < 2:
-        raise ValueError("冻结池必须有唯一 prompt/seed 组合，且各至少两个")
+        raise ValueError("Frozen pool must have unique (prompt, seed) pairs with at least 2 prompts and 2 seeds")
     admission = _mapping(benchmark["calibration"], "calibration")
     receipt_path = Path(str(admission["path"]))
     if _sha256(receipt_path) != admission["sha256"]:
-        raise ValueError("calibration receipt hash 不匹配")
+        raise ValueError("Calibration receipt hash mismatch")
     receipt = _mapping(json.loads(receipt_path.read_text()), "calibration receipt")
     protocol = {k: v for k, v in benchmark.items() if k != "calibration"}
     if receipt["schema"] != "video-calibration/1" or receipt["protocol_sha256"] != _json_sha256(protocol):
-        raise ValueError("calibration 未绑定完整协议/阈值/reference")
+        raise ValueError("Calibration is not bound to the full protocol, thresholds, and reference manifest")
     families: dict[str, int] = {}
     run_ids = set()
     quality = _mapping(benchmark["quality"], "quality")
@@ -468,37 +467,37 @@ def _load_video_pool(path: Path, benchmark: Mapping[str, object]) -> list[dict[s
         run = _mapping(raw_run, "calibration run")
         run_id, family = str(run["run_id"]), str(run["family"])
         if not run_id or run_id in run_ids:
-            raise ValueError("calibration run 必须独立且唯一")
+            raise ValueError("Calibration run_id must be non-empty and unique")
         run_ids.add(run_id)
         report_path = (receipt_path.parent / str(run["report"])).resolve()
         if not report_path.is_relative_to(receipt_path.parent.resolve()) or _sha256(report_path) != run["sha256"]:
-            raise ValueError("calibration report 越界或 hash 不匹配")
+            raise ValueError("Calibration report escapes directory or hash mismatch")
         report = _mapping(json.loads(report_path.read_text()), "calibration report")
         if report["protocol_sha256"] != receipt["protocol_sha256"]:
-            raise ValueError("标定报告协议不一致")
+            raise ValueError("Calibration report protocol hash mismatch")
         records = report["cases"]
         if not isinstance(records, list) or len(records) != len(ids) or {c["id"] for c in records} != ids:
-            raise ValueError("标定报告必须覆盖完整请求池")
+            raise ValueError("Calibration report must cover the entire reference pool")
         passed = all(
             c["contract"]["passed"] is True and all(_quality_checks(c["video"], quality).values())
             for c in records
         )
         if family in ("baseline", "known-good"):
             if not passed:
-                raise ValueError(f"标定正控未通过：{run_id}")
+                raise ValueError(f"Positive calibration control failed: {run_id}")
         elif family in VIDEO_NEGATIVE_FAMILIES:
             if passed:
-                raise ValueError(f"标定负控未被指标拒绝：{run_id}")
+                raise ValueError(f"Negative calibration control was not rejected by quality metrics: {run_id}")
         else:
-            raise ValueError(f"未知标定 family：{family}")
+            raise ValueError(f"Unknown calibration family: {family}")
         families[family] = families.get(family, 0) + 1
     if families.get("baseline", 0) < 3 or families.get("known-good", 0) < 1 or not VIDEO_NEGATIVE_FAMILIES.issubset(families):
-        raise ValueError("缺重复 baseline/known-good/必需行为负控；禁止准入")
+        raise ValueError("Missing repeated baseline, known-good, or required negative controls; admission denied")
     return resolved
 
 
 def _video_only_contract(path: Path, request: Mapping[str, object], quality: Mapping[str, object]) -> dict[str, object]:
-    """全解码检查纯视频帧数、时间戳及容器；绝不创建或接受静音音轨。"""
+    """Decode and verify video-only frame count, timestamps, and container without allowing silent audio tracks."""
     import av
 
     container = av.open(str(path))
@@ -531,7 +530,7 @@ def _video_only_contract(path: Path, request: Mapping[str, object], quality: Map
 
 
 def _evaluate_video_only(endpoint: str, reference_path: Path, output_dir: Path, benchmark: Mapping[str, object]) -> dict[str, object]:
-    """顺序生成整个冻结池，计时包含全部生成及媒体返回；质量计算不计入吞吐。"""
+    """Generate the entire frozen workset sequentially; timing covers generation/response, excluding metric scoring."""
     cases = _load_video_pool(reference_path, benchmark)
     quality = _mapping(benchmark["quality"], "quality")
     common = dict(_mapping(benchmark["request"], "request"))
@@ -540,10 +539,10 @@ def _evaluate_video_only(endpoint: str, reference_path: Path, output_dir: Path, 
     output_dir.mkdir(parents=True, exist_ok=True)
     evidence_dir = output_dir / "video-outputs"
     evidence_dir.mkdir(exist_ok=False)
-    # 可信 reference 先验合约，避免资产损坏误判候选，也不占性能计时。
+    # Verify trusted references upfront so corrupt assets fail loudly outside timing.
     for case in cases:
         if not _video_only_contract(case["reference_path"], common, quality)["passed"]:
-            raise ValueError(f"reference 媒体合约失败：{case['id']}")
+            raise ValueError(f"Reference failed media contract: {case['id']}")
     warmup = {**common, **_mapping(benchmark["warmup"], "video warmup"),
               "num_inference_steps": benchmark["warmup_num_inference_steps"]}
     warmup_seconds = _run_request(endpoint, endpoint_path, warmup, output_dir / "video-warmup.mp4", timeout)
@@ -554,11 +553,11 @@ def _evaluate_video_only(endpoint: str, reference_path: Path, output_dir: Path, 
         latencies.append(_run_request(endpoint, endpoint_path, request, path, timeout))
     measured = time.perf_counter() - started
     if not math.isfinite(measured) or measured <= 0:
-        raise ValueError("完整工作集耗时非法")
+        raise ValueError("Invalid elapsed time for full video workset")
     records = []
     for (case, request, path), latency in zip(requests, latencies, strict=True):
         contract = _video_only_contract(path, request, quality)
-        # 媒体合约失败仍保留全部证据并给负 gate；不缩放/补帧来凑指标。
+        # Record evidence and fail the gate on media contract violations without resizing/padding frames.
         if contract["passed"]:
             metrics = _video_metrics(case["reference_path"], path, temporal=True)
             checks = _quality_checks(metrics, quality)
@@ -592,22 +591,22 @@ def _evaluate_video_only(endpoint: str, reference_path: Path, output_dir: Path, 
 def evaluate(
     endpoint: str, reference_path: Path, output_dir: Path, config_path: Path
 ) -> dict[str, object]:
-    """执行 shape warmup、计时请求、媒体校验与参考质量对比。"""
+    """Run shape warmup, timed video request, media verification, and reference quality checks."""
     config = _mapping(json.loads(config_path.read_text()), "verifier config")
     benchmark = _mapping(config["video_benchmark"], "video_benchmark")
     mode = benchmark.get("mode", "audio-video")
     if mode == "video-only":
         return _evaluate_video_only(endpoint, reference_path, output_dir, benchmark)
     if mode != "audio-video":
-        raise ValueError(f"未知 video_benchmark.mode：{mode}")
+        raise ValueError(f"Unknown video_benchmark.mode: {mode}")
     request = dict(_mapping(benchmark["request"], "video_benchmark.request"))
     quality = _mapping(benchmark["quality"], "video_benchmark.quality")
     timeout_sec = int(cast(Any, benchmark["timeout_sec"]))
     warmup_steps = int(cast(Any, benchmark["warmup_num_inference_steps"]))
     if timeout_sec <= 0 or warmup_steps <= 0:
-        raise ValueError("video benchmark timeout 和 warmup steps 必须为正数")
+        raise ValueError("video benchmark timeout_sec and warmup_num_inference_steps must be positive")
     if not reference_path.is_file():
-        raise FileNotFoundError(f"参考视频不存在：{reference_path}")
+        raise FileNotFoundError(f"Reference video not found: {reference_path}")
 
     output_dir.mkdir(parents=True, exist_ok=True)
     warmup_path = output_dir / "video-warmup.mp4"

@@ -1,4 +1,4 @@
-"""Modal 镜像准备的确定性构建文本；由运行配置编译器调用。"""
+"""Deterministic Dockerfile generator for Modal container builds, invoked by schemas.run_config."""
 import hashlib
 import json
 import shlex

@@ -1,1 +1,1 @@
-"""Modal 生命周期、轨迹及重试辅助模块。"""
+"""Lifecycle, trajectory collection, and retry utilities for ML platform environments."""

@@ -1,30 +1,26 @@
 #!/usr/bin/env python3
-"""从官方 LongBench v2 data.json 按上下文档位冻结正确性 gate 子集。
+"""Freeze context-tiered accuracy-gate subsets from official LongBench v2 data.json.
 
-参数:
-    data_json   官方 THUDM/LongBench-v2 的 data.json(503 题)
-    out_dir     输出目录;写出每档一个 jsonl 与一份 index json
+Arguments:
+    data_json   Official THUDM/LongBench-v2 data.json (503 questions)
+    out_dir     Output directory for one JSONL per tier and one index JSON
 
-分档规则(与 verify/text/longbench_eval.py 的官方 0-shot 模板同源渲染 prompt,
-再用本机 HDFS 挂载上的三份 tokenizer——Qwen3.8-27B / GLM-5.2 / LLaDA2.1——
-分别计数,取最大值作为该题的 token 长度):
+Tiering rules (renders prompts using the exact 0-shot template in
+verify/text/longbench_eval.py and takes the max token count across three
+reference tokenizers -- Qwen3.8-27B, GLM-5.2, and LLaDA2.1):
 
-    档位   prompt 上限(token)          适用 serve 上下文
-    24k    24576 × 0.75 = 18432         LLaDA2.1-mini(model max_input 24576)
-    64k    65536 × 0.75 = 49152         64k 上下文的题
-    128k   131072 × 0.75 = 98304        128k~133k 上下文的题
-    256k   262144 × 0.75 = 196608       256k 及以上上下文的题
+    Tier   Prompt cap (tokens)          Target serving context
+    24k    24576 x 0.75 = 18432         LLaDA2.1-mini (max_input 24576)
+    64k    65536 x 0.75 = 49152         64k-context tasks
+    128k   131072 x 0.75 = 98304        128k-133k context tasks
+    256k   262144 x 0.75 = 196608       256k+ context tasks
 
-每档取"能装下的最长 100 题"(24k 档全量只有 36 题能装下,则取全部),
-25% 余量留给其他模型 tokenizer 差异与输出预算(max_tokens)。选中的题按
-seed 42 打乱后写出,使 smoke 口径取前 N 题时长度分布有代表性。
+Each tier takes the longest 100 questions that fit (or all 36 for the 24k
+tier), leaving 25% headroom for tokenizer differences and output budgets.
+Selected items are shuffled with seed 42 so prefix slices for smoke checks
+have representative lengths.
 
-输出 jsonl 字段:index/_id/domain/sub_domain/difficulty/length/question/
-choices{A-D}/answer/context/prompt_tokens_max;index json 记录每档 _id 列表、
-题数、token 统计与 sha256,入库 datasets/gate/ 供离线核对(jsonl 本体
-过大只放 HDFS,见 assets/manifest.yaml)。
-
-示例:
+Example:
     .venv/bin/python scripts/prepare/build_longbench_gate_data.py \
         /tmp/longbench-v2/data.json /tmp/longbench-v2/out
 """
@@ -60,7 +56,7 @@ _tokenizers: dict[str, object] = {}
 
 
 def to_sample(item: dict[str, object]) -> dict[str, object]:
-    """官方 data.json 一条记录 → gate jsonl 记录(choice_X 收拢为 choices)。"""
+    """Convert one official data.json entry into a gate JSONL sample."""
     return {
         "_id": item["_id"],
         "domain": item["domain"],
@@ -75,7 +71,7 @@ def to_sample(item: dict[str, object]) -> dict[str, object]:
 
 
 def count_tokens(args: tuple[str, str]) -> int:
-    """用指定 tokenizer 计一条 prompt 的 token 数(子进程内缓存 tokenizer)。"""
+    """Count prompt tokens with a named tokenizer cached per worker process."""
     name, prompt = args
     from tokenizers import Tokenizer
 
@@ -85,7 +81,7 @@ def count_tokens(args: tuple[str, str]) -> int:
 
 
 def prompt_tokens_max(samples: list[dict[str, object]]) -> list[int]:
-    """每题按官方模板渲染后,三份 tokenizer 计数取最大值。"""
+    """Render every question and return the maximum token count across tokenizers."""
     prompts = [longbench_eval.format_prompt(sample) for sample in samples]
     result = [0] * len(prompts)
     with ProcessPoolExecutor(max_workers=12) as pool:
@@ -97,7 +93,7 @@ def prompt_tokens_max(samples: list[dict[str, object]]) -> list[int]:
 
 
 def select_tier(samples: list[dict[str, object]], cap: int) -> list[dict[str, object]]:
-    """取 prompt_tokens_max ≤ cap 的最长 PER_TIER 题(不足则全取),seed 打乱。"""
+    """Select up to PER_TIER longest samples fitting within cap, shuffled by SEED."""
     fit = [s for s in samples if int(s["prompt_tokens_max"]) <= cap]
     fit.sort(key=lambda s: (-int(s["prompt_tokens_max"]), str(s["_id"])))
     chosen = fit[:PER_TIER]
@@ -112,7 +108,7 @@ def main() -> None:
     args = parser.parse_args()
     data = json.loads(args.data_json.read_text())
     if len(data) != 503:
-        raise ValueError(f"官方 LongBench v2 应为 503 题,实际 {len(data)}")
+        raise ValueError(f"Official LongBench v2 must contain 503 questions, got {len(data)}")
     samples = [to_sample(item) for item in data]
     for sample, tokens in zip(samples, prompt_tokens_max(samples)):
         sample["prompt_tokens_max"] = tokens

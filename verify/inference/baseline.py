@@ -1,13 +1,13 @@
-"""按测量条件判断推理基线是否适用；源码指纹仅用于溯源。
+"""Validate inference baseline applicability against measurement conditions; source hashes serve provenance only.
 
-参数：运行配置与已解析的评分配置。示例：baseline_conditions(runtime, scoring)。
-修改测量语义时应更新协议版本或相应配置，不以仓库文件字节代替协议身份。
+Args: runtime spec and resolved scoring config. Example: baseline_conditions(runtime, scoring)
+Update the protocol version or measurement config when semantics change instead of relying on source bytes.
 """
 from copy import deepcopy
 
 
 def baseline_conditions(runtime: dict, scoring: dict) -> dict:
-    """只记录硬件、输入、基础镜像及实际 gate/性能参数，排除代码路径和说明文字。"""
+    """Capture hardware, inputs, base image, and gate/benchmark settings while excluding paths and prose."""
     benchmark_key = 'video_benchmark' if scoring['gate']['kind'] == 'video-reference' else 'bench_serving'
     benchmark = {key: value for key, value in scoring[benchmark_key].items()
                  if key not in {"script_path", "agent_script_path", "agent_script_pending",
@@ -16,7 +16,7 @@ def baseline_conditions(runtime: dict, scoring: dict) -> dict:
     resources = {key: runtime[key] for key in (
         "backend", "gpu", "gpus", "serve_cpus", "serve_memory_mb",
         "benchmark_cpus", "benchmark_memory_mb")}
-    # 历史 v1 基线的 Benchmark 均为 CPU；新增 GPU 分配需进入测量条件。
+    # Historical v1 baselines used CPU benchmark containers; include GPU allocations when present.
     if runtime.get('benchmark_gpus', 0):
         resources.update(benchmark_gpus=runtime['benchmark_gpus'],
                          benchmark_gpu_types=runtime['benchmark_gpu_types'])
@@ -35,13 +35,13 @@ def baseline_conditions(runtime: dict, scoring: dict) -> dict:
 
 
 def require_matching_conditions(baseline: dict, conditions: dict) -> None:
-    """缺失条件或条件变化时拒绝复用，避免把旧基线静默认作当前配置。"""
+    """Reject baseline reuse when measurement conditions are missing or differ from the current run."""
     if baseline.get("baseline_conditions") != conditions:
         raise ValueError("Baseline measurement conditions differ; calibrate for these conditions")
 
 
 def check_baseline_policy(baseline: dict, conditions: dict, policy: str = 'strict') -> None:
-    """显式允许复用资源条件不同的旧分母；协议、镜像和资产仍必须一致。"""
+    """Allow reusing a baseline under different CPU/memory allocations while keeping protocol, image, and inputs identical."""
     if policy == 'strict':
         require_matching_conditions(baseline, conditions)
     elif policy == 'reuse_resources':

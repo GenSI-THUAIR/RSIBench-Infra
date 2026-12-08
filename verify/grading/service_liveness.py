@@ -1,7 +1,7 @@
-"""在 readiness 和 driver 执行期间检查服务；保存阶段错误，不改写候选 reward。
+"""Monitor serving liveness during readiness and driver execution without altering candidate rewards.
 
-参数：显式 rank/pod 映射、检查回调和异步工作；不创建或重试远端 Job。
-示例：await run_with_service_watch(work, check, evidence_path=path)
+Arguments: explicit rank/pod mappings, probe callback, and async work; never creates or retries remote jobs.
+Example: await run_with_service_watch(work, check, evidence_path=path)
 """
 
 from __future__ import annotations
@@ -21,15 +21,15 @@ T = TypeVar("T")
 
 
 class ServiceExitedError(RuntimeError):
-    """服务已退出；仅凭退出码不能判断候选错误或平台故障。"""
+    """The service exited; exit code alone does not distinguish candidate bugs from infra faults."""
 
 
 class ServiceProbeError(RuntimeError):
-    """探针缺失或传输失败，服务状态尚不能确认。"""
+    """Liveness probe missing or transport failed; service state is unconfirmed."""
 
 
 async def check_ray_launches(environment, python: str, count: int) -> None:
-    """通过 launcher 所用 Ray namespace/actor 名查询所有 rank；禁止只看 head。"""
+    """Query every rank through the launcher's Ray namespace/actor names instead of only rank 0."""
     try:
         async with asyncio.timeout(45):
             result = await environment.exec(
@@ -56,7 +56,7 @@ async def check_ray_launches(environment, python: str, count: int) -> None:
 
 
 async def check_launches(environment, pods: Sequence[str | None], *, label: str) -> None:
-    """检查 controller 的 rc/PID；单次探针失败不伪造服务退出。"""
+    """Check controller rc/PID state; a single probe failure never fabricates a service exit."""
     if not pods or len(set(pods)) != len(pods):
         raise ValueError(f"Invalid service topology: {pods}")
     for rank, pod in enumerate(pods):
@@ -75,7 +75,7 @@ async def check_launches(environment, pods: Sequence[str | None], *, label: str)
         marker = (probe.stdout or "").strip()
         if probe.return_code != 0 or not (marker in {"RUNNING", "DEAD"} or re.fullmatch(r"-?\d+", marker)):
             raise ServiceProbeError(f"{label} rank-{rank} ({pod}) status unconfirmed: {probe.stderr or marker}")
-        # 旧启动契约允许 daemonize 后返回 0；端点身份继续由 ownership gate 校验。
+        # Legacy launch contracts allow daemonized rc=0; endpoint ownership is verified separately.
         if marker in {"RUNNING", "0"}:
             continue
         detail = "log unavailable"
@@ -93,12 +93,12 @@ async def run_with_service_watch(
     evidence_path: Path, interval_sec: float = 10, probe_attempts: int = 3,
     probe_failure_grace_sec: float = 120,
 ) -> T:
-    """监控服务并保留 driver 根因；未知探针故障不能覆盖正在收尾的 driver。
+    """Watch service liveness while preserving the primary driver failure cause.
 
-    ``ServiceExitedError`` 是明确服务退出，立即中止 driver；
-    ``ServiceProbeError`` 只表示当前无法确认状态。此时给已启动的 driver
-    一个有界收尾窗口，优先保留其真实异常/结果，再把探针故障作为基础设施
-    证据抛出。父 phase deadline 仍是最终硬上限。
+    ``ServiceExitedError`` confirms a service exit and aborts the driver immediately.
+    ``ServiceProbeError`` means status is currently unconfirmed, so a running driver
+    receives a bounded grace window to surface its real exception/result before
+    raising the probe failure as infrastructure evidence.
     """
     started = time.monotonic()
     operation = watcher = None
@@ -164,7 +164,7 @@ async def run_with_service_watch(
         try:
             value = await operation
         except Exception as original:
-            # connection refused 若同时有服务退出证据，保留后者及原 driver 异常链。
+            # If connection refused coincides with confirmed service exit, preserve both in the exception chain.
             try:
                 await confirmed_check()
             except ServiceExitedError as service:

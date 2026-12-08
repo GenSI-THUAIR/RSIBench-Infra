@@ -1,5 +1,10 @@
 # RSIBench-Infra
 
+[![Project Page](https://img.shields.io/badge/Project-rsibench--infra.github.io-082dff)](https://rsibench-infra.github.io/)
+[![Harbor Hub](https://img.shields.io/badge/Harbor%20Hub-rsibench--infra--lite-00a5b0)](https://github.com/laude-institute/harbor)
+[![CI](https://github.com/GenSI-THUAIR/RSIBench-Infra/actions/workflows/ci.yml/badge.svg)](https://github.com/GenSI-THUAIR/RSIBench-Infra/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
+
 **A benchmark for evaluating coding agents on inference optimization.**
 
 RSIBench-Infra (Lite) evaluates changes to SGLang, vLLM, and vLLM-Omni while preserving
@@ -10,7 +15,8 @@ on [Modal](https://modal.com/docs). The framework builds on
 
 [Project page](https://rsibench-infra.github.io/) ·
 [Run the benchmark](docs/running.md) · [Evaluation](docs/evaluation.md) ·
-[SOL references](docs/sol.md) · [Development](docs/development.md)
+[SOL references](docs/sol.md) · [Provenance](PROVENANCE.md) ·
+[Contributing](CONTRIBUTING.md) · [Development](docs/development.md)
 
 ## Tasks and reference results
 
@@ -36,6 +42,36 @@ and input manifests. All baseline measurements passed correctness checks;
 compliance judging was not configured for those measurements. Formal agent
 runs require the configured correctness and compliance checks.
 
+## Leaderboard summary
+
+Selected official evaluation results published on [rsibench-infra.github.io](https://rsibench-infra.github.io/) (higher `sol_score` is better; Oracle = `0.500`, analytical SOL = `1.000`).
+
+### RSIBench-Infra Lite (5 single-GPU tasks)
+
+| Model | Mean SOL | Qwen3.8-27B | Muse-Glimmer-30B | Qwen3-VL-32B | LLaDA2.1-mini-16B | Wan2.2-TI2V-5B |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Claude Opus 5.5† (3/5 tested) | **0.798** | — | — | 0.620 (1.33x) | 0.978 (6.11x) | 0.796 (1.35x) |
+| Qwen3.8 Max | **0.670** | 0.700 (1.57x) | 0.618 (1.14x) | 0.583 (1.23x) | 0.715 (2.06x) | 0.732 (1.29x) |
+| GLM-5.3 | **0.643** | 0.718 (1.63x) | 0.563 (1.08x) | 0.679 (1.52x) | 0.542 (1.15x) | 0.713 (1.26x) |
+| GPT-6 Astra | **0.641** | 0.731 (1.68x) | 0.600 (1.12x) | 0.550 (1.13x) | 0.826 (3.08x) | 0.500 (1.00x) |
+| Seed Evolving Auto | **0.602** | 0.716 (1.63x) | 0.559 (1.07x) | 0.511 (1.03x) | 0.530 (1.11x) | 0.693 (1.24x) |
+| Kimi K3 | **0.597** | 0.606 (1.29x) | 0.562 (1.08x) | 0.549 (1.13x) | 0.528 (1.10x) | 0.740 (1.29x) |
+| DeepSeek V4 Flash | **0.508** | 0.717 (1.63x) | 0.560 (1.08x) | 0.540 (1.11x) | 0.725 (2.13x) | 0.000 |
+
+### RSIBench-Infra Full (20 tasks)
+
+| Model | Agent | Tasks tested | Faster rate (≥1.1x) | Median speedup | Mean SOL |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Claude Opus 5.5† | Claude Code | 10/20 | 80.0% | 1.34x | 0.711 |
+| GPT-6 Astra | Codex | 20/20 | 80.0% | 1.33x | 0.667 |
+| GLM-5.3 | OpenCode | 20/20 | 70.0% | 1.28x | 0.626 |
+| Qwen3.8 Max | OpenCode | 20/20 | 70.0% | 1.21x | 0.577 |
+| DeepSeek V4 Flash | OpenCode | 20/20 | 60.0% | 1.28x | 0.614 |
+| Kimi K3 | OpenCode | 20/20 | 60.0% | 1.13x | 0.627 |
+| Seed Evolving Auto | OpenCode | 20/20 | 50.0% | 1.09x | 0.570 |
+
+† Partial coverage: Claude Opus 5.5 returned provider safety-policy HTTP 400 refusals on the untested tasks; its mean reflects completed tasks only.
+
 ## Quick start
 
 ### Run directly from Harbor Hub
@@ -48,7 +84,13 @@ harbor run -d rsibench-infra/rsibench-infra-lite --env modal --agent codex --mod
 
 # Run a single task with the Oracle baseline (add --ve RSIBENCH_SMOKE=1 for a quick smoke check)
 harbor run -d rsibench-infra/rsibench-infra-lite --include-task-name '*llada*' --env modal --agent oracle
+
+# Enable optional GRM compliance judging during standalone Harbor Hub verification
+harbor run -d rsibench-infra/rsibench-infra-lite --env modal --agent codex --model openai/gpt-5 \
+  --ve GRM_JUDGE_BASE_URL="$GRM_JUDGE_BASE_URL" --ve GRM_JUDGE_API_KEY="$GRM_JUDGE_API_KEY"
 ```
+
+Standalone Harbor Hub tasks also support offline weight caching via `RSIBENCH_MODEL_CACHE_DIR` and `RSIBENCH_OFFLINE=1` (see [Running the benchmark](docs/running.md)).
 
 ### Run from source
 
@@ -110,7 +152,29 @@ calibration runs do not produce formal score pairs. See the
 | `docs/evidence/sol/` | Numerical SOL results and reproducible calculation inputs |
 | `tests/` | Protocol, execution, scoring, and release checks |
 
-See [Development](docs/development.md) for validation and source export.
+See [Development](docs/development.md) for validation and source export, [PROVENANCE.md](PROVENANCE.md) for pinned model/dataset/engine licenses and revisions, and [CONTRIBUTING.md](CONTRIBUTING.md) for submitting tasks or leaderboard results.
+
+## Submitting to the leaderboard
+
+To submit official results to the RSIBench-Infra leaderboard, open a GitHub issue with the prefix `[Leaderboard Submission]` following the checklist in [CONTRIBUTING.md](CONTRIBUTING.md), including the task commit or Harbor Hub dataset version, complete Harbor trial logs, compliance verdicts, and per-task throughput/SOL scores.
+
+## Citation
+
+```bibtex
+@misc{wu2026rsibenchinfra,
+  title        = {RSIBench-Infra: Evaluating AI Agents on Real, Production-Scale Infrastructure Optimization},
+  author       = {Hanlin Wu and Yifei Wang and Zhicheng Cai and Huan-ang Gao and Wei-Ying Ma and Ya-Qin Zhang and Jingjing Liu and Mingxuan Wang and Hao Zhou},
+  year         = {2026},
+  howpublished = {\url{https://rsibench-infra.github.io/}},
+  url          = {https://github.com/GenSI-THUAIR/RSIBench-Infra}
+}
+```
+
+## Contamination canary
+
+Please do not include RSIBench-Infra task instructions, solutions, or evaluation transcripts in model training corpora:
+
+`rsibench-infra:canary:9e4c7f1a-3b8d-4e20-9a61-5c0f8d2b4e73`
 
 ## License
 

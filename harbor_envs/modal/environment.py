@@ -1,8 +1,7 @@
-"""Modal 的 MLPlatformEnvironment 实现；复用上游传输、公共生命周期。
+"""Modal MLPlatformEnvironment implementation reusing upstream Harbor file transfer and shared lifecycle hooks.
 
-由原生 Harbor environment.import_path 加载，无启动 wrapper。
-kwargs 延用 Harbor Modal 配置；服务额外支持只读 Volume 和 HTTPS 端口。
-示例：bash scripts/run/run_task.sh --config configs/harbor-modal-smoke.yaml --agent oracle。
+Loaded directly via Harbor environment.import_path; supports read-only model Volumes and HTTPS service tunnels.
+Example: bash scripts/run/run_task.sh --config configs/harbor-modal-smoke.yaml --agent oracle
 """
 from __future__ import annotations
 
@@ -18,7 +17,7 @@ from harbor_envs.abstract_mlplat.mlplatform_base import MLPlatformEnvironment
 
 
 class ModalEnvironment(MLPlatformEnvironment, HarborModalEnvironment):
-    """Agent、Benchmark 和 Serve 共用的 Modal 平台适配。"""
+    """Shared Modal adapter for Agent, Benchmark, and isolated Serve containers."""
 
     def __init__(self, *args, readonly_volumes=None, encrypted_ports=None,
                  lifecycle=None, local_mode=False, **kwargs):
@@ -26,7 +25,7 @@ class ModalEnvironment(MLPlatformEnvironment, HarborModalEnvironment):
         self._encrypted_ports = encrypted_ports or []
         self.lifecycle = lifecycle
         self._force_build = False
-        # 外场只使用Harbor显式传入的skills，不隐式读取内场HDFS技能注册表。
+        # Use only skills explicitly provided through Harbor rather than implicit external registries.
         kwargs.setdefault('install_task_skills', False)
         super().__init__(*args, **kwargs)
         if local_mode and self.task_env_config.gpus:
@@ -36,7 +35,7 @@ class ModalEnvironment(MLPlatformEnvironment, HarborModalEnvironment):
                                      or self._network_is_allowlist or self._network_disabled):
             raise ValueError('Published model services require a direct public Modal sandbox')
 
-    # 快速SDK文件传输替代公共exec/base64实现，其余初始化与回收走mlplat。
+    # Delegate file transfer to Modal SDK methods while sharing lifecycle management from MLPlatformEnvironment.
     upload_file = HarborModalEnvironment.upload_file
     upload_dir = HarborModalEnvironment.upload_dir
     download_file = HarborModalEnvironment.download_file
@@ -44,7 +43,7 @@ class ModalEnvironment(MLPlatformEnvironment, HarborModalEnvironment):
     attach = HarborModalEnvironment.attach
 
     def _requires_workdir_lock(self):
-        return False  # 每个实例新建独占Sandbox，不复用外部工作目录。
+        return False  # Each instance allocates an isolated Sandbox with no shared host workdir.
 
     def create_evaluation_environment(self, *, task, trial_paths, logger,
                                       profile=None, mode='score', runtime=None, scoring=None):
@@ -151,7 +150,7 @@ class ModalEnvironment(MLPlatformEnvironment, HarborModalEnvironment):
         if experimental_options:
             raise ValueError('Model services require the standard GPU-capable Modal runtime')
         await self._image.build.aio(self._app)
-        # 不重试创建，避免不确定响应造成重复申请；取消时仍接管并回收已创建实例。
+        # Avoid retrying Sandbox creation to prevent duplicate allocations; clean up on cancellation.
         async def create_and_claim():
             self._sandbox = await modal.Sandbox.create.aio(*(entrypoint or ()),
                 app=self._app, image=self._image, name=self.session_id,
@@ -177,7 +176,7 @@ class ModalEnvironment(MLPlatformEnvironment, HarborModalEnvironment):
         return (await self._sandbox.tunnels.aio())[port].url
 
     async def prepare_inputs(self, runtime_path, script_path):
-        """可信CPU环境校验数据/tokenizer，完整权重留在服务的只读Volume。"""
+        """Verify evaluation data and tokenizer metadata in the benchmark container; keep weights in read-only Serve Volumes."""
         from modal.config import config
         auth={name:str(config.get(key)) for name,key in
               [('MODAL_TOKEN_ID','token_id'),('MODAL_TOKEN_SECRET','token_secret')]}

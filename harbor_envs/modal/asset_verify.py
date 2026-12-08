@@ -1,7 +1,7 @@
-"""按冻结清单流式校验资产，不加载模型、不申请 GPU。
+"""Stream-verify model or dataset assets against a frozen manifest without loading weights or requesting GPUs.
 
-参数：manifest JSON、资产根目录。示例：python3 asset_verify.py manifest.json /model。
-只依赖标准库；文件必须是根目录内的普通文件，内容以 SHA-256 和字节数核对。
+Args: manifest JSON path and asset root directory. Example: python3 asset_verify.py manifest.json /model
+Standard library only; verifies regular files within the root against exact byte sizes and SHA-256 digests.
 """
 
 import argparse

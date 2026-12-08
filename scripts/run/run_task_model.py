@@ -1,9 +1,7 @@
-"""派生运行 JobConfig：保留模型覆写语义，并按最终 env 自动注入网络设置。
+"""Derive a runtime Harbor JobConfig with model overrides, network injection, and isolated task snapshots.
 
-参数：Harbor 可执行文件、可选 --local-mode，其后为 `harbor run` 参数（含 --config）。
-日志由 Harbor 原生处理，显式传入的插件参数原样透传。
-示例：python3 scripts/run/run_task_model.py .venv/bin/harbor \
-    --config configs/run.yaml --model openai/example --print-config
+Args: Harbor binary path, optional --local-mode, followed by `harbor run` arguments (including --config).
+Example: python3 scripts/run/run_task_model.py .venv/bin/harbor --config configs/harbor-modal.yaml --print-config
 """
 
 import subprocess
@@ -24,13 +22,13 @@ from schemas.build import load_yaml
 
 
 def main(harbor_bin: str, args: list[str]) -> None:
-    """复用 Harbor 参数定义，运行期网络和模型设置由临时配置传入。"""
+    """Reuse Harbor CLI argument parsing and pass derived runtime settings via a temporary config file."""
     local_mode = '--local-mode' in args
     args = [arg for arg in args if arg != '--local-mode']
 
     @wraps(start)
     def launch(**params) -> None:
-        """无显式 agent 时覆写单个模型；临时配置在 Harbor 退出后删除。"""
+        """Override the single configured agent model when no --agent is specified; cleans up temp config on exit."""
         models = params["model_names"]
         forwarded = list(args)
         with ExitStack() as stack:
@@ -52,7 +50,7 @@ def main(harbor_bin: str, args: list[str]) -> None:
             if selected_path is not None and (Path(selected_path)/'task.yaml').is_file():
                 config['tasks'] = [{'path':str(Path(selected_path).resolve())}]
                 config.pop('datasets',None)
-                # 已解析的 --path 用快照路径代替，不能让原 CLI 再覆盖回源目录。
+                # Replace resolved --path with the compiled snapshot so Harbor CLI does not revert to the source tree.
                 forwarded = []
                 iterator = iter(args)
                 for value in iterator:
@@ -119,7 +117,7 @@ def main(harbor_bin: str, args: list[str]) -> None:
                 )
                 yaml.safe_dump(config, stream, sort_keys=False)
                 stream.flush()
-                # 放在最后，沿用原生 CLI 的“最后一个 --config 生效”语义。
+                # Append last so Harbor CLI applies the derived config via its last---config-wins rule.
                 override = ["--config", stream.name]
             raise SystemExit(subprocess.call([harbor_bin, "run", *forwarded, *override]))
 

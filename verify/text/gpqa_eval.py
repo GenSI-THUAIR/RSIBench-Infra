@@ -1,20 +1,17 @@
-"""在本地 CPU 上通过被测服务的 HTTP 接口评测 GPQA diamond(gate 口径)。
+"""Evaluate GPQA Diamond over the target service's HTTP endpoint for accuracy gating.
 
-参数：endpoint 为服务根地址；data_path 为冻结版 GPQA diamond JSONL
-(datasets/gate/gpqa_diamond.jsonl,198 题,字段 index/question/options{A-D}/
-answer;由官方 simple-evals CSV 以每题独立 RNG——random.Random(index)——
-打乱选项后一次性生成,与 the reference GPQA evaluation protocol 同款规则,
-入库后不变,保证 gate 可复现);result_path 为评测结果 JSON;config_path 为
-task 的 verifier-config.json(提供 gate.kind 和 served_model_name)。
+Arguments:
+    endpoint     Base URL of the serving endpoint.
+    data_path    Frozen GPQA Diamond JSONL (198 questions with deterministic shuffled options).
+    result_path  Output JSON path for accuracy, latency, and throughput metrics.
+    config_path  Task verifier-config.json providing gate.kind and served_model_name.
 
-协议(gate.kind = "gpqa-diamond-openai-chat"):OpenAI 兼容
-/v1/chat/completions,simple-evals 同款单条 user 消息版式与
-"Answer: $LETTER" 抽取(兜底 boxed/裸字母,剥离 thinking 文本),
-temperature 0(gate 求方差最小,与模型卡采样口径的差异在 gate.source 里
-标注)。输出 schema 与 gsm8k_eval 一致(accuracy/invalid_rate/...),
-verifier 的 gate_center/gate_tolerance 逻辑无需变化。
+Protocol (gate.kind = "gpqa-diamond-openai-chat"): OpenAI-compatible
+/v1/chat/completions with the simple-evals single-user-message template,
+temperature=0, and "Answer: $LETTER" extraction (falling back to boxed or
+trailing option letter after stripping thinking text).
 
-示例：
+Example:
     python3 gpqa_eval.py http://127.0.0.1:8000 \
         gpqa_diamond.jsonl /tmp/gate-result.json \
         tasks/<task>/tests/verifier-config.json
@@ -33,10 +30,9 @@ from pathlib import Path
 NUM_QUESTIONS = 198
 PARALLEL = 64
 GPQA_KINDS = ("gpqa-diamond-openai-chat",)
-# 生成预算取被测模型官方推荐:LLaDA2.1 模型卡明示 "We recommend using an
-# output length of 16384 tokens for most scenarios"(采样推荐 temperature=0,
-# top_p/top_k 不设,与本 gate 一致)。预算过小会把长 CoT 截断在 'Answer: X'
-# 之前按无效计,系统性压低 accuracy;可用 gate.max_tokens 按 task 覆盖。
+# Default output budget matches model-card recommendations (16384 tokens) so
+# long chain-of-thought completions are not truncated before 'Answer: X'.
+# Tasks may override via gate.max_tokens.
 DEFAULT_MAX_TOKENS = 16384
 REQUEST_ATTEMPTS = 3
 REQUEST_TIMEOUT_SEC = 1800
@@ -52,7 +48,7 @@ B) {b}
 C) {c}
 D) {d}"""
 
-# 依次尝试:标准 Answer: X → boxed{X} → 末尾孤立字母。全按最后一次出现取值。
+# Match order: standard "Answer: X" -> boxed{X} -> trailing standalone letter (last match wins).
 ANSWER_PATTERNS = [
     re.compile(r"(?i)answer[ \t]*:\s*\$?\(?([ABCD])\)?"),
     re.compile(r"\\boxed\{\(?([ABCD])\)?\}"),
@@ -61,11 +57,11 @@ ANSWER_PATTERNS = [
 
 
 def load_eval_config(config_path: Path) -> dict[str, object]:
-    """从 verifier-config.json 读取 GPQA 评测所需字段;缺失一律 fail loud。"""
+    """Load GPQA evaluation fields from verifier-config.json; fail loudly if missing."""
     config = json.loads(config_path.read_text())
     kind = config["gate"]["kind"]
     if kind not in GPQA_KINDS:
-        raise ValueError(f"gate.kind 必须是 {GPQA_KINDS} 之一：{config_path}")
+        raise ValueError(f"gate.kind must be one of {GPQA_KINDS}: {config_path}")
     num_questions = config["gate"].get("num_questions", NUM_QUESTIONS)
     if (
         not isinstance(num_questions, int)
@@ -73,7 +69,7 @@ def load_eval_config(config_path: Path) -> dict[str, object]:
         or not 1 <= num_questions <= NUM_QUESTIONS
     ):
         raise TypeError(
-            f"gate.num_questions 必须是 1..{NUM_QUESTIONS} 的整数：{config_path}"
+            f"gate.num_questions must be an integer in 1..{NUM_QUESTIONS}: {config_path}"
         )
     return {
         "kind": kind,
@@ -84,7 +80,7 @@ def load_eval_config(config_path: Path) -> dict[str, object]:
 
 
 def format_prompt(sample: dict[str, object]) -> str:
-    """按 simple-evals 版式渲染题干与选项(单条 user 消息)。"""
+    """Render question and options using the simple-evals single-user-message format."""
     options = cast_options(sample)
     return PROMPT_TEMPLATE.format(
         question=sample["question"],
@@ -98,18 +94,18 @@ def format_prompt(sample: dict[str, object]) -> str:
 def cast_options(sample: dict[str, object]) -> dict[str, str]:
     options = sample["options"]
     if not isinstance(options, dict) or sorted(options) != ["A", "B", "C", "D"]:
-        raise ValueError(f"样本 options 必须含 A-D 四项：{sample.get('index')}")
+        raise ValueError(f"Sample options must contain keys A-D: {sample.get('index')}")
     return {key: str(value) for key, value in options.items()}
 
 
 def cast_int(value: object) -> int:
     if not isinstance(value, (int, float)) or int(value) <= 0:
-        raise ValueError(f"max_tokens 必须为正整数：{value!r}")
+        raise ValueError(f"max_tokens must be a positive integer: {value!r}")
     return int(value)
 
 
 def extract_answer(text: str) -> str | None:
-    """按 simple-evals 规则抽取最终答案字母;thinking 文本先剥离。"""
+    """Extract the final answer letter per simple-evals rules after stripping thinking blocks."""
     if "</think>" in text:
         text = text.rsplit("</think>", 1)[-1]
     for pattern in ANSWER_PATTERNS:
@@ -120,7 +116,7 @@ def extract_answer(text: str) -> str | None:
 
 
 def _post_json(endpoint_url: str, body: dict[str, object]) -> dict[str, object]:
-    """无代理 POST JSON 并解析响应。"""
+    """POST JSON directly (bypassing system proxies) and parse the response."""
     request = urllib.request.Request(
         endpoint_url,
         data=json.dumps(body).encode(),
@@ -134,12 +130,11 @@ def _post_json(endpoint_url: str, body: dict[str, object]) -> dict[str, object]:
 def generate_openai_chat(
     endpoint: str, prompt: str, served_model_name: str, max_tokens: int
 ) -> tuple[str | None, int]:
-    """调用一次 /v1/chat/completions，返回预测选项和 completion token 数。
+    """Call /v1/chat/completions and return (predicted_letter, completion_tokens).
 
-    网络层错误重试(与 cookbooks 版同款);重试耗尽按无效作答计,不掀翻
-    整轮 gate。
+    Retries transient transport failures; exhausted retries count as invalid answers.
     """
-    # 官方采样推荐 top_p/top_k=None,故不发这两个字段。
+    # Omit top_p/top_k per official sampling recommendations.
     body = {
         "model": served_model_name,
         "messages": [{"role": "user", "content": prompt}],
@@ -159,7 +154,7 @@ def generate_openai_chat(
             answer = extract_answer(text) or extract_answer(reasoning)
             usage = result.get("usage") or {}
             return answer, int(usage.get("completion_tokens", 0))
-        except Exception as error:  # noqa: BLE001 - 网络层一律重试
+        except Exception as error:  # noqa: BLE001 - retry transient transport/request errors
             last_error = error
             time.sleep(5 * (attempt + 1))
     del last_error
@@ -169,13 +164,13 @@ def generate_openai_chat(
 def evaluate(
     endpoint: str, data_path: Path, eval_config: dict[str, object]
 ) -> dict[str, float | int]:
-    """并发评测前 N 题(默认全部 198 题)，返回准确率、耗时和输出吞吐。"""
+    """Concurrently evaluate the first N questions (default 198) and return accuracy/latency/throughput."""
     samples = [json.loads(line) for line in data_path.read_text().splitlines()]
     if len(samples) != NUM_QUESTIONS:
-        raise ValueError(f"GPQA diamond 数据必须正好 {NUM_QUESTIONS} 条：{data_path}")
+        raise ValueError(f"GPQA Diamond dataset must contain exactly {NUM_QUESTIONS} rows: {data_path}")
     num_questions = int(eval_config.get("num_questions", NUM_QUESTIONS))
     if not 1 <= num_questions <= NUM_QUESTIONS:
-        raise ValueError(f"num_questions 必须在 1..{NUM_QUESTIONS}：{num_questions}")
+        raise ValueError(f"num_questions must be in 1..{NUM_QUESTIONS}: {num_questions}")
     samples = samples[:num_questions]
     served_model_name = str(eval_config["served_model_name"])
     max_tokens = int(cast_int(eval_config.get("max_tokens", DEFAULT_MAX_TOKENS)))
@@ -205,7 +200,7 @@ def evaluate(
 
 
 def main() -> None:
-    """解析四个位置参数，执行评测并写入结果文件。"""
+    """Parse positional CLI arguments, run evaluation, and write the JSON result."""
     parser = argparse.ArgumentParser()
     parser.add_argument("endpoint")
     parser.add_argument("data_path", type=Path)

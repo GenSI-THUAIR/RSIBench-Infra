@@ -54,7 +54,7 @@ class TrustedBundleTest(unittest.IsolatedAsyncioTestCase):
                         data=b"print('corrupted-driver')\n"
                     member.size=len(data)
                     changed.addfile(member,io.BytesIO(data))
-        with self.assertRaisesRegex(RuntimeError,'哈希校验失败'):
+        with self.assertRaisesRegex(RuntimeError,'hash check failed'):
             await upload_trusted_bundle(SimpleNamespace(upload_file=corrupt,exec=self.execute),
                 [self.source],self.root/'bundle',str(self.remote))
 

@@ -1,9 +1,9 @@
-"""校验逐 pod 启动的 Ray 端口与节点归属，不启动或停止 Ray。
+"""Verify per-pod Ray port allocation and cluster membership without starting or stopping Ray.
 
-参数：操作 allocate/member/cluster，以及 API 端口或显式 GCS IPv4:port。
-allocate 只从平台 PORT<n> 中按冻结的 Ray 2.56 CLI 契约选择；member 检查
-controller rc/PID 与本 pod 的进程/socket；cluster 只查询。
-示例：PORT0=10844 PORT1=10279 PORT5=9418 python3 ray_isolation.py allocate 10844
+Arguments: operation (allocate/member/cluster) and either an API port or explicit GCS IPv4:port.
+allocate selects from platform PORT<n> under the frozen Ray 2.56 CLI port contract; member checks
+controller rc/PID and local sockets; cluster performs read-only membership queries.
+Example: PORT0=10844 PORT1=10279 PORT5=9418 python3 ray_isolation.py allocate 10844
 """
 
 from __future__ import annotations
@@ -17,25 +17,24 @@ import socket
 import sys
 from pathlib import Path
 
-# 明确冻结的通用端口契约，来源为实机 Ray 2.56.0 的 ray/scripts/scripts.py：
-# CLI min/max-worker-port 默认 10002/19999（第 515–528 行），parameter.py
-# 第 325–348 行将整个闭区间列入组件预留集合。不是系统端口占用的推测。
+# Frozen port contract from Ray 2.56.0 (ray/scripts/scripts.py min/max-worker-port
+# defaults 10002..19999 reserved in parameter.py).
 RAY_PORT_CONTRACT = "ray-2.56.0-cli-defaults"
 RAY_WORKER_PORT_RANGE = (10002, 19999)
-# 同版本启动异常确认的 client/dashboard/dashboard-agent-http 默认固定端口。
+# Default fixed client/dashboard/dashboard-agent-http ports for Ray 2.56.0.
 RAY_FIXED_PORTS = frozenset({10001, 8265, 52365})
 DEPLOY_DIR = Path("/workspace/deploy")
 
 
 def compatible_ray_port(port: int, api_port: int) -> bool:
-    """判断端口是否符合冻结契约；不查询系统、不选择任何未分配端口。"""
+    """Return True if port satisfies the frozen Ray port contract without probing unallocated ports."""
     low, high = RAY_WORKER_PORT_RANGE
     return (type(port) is int and 1024 <= port <= 65535 and port != api_port
             and not low <= port <= high and port not in RAY_FIXED_PORTS)
 
 
 def _assert_port_available(port: int) -> None:
-    """短暂 bind 两个地址族，绝不设置复用、保留监听或停止已有监听者。"""
+    """Briefly bind IPv4 and IPv6 without SO_REUSEADDR or terminating existing listeners."""
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as ipv4:
         ipv4.bind(("0.0.0.0", port))
         with socket.socket(socket.AF_INET6, socket.SOCK_STREAM) as ipv6:
@@ -44,7 +43,7 @@ def _assert_port_available(port: int) -> None:
 
 
 def allocated_port(api_port: int) -> dict:
-    """只检查 head 实际 PORT<n>，排除 API/保留范围/占用；无候选则立即失败。"""
+    """Select an available platform PORT<n> on head, excluding API and reserved ranges."""
     allocations = []
     for name, value in os.environ.items():
         index = name.removeprefix("PORT")
@@ -63,7 +62,7 @@ def allocated_port(api_port: int) -> dict:
         except OSError as exc:
             if exc.errno != errno.EADDRINUSE:
                 raise
-            continue  # 仅尝试列表中的下一个已分配端口，不搜索系统端口空间。
+            continue  # Try only the next platform-allocated port; never scan arbitrary system ports.
         return {"port": port, "source": f"head:{name}", "contract": RAY_PORT_CONTRACT}
     raise RuntimeError(
         f"No available platform-assigned Ray port outside API/reserved ports: "
@@ -72,7 +71,7 @@ def allocated_port(api_port: int) -> dict:
 
 
 def validate_ray_address(address: str) -> str:
-    """仅接受显式 IPv4:合法端口；在导入 Ray 前拒绝 local/auto/URI 等输入。"""
+    """Accept only explicit IPv4:port targets; reject local/auto/URI strings before importing Ray."""
     host, separator, port = address.rpartition(":")
     if not separator or not port.isascii() or not port.isdecimal() or not 1 <= int(port) <= 65535:
         raise ValueError("Ray isolation requires an explicit IPv4:port address")
@@ -86,7 +85,7 @@ def validate_ray_address(address: str) -> str:
 
 
 def _flag(argv: list[str], name: str) -> str:
-    """读取 Ray 进程的显式参数，兼容连字符/下划线拼写而不猜测值。"""
+    """Read an explicit CLI flag from a Ray process argv, supporting hyphen and underscore forms."""
     for index, arg in enumerate(argv):
         key, separator, value = arg.partition("=")
         if key.lstrip("-").replace("-", "_") == name:
@@ -95,7 +94,7 @@ def _flag(argv: list[str], name: str) -> str:
 
 
 def _owns_listener(pid: str | None, port: int) -> bool | None:
-    """返回 True=全属本进程、False=存在非 owned 监听、None=尚无监听。"""
+    """Return True if all listeners belong to pid, False if foreign listeners exist, or None if none."""
     inodes = set()
     for table in (Path("/proc/net/tcp"), Path("/proc/net/tcp6")):
         for line in table.read_text().splitlines()[1:]:
@@ -111,19 +110,19 @@ def _owns_listener(pid: str | None, port: int) -> bool | None:
         for fd in (Path("/proc") / pid / "fd").iterdir():
             try:
                 owned.add(os.readlink(fd))
-            except FileNotFoundError:  # 进程正常关闭 fd 的短暂竞态。
+            except FileNotFoundError:  # Benign race while process closes an fd.
                 continue
     except (FileNotFoundError, ProcessLookupError):
-        # 进程消失后重新看监听：只有确实无 socket 才属于 startup-not-ready。
+        # Re-check listeners after process exit: only an empty socket table counts as startup-not-ready.
         return _owns_listener(None, port)
     if inodes <= owned:
         return True
-    # socket 表与 fd 快照之间可能正常关闭监听；仍有监听但不能归属则失败。
+    # Listener may close between socket-table and fd snapshots; unowned active listeners fail.
     return _owns_listener(None, port)
 
 
 def _ray_processes():
-    """枚举本 pod 的 Ray 进程；只忽略进程消失，权限错误必须向上传播。"""
+    """Yield Ray processes in this pod; ignore exited PIDs but propagate permission errors."""
     for proc in Path("/proc").iterdir():
         if not proc.name.isdecimal():
             continue
@@ -139,11 +138,11 @@ LAUNCH_CONFIG_PATH = Path("/logs/verifier/verifier-config.json")
 
 
 def _controller_launch_running(rank: int) -> bool:
-    """交叉核对既有 rc/PID、可信源码目录与独立进程组；False 只表示明确 rc=0。"""
+    """Cross-check rc/PID, trusted launch path, and session group; False means explicit rc=0."""
     rc_path = DEPLOY_DIR / f"rank-{rank}.rc"
 
     def exit_code():
-        """非零 rc 无条件失败；零 rc 只供后续 Ray 正面证据裁决。"""
+        """Non-zero rc fails unconditionally; rc=0 requires positive local Ray evidence."""
         if rc_path.exists():
             rc = int(rc_path.read_text().strip())
             if rc != 0:
@@ -162,11 +161,11 @@ def _controller_launch_running(rank: int) -> bool:
     launch = repo / "launch.sh"
     if not repo.is_absolute() or not launch.is_file():
         raise RuntimeError("Controller launch source missing or invalid")
-    # 对应 serve_controller.launch_wrapper_command 与 Popen(start_new_session=True)。
+    # Matches serve_controller.launch_wrapper_command and Popen(start_new_session=True).
     expected = f'bash {shlex.quote(str(launch))}; echo "$?" > {shlex.quote(str(rc_path))}'
     proc = Path("/proc") / str(pid)
     try:
-        os.kill(pid, 0)  # 只查存活/权限，不发送终止信号。
+        os.kill(pid, 0)  # Liveness/permission check only; sends no signal.
         state = proc.joinpath("stat").read_text().rsplit(")", 1)[1].split()[0]
         if state in {"Z", "X"}:
             if exit_code() == 0:
@@ -185,12 +184,12 @@ def _controller_launch_running(rank: int) -> bool:
 
 
 def local_member(address: str, rank: int) -> dict:
-    """活 launch 可有界等待；明确 rc=0 的启动器必须立即有本 pod Ray 正面证据。"""
+    """Allow bounded waiting while launch is alive; rc=0 requires immediate local Ray evidence."""
     address = validate_ray_address(address)
     running = _controller_launch_running(rank)
 
     def pending(reason):
-        """已正常退出却缺 Ray 证据不是 startup-not-ready，不能空等到截止时间。"""
+        """Missing Ray evidence after a clean exit is a failure, not startup-not-ready."""
         if not running:
             raise RuntimeError(f"Controller launch exited with rc=0 without verified Ray node: rank={rank}, {reason}")
         return {"ready": False, "reason": reason}
@@ -225,7 +224,7 @@ def local_member(address: str, rank: int) -> dict:
 
 
 def validate_membership(expected: list[str], nodes: list[dict], gpus: int) -> bool:
-    """拒绝外来/重复 NodeID 或 GPU 数不符；仅缺少预期节点时允许继续等候。"""
+    """Reject foreign/duplicate NodeIDs or GPU count mismatches; wait only when expected nodes are missing."""
     if len(set(expected)) != len(expected):
         raise RuntimeError("Different pods reported the same Ray NodeID")
     alive = [node for node in nodes if node["Alive"]]
@@ -240,7 +239,7 @@ def validate_membership(expected: list[str], nodes: list[dict], gpus: int) -> bo
 
 
 def main() -> None:
-    """执行短时只读检查；失败直接非零退出，由编排层归为 INFRA。"""
+    """Execute a short read-only check; non-zero exit is classified as INFRA by the orchestrator."""
     operation, target = sys.argv[1:]
     if operation == "allocate":
         result = allocated_port(int(target))

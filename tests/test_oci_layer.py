@@ -249,87 +249,87 @@ class RejectedLayers(LowerRootfs):
         layer = build_layer(self.work / "bad.tar.gz", entries)
         with self.assertRaisesRegex(self.mod.LayerError, message):
             self.mod.apply_oci_layer(layer, self.root)
-        self.assertEqual(snapshot(self.root), before, "拒绝的 layer 不得改动 rootfs")
+        self.assertEqual(snapshot(self.root), before, "rejected layer must not modify rootfs")
 
     def test_forbidden_prefix(self) -> None:
-        self.assert_rejected([("file", "opt/ok", b"1"), ("file", "proc/evil", b"x")], "禁止路径")
-        self.assert_rejected([("file", "logs/verifier/serve_controller.py", b"x")], "禁止路径")
-        self.assert_rejected([("whiteout", "proc/cpuinfo")], "whiteout 指向禁止路径")
-        self.assert_rejected([("opaque", "proc")], "opaque 标记落在禁止路径")
+        self.assert_rejected([("file", "opt/ok", b"1"), ("file", "proc/evil", b"x")], "forbidden path")
+        self.assert_rejected([("file", "logs/verifier/serve_controller.py", b"x")], "forbidden path")
+        self.assert_rejected([("whiteout", "proc/cpuinfo")], "whiteout targets forbidden path")
+        self.assert_rejected([("opaque", "proc")], "opaque marker targets forbidden path")
 
     def test_task_can_extend_but_not_relax_forbidden(self) -> None:
         layer = build_layer(self.work / "l.tar.gz", [("file", "usr/lib/python3/site-packages/dep.py", b"x")])
-        with self.assertRaisesRegex(self.mod.LayerError, "禁止路径"):
+        with self.assertRaisesRegex(self.mod.LayerError, "forbidden path"):
             self.mod.apply_oci_layer(layer, self.root, forbidden=("usr/lib",))
-        with self.assertRaisesRegex(self.mod.LayerError, "禁止路径"):
+        with self.assertRaisesRegex(self.mod.LayerError, "forbidden path"):
             self.mod.apply_oci_layer(build_layer(self.work / "p.tar.gz", [("file", "proc/x", b"x")]),
                                      self.root, forbidden=())
 
     def test_root_opaque_rejected(self) -> None:
-        self.assert_rejected([("opaque", "")], "根目录打 opaque")
+        self.assert_rejected([("opaque", "")], "opaque marker on rootfs root")
 
     def test_path_traversal_and_absolute(self) -> None:
-        self.assert_rejected([("file", "opt/../../x", b"x")], "含 '\\.\\.'")
-        self.assert_rejected([("file", "/opt/x", b"x")], "绝对路径")
+        self.assert_rejected([("file", "opt/../../x", b"x")], "contains '\\.\\.'")
+        self.assert_rejected([("file", "/opt/x", b"x")], "absolute path")
 
     def test_symlink_escape_via_lower(self) -> None:
-        self.assert_rejected([("file", "opt/escape/x", b"x")], "落入禁止目录")
-        self.assert_rejected([("file", "etc/abs/x", b"x")], "逃逸 rootfs")
+        self.assert_rejected([("file", "opt/escape/x", b"x")], "forbidden directory via symlink")
+        self.assert_rejected([("file", "etc/abs/x", b"x")], "escapes rootfs via symlink")
 
     def test_device_and_bad_links(self) -> None:
-        self.assert_rejected([("char", "dev2/null")], "类型不允许")
-        self.assert_rejected([("hardlink", "opt/x", "opt/notyet")], "硬链接目标必须先于")
-        self.assert_rejected([("file", "opt/.wh.evil/x", b"x")], "最后一个路径分量")
+        self.assert_rejected([("char", "dev2/null")], "disallowed layer member type")
+        self.assert_rejected([("hardlink", "opt/x", "opt/notyet")], "hardlink target must precede")
+        self.assert_rejected([("file", "opt/.wh.evil/x", b"x")], "final path component")
 
     def test_whiteout_of_missing_lower_path_means_base_drift(self) -> None:
-        self.assert_rejected([("whiteout", "sgl-workspace/sglang/nope")], "基座不一致")
+        self.assert_rejected([("whiteout", "sgl-workspace/sglang/nope")], "base mismatch")
 
     def test_missing_parent_directory(self) -> None:
-        self.assert_rejected([("file", "sgl-workspace/sglang/newdir/x.py", b"x")], "父目录在 rootfs 中不存在")
+        self.assert_rejected([("file", "sgl-workspace/sglang/newdir/x.py", b"x")], "parent directory missing")
 
     def test_late_missing_parent_does_not_modify_earlier_entries(self) -> None:
         self.assert_rejected([
             ("file", "sgl-workspace/sglang/README.md", b"changed"),
             ("file", "missing/child", b"x"),
-        ], "父目录")
+        ], "parent directory")
 
     def test_late_invalid_whiteout_does_not_delete_earlier_target(self) -> None:
         self.assert_rejected([
             ("whiteout", "sgl-workspace/sglang/README.md"),
             ("whiteout", "sgl-workspace/sglang/nope"),
-        ], "基座不一致")
+        ], "base mismatch")
 
     def test_opaque_then_missing_parent_does_not_clear_directory(self) -> None:
         self.assert_rejected([
             ("opaque", "sgl-workspace/sglang/build"),
             ("file", "missing/child", b"x"),
-        ], "父目录")
+        ], "parent directory")
 
     def test_forbidden_descendant_survives_ancestor_replacement(self) -> None:
         layer = build_layer(self.work / "l.tar.gz", [("opaque", "usr")])
         before = snapshot(self.root)
-        with self.assertRaisesRegex(self.mod.LayerError, "禁止路径的祖先"):
+        with self.assertRaisesRegex(self.mod.LayerError, "ancestor of forbidden path"):
             self.mod.apply_oci_layer(layer, self.root, forbidden=("usr/lib",))
         self.assertEqual(snapshot(self.root), before)
 
     def test_duplicate_entries_and_nonempty_whiteouts_rejected(self) -> None:
-        self.assert_rejected([("file", "opt/x", b"a"), ("file", "./opt/x", b"b")], "重复")
-        self.assert_rejected([("file", "opt/.wh.x", b"not-empty")], "空普通文件")
-        self.assert_rejected([("whiteout", "opt/..")], "非法 whiteout")
+        self.assert_rejected([("file", "opt/x", b"a"), ("file", "./opt/x", b"b")], "duplicate")
+        self.assert_rejected([("file", "opt/.wh.x", b"not-empty")], "empty regular file")
+        self.assert_rejected([("whiteout", "opt/..")], "invalid whiteout")
 
     def test_same_layer_link_parent_is_checked_before_any_writes(self) -> None:
         self.assert_rejected([
             ("file", "opt/first", b"x"),
             ("symlink", "opt/newlink", "../proc"),
             ("file", "opt/newlink/test", b"x"),
-        ], "禁止")
+        ], "forbidden")
 
     def test_hardlink_cannot_target_directory(self) -> None:
-        self.assert_rejected([("dir", "opt/dir"), ("hardlink", "opt/link", "opt/dir")], "普通文件")
+        self.assert_rejected([("dir", "opt/dir"), ("hardlink", "opt/link", "opt/dir")], "regular file")
 
     def test_size_limits(self) -> None:
         self.mod.MAX_LAYER_BYTES = 64
-        self.assert_rejected([("file", "opt/big", os.urandom(4096))], "压缩体积")
+        self.assert_rejected([("file", "opt/big", os.urandom(4096))], "compressed layer size")
 
     def test_plain_tar_without_gzip_rejected(self) -> None:
         layer = build_layer(self.work / "plain.tar.gz", [("file", "opt/x", b"x")], mode="w")

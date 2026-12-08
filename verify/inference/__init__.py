@@ -1,1 +1,1 @@
-"""inference 评测组件。"""
+"""Inference verifiers and performance benchmarks."""

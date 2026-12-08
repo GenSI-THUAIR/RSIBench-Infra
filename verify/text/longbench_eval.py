@@ -1,26 +1,7 @@
-"""在本地 CPU 上通过被测服务的 HTTP 接口评测 LongBench v2(gate 口径)。
+"""Evaluate frozen LongBench v2 subsets over an OpenAI-compatible /v1/chat/completions endpoint.
 
-参数：endpoint 为服务根地址；data_path 为冻结版 LongBench v2 子集 JSONL
-(由 scripts/prepare/build_longbench_gate_data.py 按长度档从官方 THUDM/LongBench-v2
-data.json 抽样生成,字段 index/_id/domain/sub_domain/difficulty/length/
-question/choices{A-D}/answer/context,入库后不变,保证 gate 可复现);
-result_path 为评测结果 JSON;config_path 为 task 的 verifier-config.json
-(提供 gate.kind、served_model_name,可选 gate.max_tokens / gate.num_questions /
-gate.max_concurrency / gate.reasoning_effort)。
-
-协议(gate.kind = "longbench-v2-openai-chat"):OpenAI 兼容
-/v1/chat/completions,官方 prompts/0shot.txt 单条 user 消息版式(长文本置于
-<text> 标签内,四选一,要求以 "The correct answer is (X)" 作答),官方
-extract_answer 正则抽取(兜底 boxed / 裸字母,剥离 thinking 文本),
-temperature 0(官方 pred.py 用 0.1,gate 求方差最小)。并发默认 4——单条
-prompt 数万到二十余万 token,高并发会把 KV cache 打满。输出 schema 与
-gsm8k_eval / gpqa_eval 一致(accuracy / invalid_rate / ...),verifier 的
-gate_center / gate_tolerance / comparison 逻辑无需变化。
-
-示例：
-    python3 longbench_eval.py http://127.0.0.1:8000 \
-        longbench_v2-gate-128k-v1.jsonl /tmp/gate-result.json \
-        tasks/<task>/tests/verifier-config.json
+Args: endpoint URL, frozen JSONL subset path, result JSON path, and verifier-config.json.
+Uses the official 0-shot prompt template with deterministic temperature=0 sampling.
 """
 
 from __future__ import annotations
@@ -35,17 +16,15 @@ from pathlib import Path
 
 LONGBENCH_KINDS = ("longbench-v2-openai-chat",)
 DEFAULT_PARALLEL = 4
-# 官方非 CoT 口径 max_new_tokens=128;本 gate 面向的多数被测模型默认带
-# thinking,答案在 reasoning 之后,预算过小会把 final 截断在答案之前按无效计。
-# 可用 gate.max_tokens 按 task 覆盖。
+# Default output budget accommodating reasoning models; tasks override via gate.max_tokens.
 DEFAULT_MAX_TOKENS = 4096
 REQUEST_ATTEMPTS = 3
 REQUEST_TIMEOUT_SEC = 3600
-# 无效作答诊断只留尾部片段,gate-result.json 保持小体积。
+# Retain only bounded tail snippets for invalid-response diagnostics.
 INVALID_SAMPLE_CHARS = 200
 INVALID_SAMPLES_KEPT = 5
 CHOICES = ("A", "B", "C", "D")
-# 官方 prompts/0shot.txt 原文;$DOC$/$Q$/$C_X$ 由 format_prompt 替换。
+# Official THUDM/LongBench-v2 0-shot prompt template.
 PROMPT_TEMPLATE = """\
 Please read the following text and answer the question below.
 
@@ -62,8 +41,7 @@ Choices:
 
 Format your response as follows: "The correct answer is (insert answer here)"."""
 
-# 前两条是官方 pred.py extract_answer 的正则;后两条兜底 boxed / 末尾孤立字母。
-# 全按最后一次出现取值(模型复述题干或自我修正时以最终结论为准)。
+# Official answer regexes plus boxed/standalone-letter fallbacks (last match wins).
 ANSWER_PATTERNS = [
     re.compile(r"The correct answer is \(([A-D])\)"),
     re.compile(r"The correct answer is ([A-D])"),
@@ -73,27 +51,27 @@ ANSWER_PATTERNS = [
 
 
 def load_eval_config(config_path: Path) -> dict[str, object]:
-    """从 verifier-config.json 读取 LongBench v2 评测所需字段;缺失一律 fail loud。"""
+    """Load LongBench v2 evaluation settings from verifier-config.json; fail fast on missing fields."""
     config = json.loads(config_path.read_text())
     gate = config["gate"]
     kind = gate["kind"]
     if kind not in LONGBENCH_KINDS:
-        raise ValueError(f"gate.kind 必须是 {LONGBENCH_KINDS} 之一：{config_path}")
+        raise ValueError(f"gate.kind must be one of {LONGBENCH_KINDS}: {config_path}")
     num_questions = gate.get("num_questions")
     if num_questions is not None and (
         not isinstance(num_questions, int)
         or isinstance(num_questions, bool)
         or num_questions < 1
     ):
-        raise TypeError(f"gate.num_questions 必须是正整数：{config_path}")
+        raise TypeError(f"gate.num_questions must be a positive integer: {config_path}")
     parallel = gate.get("max_concurrency", DEFAULT_PARALLEL)
     if not isinstance(parallel, int) or isinstance(parallel, bool) or parallel < 1:
-        raise TypeError(f"gate.max_concurrency 必须是正整数：{config_path}")
+        raise TypeError(f"gate.max_concurrency must be a positive integer: {config_path}")
     reasoning_effort = gate.get("reasoning_effort")
     if reasoning_effort is not None and (
         not isinstance(reasoning_effort, str) or not reasoning_effort
     ):
-        raise TypeError(f"gate.reasoning_effort 必须是非空字符串：{config_path}")
+        raise TypeError(f"gate.reasoning_effort must be a nonempty string: {config_path}")
     return {
         "kind": kind,
         "served_model_name": str(config["served_model_name"]),
@@ -106,19 +84,19 @@ def load_eval_config(config_path: Path) -> dict[str, object]:
 
 def cast_int(value: object) -> int:
     if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
-        raise ValueError(f"max_tokens 必须为正整数：{value!r}")
+        raise ValueError(f"max_tokens must be a positive integer: {value!r}")
     return value
 
 
 def cast_choices(sample: dict[str, object]) -> dict[str, str]:
     choices = sample["choices"]
     if not isinstance(choices, dict) or sorted(choices) != list(CHOICES):
-        raise ValueError(f"样本 choices 必须含 A-D 四项：{sample.get('_id')}")
+        raise ValueError(f"Sample choices must contain A-D: {sample.get('_id')}")
     return {key: str(value) for key, value in choices.items()}
 
 
 def format_prompt(sample: dict[str, object]) -> str:
-    """按官方 0shot 模板渲染:上下文、题干与四个选项,各字段先 strip。"""
+    """Render the official 0-shot prompt template for one sample."""
     choices = cast_choices(sample)
     return (
         PROMPT_TEMPLATE.replace("$DOC$", str(sample["context"]).strip())
@@ -131,7 +109,7 @@ def format_prompt(sample: dict[str, object]) -> str:
 
 
 def extract_answer(text: str) -> str | None:
-    """按官方规则抽取答案字母(先去掉 markdown 星号);thinking 文本先剥离。"""
+    """Strip thinking blocks and markdown emphasis, then extract the answer letter."""
     if "</think>" in text:
         text = text.rsplit("</think>", 1)[-1]
     text = text.replace("*", "")
@@ -143,7 +121,7 @@ def extract_answer(text: str) -> str | None:
 
 
 def _post_json(endpoint_url: str, body: dict[str, object]) -> dict[str, object]:
-    """无代理 POST JSON 并解析响应。"""
+    """POST JSON directly without proxy and parse the response."""
     request = urllib.request.Request(
         endpoint_url,
         data=json.dumps(body).encode(),
@@ -161,13 +139,7 @@ def generate_openai_chat(
     max_tokens: int,
     reasoning_effort: str | None = None,
 ) -> tuple[str | None, int, bool, str | None]:
-    """调用一次 /v1/chat/completions，返回(预测选项, completion token 数, 是否被 max_tokens 截断, 无效原因)。
-
-    网络层错误重试;重试耗尽按无效作答计,不掀翻整轮 gate。答案优先从
-    content 抽取,content 里没有时再看 reasoning_content(被截断的思考)。
-    无效原因用于事后诊断:"request_error: <最后一次异常>" 或
-    "no_answer(finish=<finish_reason>): <content 头部>";有效作答为 None。
-    """
+    """Query /v1/chat/completions and return (answer, completion_tokens, truncated, invalid_reason)."""
     body: dict[str, object] = {
         "model": served_model_name,
         "messages": [{"role": "user", "content": prompt}],
@@ -195,7 +167,7 @@ def generate_openai_chat(
                 head = (text or reasoning)[-INVALID_SAMPLE_CHARS:].replace("\n", " ")
                 reason = f"no_answer(finish={finish}): {head}"
             return answer, int(usage.get("completion_tokens", 0)), finish == "length", reason
-        except Exception as error:  # noqa: BLE001 - 网络层一律重试
+        except Exception as error:  # noqa: BLE001
             last_error = f"{type(error).__name__}: {str(error)[:INVALID_SAMPLE_CHARS]}"
             time.sleep(5 * (attempt + 1))
     return None, 0, False, f"request_error: {last_error}"
@@ -204,18 +176,17 @@ def generate_openai_chat(
 def evaluate(
     endpoint: str, data_path: Path, eval_config: dict[str, object]
 ) -> dict[str, object]:
-    """并发评测前 N 题(默认文件全部)，返回准确率、无效率、截断率、耗时和输出吞吐。"""
-    # 只按 \n 切分:长文本里含 U+2028/U+2029 等 Unicode 行分隔符,str.splitlines() 会
-    # 把它们也当换行,把一条记录截成两半(2026-09-16 muse-glimmer 标定实测踩坑)。
+    """Concurrently evaluate LongBench v2 samples and return accuracy, invalid/truncated rates, and throughput."""
+    # Split strictly on LF so Unicode line separators (U+2028/U+2029) inside contexts do not split JSONL rows.
     samples = [json.loads(line) for line in data_path.read_text().split("\n") if line]
     if not samples:
-        raise ValueError(f"LongBench v2 数据为空：{data_path}")
+        raise ValueError(f"LongBench v2 dataset is empty: {data_path}")
     num_questions = eval_config.get("num_questions")
     if num_questions is None:
         num_questions = len(samples)
     num_questions = int(num_questions)
     if not 1 <= num_questions <= len(samples):
-        raise ValueError(f"num_questions 必须在 1..{len(samples)}：{num_questions}")
+        raise ValueError(f"num_questions must be in 1..{len(samples)}: {num_questions}")
     samples = samples[:num_questions]
     served_model_name = str(eval_config["served_model_name"])
     max_tokens = cast_int(eval_config.get("max_tokens", DEFAULT_MAX_TOKENS))
@@ -225,7 +196,7 @@ def evaluate(
     labels = [str(sample["answer"]) for sample in samples]
     for label in labels:
         if label not in CHOICES:
-            raise ValueError(f"样本 answer 必须是 A-D：{label!r}")
+            raise ValueError(f"Sample answer must be A-D: {label!r}")
 
     def request(prompt: str) -> tuple[str | None, int, bool, str | None]:
         return generate_openai_chat(
@@ -268,15 +239,14 @@ def evaluate(
         "accuracy_by_length": {
             key: round(hit / total, 3) for key, (hit, total) in sorted(by_length.items())
         },
-        # 无效作答按类别计数(request_error / no_answer)并保留前几条样本,便于区分
-        # 服务崩溃、格式不符与思考截断(2026-09-17 glm5p3flash 标定时 serve 崩溃、94% 无效却无从判断)。
+        # Categorize invalid responses (request_error vs no_answer) and retain bounded diagnostic samples.
         "invalid_reasons": dict(sorted(invalid_reasons.items())),
         "invalid_samples": reasons[:INVALID_SAMPLES_KEPT],
     }
 
 
 def main() -> None:
-    """解析四个位置参数，执行评测并写入结果文件。"""
+    """Parse CLI arguments, run evaluation, and write the result JSON."""
     parser = argparse.ArgumentParser()
     parser.add_argument("endpoint")
     parser.add_argument("data_path", type=Path)

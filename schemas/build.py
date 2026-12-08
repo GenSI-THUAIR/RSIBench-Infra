@@ -1,17 +1,14 @@
-"""task.yaml → task.toml + tests/verifier-config.json 的编译器。
+"""Compiler from task.yaml to task.toml, tests/verifier-config.json, and instruction.md.
 
-开发期用法(只处理含 task.yaml 的目录):
+Development usage (operates only on directories containing task.yaml):
 
-    python -m schemas.build tasks/infer-qwen3p8-27b          # 生成/覆盖
-    python -m schemas.build --check tasks/infer-qwen3p8-27b  # 只比对不落盘
-    python -m schemas.build tasks/*/                        # 全量
-    python -m schemas.build --clean tasks/*/                # 删除生成物
+    python -m schemas.build tasks/infer-qwen3p8-27b          # generate/overwrite
+    python -m schemas.build --check tasks/infer-qwen3p8-27b  # verify without writing
+    python -m schemas.build tasks/*/                         # compile all tasks
+    python -m schemas.build --clean tasks/*/                 # remove generated files
 
-运行入口通过 schemas.run_config 在每次独占的快照中编译，不写回源任务。
-以下 CLI 用于开发期检查；--clean 只清理带 task.yaml 的目录，手写
-task.toml 的题不受影响。
-
-资源分配由 Modal 运行配置编译器处理；此模块保留任务及评分协议的严格加载与发射。
+Runtime entrypoints compile into isolated snapshots via schemas.run_config
+without mutating source task directories.
 """
 
 from __future__ import annotations
@@ -30,12 +27,12 @@ import yaml
 from schemas.performance_baseline import validate_performance_baseline
 
 # ---------------------------------------------------------------------------
-# 严格 YAML 加载:补回 TOML 天然具备的响亮失败
+# Strict YAML loading with explicit validation errors
 # ---------------------------------------------------------------------------
 
 
 class StrictYamlError(ValueError):
-    """task.yaml 违反严格加载规则。"""
+    """Raised when task.yaml violates strict YAML loading rules."""
 
 
 class _StrictLoader(yaml.SafeLoader):
@@ -76,10 +73,10 @@ class _StrictLoader(yaml.SafeLoader):
 
 
 class _Ref:
-    """``!ref dotted.path`` 的载荷:同文件内值引用,load 后由 _resolve_refs 消解。
+    """Payload for ``!ref dotted.path`` intra-file references resolved by _resolve_refs.
 
-    与 harbor 运行时的 ``${VAR}`` env 插值刻意不同源:!ref 是 YAML tag,在
-    build 侧解析完就不存在了;${VAR} 原样透传给 harbor 在宿主机解析。
+    Distinct from runtime ``${VAR}`` interpolation: !ref is resolved at build
+    time, whereas ${VAR} is passed through to Harbor for host-side expansion.
     """
 
     __slots__ = ("path",)
@@ -93,8 +90,8 @@ _StrictLoader.add_constructor(
 )
 
 
-# 收窄 YAML 1.1 隐式类型:bool 只认 true/false(yes/no/on/off 保持字符串),
-# 裸日期保持字符串。写错类型由 TOML 发射时的类型分派暴露,而不是静默变形。
+# Narrow YAML 1.1 implicit typing: only true/false parse as bool (yes/no/on/off
+# remain strings), and unquoted dates remain strings.
 _DROPPED_TAGS = frozenset(
     {"tag:yaml.org,2002:bool", "tag:yaml.org,2002:timestamp", "tag:yaml.org,2002:value"}
 )
@@ -121,8 +118,7 @@ def load_yaml(path: str | Path) -> dict[str, Any]:
 
 
 def _resolve_refs(root: dict[str, Any]) -> dict[str, Any]:
-    """消解 ``!ref``:按点路径(支持数字段做列表索引)取根下的值,深拷贝
-    落位(引用双方从此互不共享可变对象);未知路径与循环引用报错。"""
+    """Resolve ``!ref`` dotted paths via deep copy; reject unknown or cyclic references."""
     resolving: set[str] = set()
 
     def lookup(path: str) -> Any:
@@ -135,13 +131,13 @@ def _resolve_refs(root: dict[str, Any]) -> dict[str, Any]:
             elif isinstance(node, dict) and part in node:
                 node = node[part]
             else:
-                raise StrictYamlError(f"!ref 未知路径: {path}")
+                raise StrictYamlError(f"!ref unknown path: {path}")
         return node
 
     def resolve(value: Any) -> Any:
         if isinstance(value, _Ref):
             if value.path in resolving:
-                raise StrictYamlError(f"!ref 循环引用: {value.path}")
+                raise StrictYamlError(f"!ref cyclic reference: {value.path}")
             resolving.add(value.path)
             try:
                 return copy.deepcopy(resolve(lookup(value.path)))
@@ -157,7 +153,7 @@ def _resolve_refs(root: dict[str, Any]) -> dict[str, Any]:
 
 
 # ---------------------------------------------------------------------------
-# TOML 值的序列化(只覆盖 task.toml 实际用到的形状)
+# TOML value serialization for task.toml
 # ---------------------------------------------------------------------------
 
 
@@ -169,7 +165,7 @@ def _toml_value(value: Any) -> str:
     if isinstance(value, str):
         if "\n" in value:
             return _toml_multiline(value)
-        # TOML 基本字符串的转义集覆盖 JSON 输出;借用 json 的引号与转义。
+        # TOML basic-string escapes cover JSON string output; reuse json.dumps.
         return json.dumps(value, ensure_ascii=False)
     if isinstance(value, list):
         return "[" + ", ".join(_toml_value(item) for item in value) + "]"
@@ -182,7 +178,7 @@ def _toml_value(value: Any) -> str:
 
 
 def _toml_multiline(value: str) -> str:
-    """多行字符串走三引号字面量,沿用现有 task.toml 的书写惯例。"""
+    """Serialize multiline strings as TOML triple-quoted literals."""
     if "'''" in value or not value.endswith("\n"):
         raise ValueError(
             "Multiline string cannot be emitted as a TOML literal (contains "
@@ -258,12 +254,12 @@ def emit_verifier_config(cfg: dict[str, Any]) -> str | None:
 
 
 # ---------------------------------------------------------------------------
-# 构建与比对
+# Build and semantic diffing
 # ---------------------------------------------------------------------------
 
 
 def _diff_paths(old: Any, new: Any, prefix: str = "") -> list[str]:
-    """定位两棵解析树的差异路径,给出人能读的报告。"""
+    """Locate structural differences between two parsed trees as human-readable paths."""
     if type(old) is not type(new):
         return [f"{prefix or '<root>'}: {type(old).__name__} → {type(new).__name__}"]
     if isinstance(old, dict):
@@ -271,15 +267,15 @@ def _diff_paths(old: Any, new: Any, prefix: str = "") -> list[str]:
         for key in old.keys() | new.keys():
             where = f"{prefix}.{key}" if prefix else key
             if key not in new:
-                out.append(f"{where}: 仅旧文件有")
+                out.append(f"{where}: only in existing file")
             elif key not in old:
-                out.append(f"{where}: 仅生成物有")
+                out.append(f"{where}: only in generated output")
             else:
                 out.extend(_diff_paths(old[key], new[key], where))
         return out
     if isinstance(old, list):
         if len(old) != len(new):
-            return [f"{prefix}: 长度 {len(old)} → {len(new)}"]
+            return [f"{prefix}: length {len(old)} -> {len(new)}"]
         out = []
         for index, (o, n) in enumerate(zip(old, new)):
             out.extend(_diff_paths(o, n, f"{prefix}[{index}]"))
@@ -289,15 +285,15 @@ def _diff_paths(old: Any, new: Any, prefix: str = "") -> list[str]:
     return []
 
 
-# Collector 是交付协议脚本；这里只读取并嵌入，不加入 Benchmark payload。
+# Collector is a delivery-protocol script; embed it here without adding it to benchmark payloads.
 _OCI_COLLECTOR = Path(__file__).resolve().parents[1] / "verify" / "delivery" / "collect_oci_layer.py"
 
 
 def _oci_collect_command(scoring: dict[str, Any]) -> str:
-    """把共享 OCI collector 渲染成 Agent Job 内执行的 collect 命令(heredoc 嵌入)。"""
+    """Render the shared OCI collector as an inline heredoc collect command for the agent job."""
     script = _OCI_COLLECTOR.read_text()
     if "\nPY\n" in script:
-        raise ValueError(f"{_OCI_COLLECTOR} 含 heredoc 结束标记 PY")
+        raise ValueError(f"{_OCI_COLLECTOR} contains heredoc terminator PY")
     return (
         "set -euo pipefail\n"
         f"REPO=\"${{HARBOR_ENGINE_REPO:-{scoring['engine_repo']}}}\"\n"
@@ -318,13 +314,12 @@ def _materialize(cfg: dict[str, Any]) -> dict[str, Any]:
     def derive(env):
         return int(env.pop("nodes", 1)), int(env["gpus"])
 
-    # artifacts 由交付物名派生:layer_artifact(OCI layer,默认协议)或
-    # patch_artifact(legacy Git patch)二选一,与 patch-metadata.json 恒成对。
+    # Derive artifacts from either layer_artifact (default OCI layer) or patch_artifact (legacy Git patch).
     scoring = wire.get("verifier", {}).get("scoring", {})
     layer = scoring.get("layer_artifact")
     patch = scoring.get("patch_artifact")
     if layer and patch:
-        raise ValueError("verifier.scoring 的 layer_artifact 与 patch_artifact 只能二选一")
+        raise ValueError("verifier.scoring must set only one of layer_artifact or patch_artifact")
     artifact = layer or patch
     if artifact and "artifacts" not in wire:
         wire["artifacts"] = [
@@ -334,7 +329,7 @@ def _materialize(cfg: dict[str, Any]) -> dict[str, Any]:
                 "destination": "patch-metadata.json",
             },
         ]
-    # layer 型 task 的 collect hook 由共享 collector 派生,不在每题内联。
+    # Derive the collect hook for OCI-layer tasks from the shared collector.
     if layer and "collect" not in wire["verifier"]:
         wire["verifier"]["collect"] = [
             {"timeout_sec": 300.0, "user": "root", "command": _oci_collect_command(scoring)}
@@ -358,7 +353,7 @@ def _materialize(cfg: dict[str, Any]) -> dict[str, Any]:
 
 
 def build_task(task_dir: Path, *, check: bool) -> list[str]:
-    """构建一个 task 目录;返回问题列表(空即成功)。"""
+    """Compile one task directory; return a list of issues (empty on success)."""
     cfg = load_yaml(task_dir / "task.yaml")
     scoring = cfg.get("verifier", {}).get("scoring")
     if scoring is not None:
@@ -366,14 +361,14 @@ def build_task(task_dir: Path, *, check: bool) -> list[str]:
     wire = _materialize(cfg)
     problems: list[str] = []
 
-    outputs: list[tuple[Path, str, str]] = []  # (路径, 内容, 解析格式)
+    outputs: list[tuple[Path, str, str]] = []  # (path, content, parse format)
     outputs.append((task_dir / "task.toml", emit_task_toml(wire), "toml"))
     verifier_config_text = emit_verifier_config(wire)
     if verifier_config_text is not None:
         outputs.append(
             (task_dir / "tests" / "verifier-config.json", verifier_config_text, "json")
         )
-    # 题面与 task.toml / verifier-config.json 同生命周期(I3 已切换)。
+    # instruction.md shares the same build lifecycle as task.toml and verifier-config.json.
     from schemas.instruction_template import render_from_config as render_instruction
 
     instruction_text = render_instruction(cfg)
@@ -382,29 +377,29 @@ def build_task(task_dir: Path, *, check: bool) -> list[str]:
 
     for path, text, fmt in outputs:
         if fmt == "md":
-            # 题面是自由文本,无解析式比对;写模式直接落盘,check 仅验可渲染。
+            # Free-form Markdown: write directly in build mode; check mode verifies renderability.
             if not check:
                 path.write_text(text)
-                print(f"{path}: 已从 task.yaml 生成")
+                print(f"{path}: generated from task.yaml")
             continue
         parse = tomllib.loads if fmt == "toml" else json.loads
-        # 生成物必须先能被解析回等价结构,防 emitter 自身出错。
+        # Parse generated output back to guard against emitter bugs.
         parsed = parse(text)
         drifts: list[str] = []
         if path.exists():
             existing = parse(path.read_text())
-            drifts = [f"{path}: 语义漂移 {d}" for d in _diff_paths(existing, parsed)]
+            drifts = [f"{path}: semantic drift {d}" for d in _diff_paths(existing, parsed)]
         if check:
             problems.extend(drifts)
             if not path.exists():
-                problems.append(f"{path}: 不存在,--check 无从比对")
+                problems.append(f"{path}: missing, cannot compare under --check")
             elif not drifts and path.read_text() != text:
-                print(f"# {path}: 语义一致,字节不同(注释/格式),写模式将归一")
+                print(f"# {path}: semantically identical, formatting differs (normalized on write)")
         else:
-            # 写模式:语义漂移意味着 YAML 是新的真值来源,如实覆盖。
+            # In write mode, task.yaml is the source of truth; overwrite generated output.
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(text)
-            print(f"{path}: 已从 task.yaml 生成")
+            print(f"{path}: generated from task.yaml")
     return problems
 
 
@@ -412,19 +407,19 @@ GENERATED_FILES = ("task.toml", "tests/verifier-config.json", "instruction.md")
 
 
 def clean_task(task_dir: Path) -> None:
-    """删除一个 task 目录的编译产物(仅当它以 task.yaml 为源)。"""
+    """Remove compiled outputs from a task directory backed by task.yaml."""
     for rel in GENERATED_FILES:
         path = task_dir / rel
         if path.exists():
             path.unlink()
-            print(f"{path}: 已清除(编译产物,源在 task.yaml)")
+            print(f"{path}: removed generated artifact (source is task.yaml)")
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m schemas.build")
     parser.add_argument("task_dirs", nargs="+", type=Path)
-    parser.add_argument("--check", action="store_true", help="只比对不落盘")
-    parser.add_argument("--clean", action="store_true", help="删除生成物")
+    parser.add_argument("--check", action="store_true", help="Compare without writing files")
+    parser.add_argument("--clean", action="store_true", help="Delete generated files")
     args = parser.parse_args(argv)
 
     status = 0

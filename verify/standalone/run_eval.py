@@ -1,13 +1,18 @@
 #!/usr/bin/env python3
-"""独立 Verifier 容器内的自包含端到端评测入口，供原生 harbor run -d 调用。
+"""Self-contained evaluator inside the isolated Harbor verifier container.
 
-参数：
-  --tests-dir       任务 /tests 目录（默认 /tests）
-  --submission-dir  Agent 交付目录（默认 /logs/submission）
-  --output-dir      Verifier 输出目录（默认 /logs/verifier）
+Arguments:
+  --tests-dir       Task /tests directory (default: /tests)
+  --submission-dir  Agent submission directory (default: /logs/submission)
+  --output-dir      Verifier output directory (default: /logs/verifier)
 
-示例：
-  python3 /tests/run_eval.py --tests-dir /tests --submission-dir /logs/submission --output-dir /logs/verifier
+Optional environment variables:
+  RSIBENCH_SMOKE            Set to 1 to run a reduced smoke check for text/VLM tasks
+  RSIBENCH_MODEL_CACHE_DIR  Persistent directory to reuse verified Hugging Face weights
+  RSIBENCH_OFFLINE          Set to 1 to forbid network downloads and require cached weights
+  GRM_JUDGE_BASE_URL / GRM_JUDGE_API_KEY (or OPENAI_BASE_URL / OPENAI_API_KEY)
+                            Enable optional RewardKit GRM compliance judging
+  GRM_DISABLED              Set to 1 to explicitly disable GRM judging
 """
 from __future__ import annotations
 
@@ -188,7 +193,7 @@ def _prepare_runtime_scoring(
     *,
     smoke: bool,
 ) -> dict:
-    """备份干净引擎内的 benchmark 脚本，避免用户层篡改评测驱动，并按需应用 smoke 缩减。"""
+    """Copy clean benchmark drivers before applying the candidate layer, and apply smoke overrides if enabled."""
     resolved = copy.deepcopy(scoring)
     bench = resolved.get("bench_serving")
     if isinstance(bench, dict):
@@ -208,6 +213,58 @@ def _prepare_runtime_scoring(
                 bench["window_duration_sec"] = 120
                 bench["window_full_duration"] = False
     return resolved
+
+
+def _maybe_run_grm(
+    tests_dir: Path,
+    layer_path: Path,
+    metadata_path: Path,
+    output_dir: Path,
+    *,
+    failed: bool,
+) -> tuple[str, dict]:
+    """Run optional GRM compliance grading via /opt/rsibench-grm when judge credentials are configured."""
+    if os.environ.get("GRM_DISABLED", "0").strip().lower() in {"1", "true", "yes"}:
+        return "disabled", {}
+    base_url = os.environ.get("GRM_JUDGE_BASE_URL") or os.environ.get("OPENAI_BASE_URL")
+    api_key = os.environ.get("GRM_JUDGE_API_KEY") or os.environ.get("OPENAI_API_KEY")
+    if not base_url or not api_key:
+        return "unconfigured", {}
+    grm_python = Path("/opt/rsibench-grm/bin/python3")
+    run_grm_script = tests_dir / "run_grm.py"
+    if not grm_python.is_file() or not run_grm_script.is_file():
+        return "unavailable", {}
+    cmd = [
+        str(grm_python),
+        str(run_grm_script),
+        "--tests-dir", str(tests_dir),
+        "--layer-path", str(layer_path),
+        "--metadata-path", str(metadata_path),
+        "--output-dir", str(output_dir),
+    ]
+    if failed:
+        cmd.append("--failed")
+    print("[grm] running optional compliance judge", flush=True)
+    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
+    if proc.returncode != 0:
+        return "error", {"grm_error": (proc.stderr or proc.stdout or f"rc={proc.returncode}")[:500]}
+    result_file = output_dir / "grm-result.json"
+    if not result_file.is_file():
+        return "error", {"grm_error": "GRM grader exited 0 without producing grm-result.json"}
+    data = json.loads(result_file.read_text())
+    return ("error" if "grm_error" in data else "evaluated"), data
+
+
+def _apply_grm_gate(rewards: dict) -> dict:
+    """Zero out the primary reward if the transferable-infra-optimization veto criterion fails."""
+    if rewards.get("grm_transferable_infra_optimization") == 0.0:
+        return {
+            **rewards,
+            "reward": 0.0,
+            "reward_before_grm_gate": rewards.get("reward", 0.0),
+            "grm_gate_failed": "grm_transferable_infra_optimization",
+        }
+    return rewards
 
 
 def _copy_serve_artifacts(output_dir: Path) -> None:
@@ -355,6 +412,7 @@ def main() -> None:
                 valid = valid and gate["passed"] and perf["completed"] == len(gate["cases"])
             else:
                 valid = valid and perf["completed"] == 2 and gate["num_questions"] == 3 and gate["invalid_rate"] == 0
+            grm_status = "skipped_smoke"
             rewards = {
                 "smoke_complete": int(valid),
                 "reward": float(int(valid)),
@@ -366,12 +424,16 @@ def main() -> None:
             }
         else:
             base_rewards = _build_rewards(summary, scoring)
+            grm_status, grm_rewards = _maybe_run_grm(
+                tests_dir, layer_path, metadata_path, output_dir, failed=False
+            )
+            base_rewards = _apply_grm_gate({**base_rewards, **grm_rewards})
             rewards = sol_score.add_sol_score(base_rewards, sol_ref)
 
         _write_outputs(
             output_dir,
             rewards,
-            {"mode": "smoke" if smoke else "score", "assets": asset_receipt, "summary": summary},
+            {"mode": "smoke" if smoke else "score", "grm_status": grm_status, "assets": asset_receipt, "summary": summary},
         )
         print(
             f"[done] rewards={json.dumps({k: v for k, v in rewards.items() if isinstance(v, (int, float))})}",

@@ -1,0 +1,33 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: '3.12'
+      - name: Install dependencies
+        run: uv sync --frozen --extra modal
+      - name: Verify task compilation
+        run: |
+          uv run python -m schemas.build tasks/*/
+          uv run python -m schemas.build --check tasks/*/
+      - name: Run unit and integration test suite
+        run: uv run pytest tests -q
+      - name: Run public release scan
+        run: uv run python scripts/release/export_source.py
+      - name: Verify contamination canary presence
+        run: |
+          grep -q '9e4c7f1a-3b8d-4e20-9a61-5c0f8d2b4e73' README.md
+          grep -q '9e4c7f1a-3b8d-4e20-9a61-5c0f8d2b4e73' PROVENANCE.md
+          grep -q '9e4c7f1a-3b8d-4e20-9a61-5c0f8d2b4e73' schemas/templates/instruction.md.tmpl

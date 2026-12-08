@@ -1,8 +1,7 @@
-"""原生 Harbor 配置选择的推理验证器：复用评分协议，按环境部署独立模型服务。
+"""Native Harbor inference verifier dispatching smoke, calibrate, and score modes on Modal.
 
-参数由 Harbor verifier kwargs 提供，mode=smoke|calibrate|score。
-示例：bash scripts/run/run_task.sh --config configs/harbor-modal-smoke.yaml --agent oracle。
-Agent/Benchmark/Serve 共用 MLPlatformEnvironment；此处只选择协议与部署控制器。
+Configured via Harbor verifier kwargs (mode=smoke|calibrate|score).
+Example: bash scripts/run/run_task.sh --config configs/harbor-modal-smoke.yaml --agent oracle
 """
 from __future__ import annotations
 
@@ -43,7 +42,7 @@ class RuntimeInferVerifier(InferVerifier):
         if self.mode=='calibrate':
             valid=valid and _accuracy_passes(gate['accuracy'],config.gate_center,config.gate_tolerance,config.gate_comparison)
         elif config.gate_kind == 'video-reference':
-            # 视频 reference receipt 绑定完整工作集；smoke 也保留全部 case 和原采样参数。
+            # Video reference receipts bind the full working set; smoke keeps all cases and sampling params.
             valid=valid and gate['passed'] and perf['completed']==len(gate['cases'])
         else:
             valid=valid and perf['completed']==2 and gate['num_questions']==3 and gate['invalid_rate']==0
@@ -70,8 +69,7 @@ class RuntimeInferVerifier(InferVerifier):
             return await super()._poll_benchmark_status(command)
         from python_socks import ProxyError, ProxyTimeoutError
 
-        # SDK未重试HTTP CONNECT代理的504；这里只重试无副作用的状态查询。
-        # 启动、上传、评分与永久鉴权错误仍直接失败，不推断评测已经结束。
+        # Retry only read-only status polls on transient HTTP CONNECT proxy 502/503/504 errors.
         delays = (5, 10, 20)
         for attempt in range(len(delays) + 1):
             try:
@@ -169,7 +167,7 @@ class RuntimeInferVerifier(InferVerifier):
             self._runtime['sha256']=claimed
             if claimed!=self.task.config.metadata['runtime_spec_sha256']:
                 raise ValueError('Task/runtime identity mismatch')
-            # 与本次结果一起保存已校验的运行条件，标定登记不依赖工作区生成文件。
+            # Persist validated runtime conditions alongside results so calibration does not rely on workspace files.
             (self.trial_paths.verifier_dir/'runtime.json').write_text(json.dumps(self._runtime,indent=2)+'\n')
             await self.environment.prepare_inputs(runtime_path,payload_file('modal_inputs.py'))
         return await super()._verify_impl()
@@ -208,7 +206,7 @@ class RuntimeInferVerifier(InferVerifier):
 
     async def _run_clean_benchmark(self, endpoint, metadata, config):
         summary=await super()._run_clean_benchmark(endpoint,metadata,config)
-        # 生命周期回执由环境层写入；benchmark 完成与资源终止是两个独立状态。
+        # Lifecycle receipts record benchmark completion and sandbox termination independently.
         if self.backend=='modal':
             self._serve_environment.lifecycle.update(measurement_complete=True,status='measurement complete')
             self._serve_environment.save_lifecycle()

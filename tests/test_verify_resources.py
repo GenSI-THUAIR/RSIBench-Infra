@@ -52,7 +52,7 @@ def test_atomic_publication_and_corruption_fail_fast(tmp_path, monkeypatch):
         paths = list(pool.map(lambda _: resources.payload_dir(), range(8)))
     assert len(set(paths)) == 1
     (paths[0] / "oci_layer.py").write_text("corrupt")
-    with pytest.raises(ValueError, match="内容不匹配"):
+    with pytest.raises(ValueError, match="content mismatch"):
         resources.payload_dir()
 
 
@@ -94,7 +94,7 @@ def test_conflicting_module_fails_before_import(monkeypatch):
     fake = types.ModuleType("oci_layer")
     fake.__file__ = "/untrusted/oci_layer.py"
     monkeypatch.setitem(sys.modules, "oci_layer", fake)
-    with pytest.raises(ImportError, match="名称冲突"):
+    with pytest.raises(ImportError, match="name collision"):
         resources.payload_module("serve_controller.py")
 
 

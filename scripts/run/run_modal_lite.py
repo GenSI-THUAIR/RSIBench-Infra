@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""用标准 Modal 凭据启动五题 lite，默认 Oracle smoke。
+"""Launch the five RSIBench-Infra (Lite) tasks on Modal using standard Modal credentials (defaults to Oracle smoke).
 
-参数：--mode smoke|score|calibrate|cpu；--local-mode 使用单 H200；-- 后透传 Harbor。
-示例：python3 scripts/run/run_modal_lite.py -- --print-config
-      python3 scripts/run/run_modal_lite.py
-      python3 scripts/run/run_modal_lite.py --mode score -- --path tasks/infer-qwen3vl-32b
-smoke 不产生正式分；五题 score 仍受各题质量与基线准入限制。
+Args: --mode smoke|score|calibrate|cpu; --local-mode restricts to one H200 total; arguments after -- forward to Harbor.
+Examples:
+  python3 scripts/run/run_modal_lite.py -- --print-config
+  python3 scripts/run/run_modal_lite.py
+  python3 scripts/run/run_modal_lite.py --mode score -- --path tasks/infer-qwen3vl-32b
+Smoke mode does not emit formal scores; formal scoring enforces all quality gates and baseline checks.
 """
 import argparse
 from datetime import datetime

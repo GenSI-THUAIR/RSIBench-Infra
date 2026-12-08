@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""C1 固定时间窗回放；可在计时前预热，只计窗口内连续累计 usage，不执行正确性 gate。
+"""Fixed-window replay benchmark (C1); optional pre-timer warmup, cumulative in-window usage accounting only.
 
-参数：endpoint output_dir verifier-config.json（完整 scoring JSON）。
-示例：python fixed_window_benchmark.py http://localhost:8000 /tmp/window verifier-config.json
-窗口与引擎总数必须显式配置；词表默认从 model_path 本地加载，可用 bench_serving.vocab_json
-指定实际 get_vocab()/all_special_ids 导出文件。warmup_requests 默认0；启用后重复首条输入，输出最多32token，
-warmup_timeout_sec 默认600秒（全部预热的总预算）。预热须完整成功且排空，时间和token不计分。
-调用方负责独占服务、先窗口后正确性，并在正确性前调用 wait_for_idle 排空请求。
+Arguments: endpoint output_dir verifier-config.json (full scoring JSON).
+Example: python fixed_window_benchmark.py http://localhost:8000 /tmp/window verifier-config.json
+Window duration and expected engine count must be configured explicitly. Tokenizer vocabulary is
+loaded locally from model_path or bench_serving.vocab_json. Warmup requests default to 0 and are
+excluded from timing and token scoring. Callers own service exclusivity and call wait_for_idle
+before running the accuracy gate.
 """
 from __future__ import annotations
 
@@ -30,11 +30,11 @@ import aiohttp
 
 
 class ProtocolError(ValueError):
-    """服务/计数不满足协议；保留证据但不产生可评分吞吐。"""
+    """Service or usage accounting violated the benchmark protocol; evidence is preserved without a score."""
 
 
 class WorkloadExhausted(ProtocolError):
-    """无节流固定窗口的工作集提前耗尽；不能空等后冒充有效吞吐。"""
+    """Unthrottled fixed-window workload exhausted early; cannot wait idly and claim valid throughput."""
 
 
 def digest(data):
@@ -139,8 +139,8 @@ def _parse_config(config):
     if vocab_path is not None and (not isinstance(vocab_path, str) or not vocab_path):
         raise ValueError("vocab_json must be a nonempty export path")
 
-    # 完整 scoring JSON 中的 script/timeout/random 元数据不改变 mooncake 请求。
-    # 请求参数只能来自以下四个 flag，拒绝覆盖 stream/seed/budget 等协议参数。
+    # Script/timeout/random metadata in scoring JSON does not alter Mooncake requests.
+    # Only the four allowlisted flags below may parameterize requests.
     extra = bench.get("extra_args", [])
     if not isinstance(extra, list) or any(not isinstance(arg, str) for arg in extra):
         raise ValueError("bench_serving.extra_args must be a list of strings")
@@ -174,7 +174,7 @@ def _parse_config(config):
 
 
 def load_workload(config: WindowConfig):
-    """提取 sibling 原编译器，全量预检/编译后才截取前 N 行；不加载模型权重。"""
+    """Load the sibling Mooncake compiler, validate and compile all rows before slicing; never loads model weights."""
     raw_trace = config.dataset_path.read_bytes()
     trace_hash = digest(raw_trace)
     if config.trace_sha256 is not None and trace_hash != config.trace_sha256:
@@ -241,11 +241,11 @@ _IDLE_POLL_SEC = 0.25
 
 
 def _idle_gauges(text, expected_engines, backend="vllm"):
-    """必须看到同一组 engine 的 running/waiting；不能把缺失 gauge 当成零。"""
+    """Require running and waiting gauges for the same engine set; missing gauges are never treated as zero."""
     if backend not in _IDLE_METRICS:
         raise ValueError(f"unsupported idle backend: {backend}")
     if backend != "vllm":
-        # wire协议不决定引擎指标；TRT-LLM的/metrics是iteration JSON，不能当Prometheus。
+        # Wire protocol does not dictate metrics format; TRT-LLM /metrics emits JSON rather than Prometheus text.
         names = _IDLE_METRICS[backend][1]
         text = "\n".join(line for line in text.splitlines() if any(
             re.match(re.escape(name) + r"(?:\{|\s|$)", line.strip()) for name in names))
@@ -355,12 +355,12 @@ async def _wait_for_idle(endpoint, evidence_path, *, expected_engines, timeout_s
 
 
 def wait_for_idle(endpoint: str, evidence_path: Path, *, expected_engines: int, timeout_sec: float = 180, backend: str = "vllm") -> dict:
-    """同步排空检查；仅当所有引擎两类 gauge 均为零才返回，否则落盘后抛错。"""
+    """Synchronous drain check; returns only when running and waiting gauges reach zero across all engines."""
     return asyncio.run(_wait_for_idle(endpoint, evidence_path, expected_engines=expected_engines, timeout_sec=timeout_sec, backend=backend))
 
 
 class SSEDecoder:
-    """保留跨网络块的 SSE 边界和 UTF-8 字节；只交付完整事件。"""
+    """Preserve SSE boundaries and UTF-8 sequences across network chunks; emit only complete events."""
 
     def __init__(self):
         self.buffer = b""
@@ -371,7 +371,7 @@ class SSEDecoder:
         while (match := re.search(rb"\r?\n\r?\n", self.buffer)) is not None:
             block = self.buffer[:match.start()]
             self.buffer = self.buffer[match.end():]
-            # SSE只认CR/LF；str.splitlines会误拆JSON字符串中的U+0085/U+2028/U+2029。
+            # SSE only splits on CR/LF; str.splitlines would split U+0085/U+2028/U+2029 inside JSON strings.
             lines = re.split(r"\r\n|\r|\n", block.decode("utf-8"))
             data = [line[5:].removeprefix(" ") for line in lines if line.startswith("data:")]
             if data:
@@ -380,14 +380,14 @@ class SSEDecoder:
 
 
 def _stream_sample(raw):
-    """有界原始字节证据；hash/长度覆盖全部数据，截断显式标注。"""
+    """Bounded raw-byte evidence sample; hash and byte count cover full data with explicit truncation markers."""
     limit = 16384
     return {"bytes": len(raw), "sha256": digest(raw), "truncated": len(raw) > limit,
             "base64": base64.b64encode(raw[:limit]).decode("ascii")}
 
 
 class TokenCounter:
-    """只接受逐输出事件的累计 usage；重复值不累加，不从文本/token_ids 推算。"""
+    """Accept only monotonically non-decreasing cumulative usage events; never infer tokens from text or token IDs."""
 
     def __init__(self):
         self.total = 0
@@ -433,7 +433,7 @@ def request_payload(row, config):
 
 
 async def _replay(session, base, rows, results, started, deadline, config):
-    # 单个顺序 coroutine 保证 C1；trace 到达时间锚定 T0，asap 的计划 offset 全为0。
+    # Single sequential dispatch coroutine enforces C1; trace timestamps anchor at T0 and asap offsets are 0.
     loop = asyncio.get_running_loop()
     for row, result in zip(rows, results):
         due = started + result["scheduled_offset_sec"]
@@ -452,7 +452,7 @@ async def _replay(session, base, rows, results, started, deadline, config):
                 result["http_status"] = response.status
                 headers = {key: response.headers[key] for key in ("Content-Type", "Content-Encoding") if key in response.headers}
                 if response.status != 200:
-                    # 错误头已是确定失败；不能等body到截止后把HTTP失败误记为正常partial。
+                    # Non-200 status is an immediate failure; never let body reads turn it into a partial result.
                     raise ProtocolError(f"HTTP {response.status}")
                 if response.content_type != "text/event-stream":
                     raise ProtocolError("completion response must be text/event-stream")
@@ -473,7 +473,7 @@ async def _replay(session, base, rows, results, started, deadline, config):
                                 "kind": "malformed_json_event", "headers": headers,
                                 "event": _stream_sample(data.encode("utf-8")),
                                 "previous": [_stream_sample(item.encode("utf-8")) for item in previous],
-                                # 只保存已经收到的后续 event，不为取证继续网络请求。
+                                # Keep only already-buffered trailing events without reading further from the socket.
                                 "following_received": [_stream_sample(item.encode("utf-8")) for item in events[event_index + 1:event_index + 3]],
                             }
                             raise ProtocolError(f"malformed SSE JSON: {exc}") from exc
@@ -582,10 +582,10 @@ async def _run_window(endpoint, output_dir, config):
         if options.served_model_name not in {item["id"] for item in models["data"]}:
             raise ValueError(f"{options.served_model_name} absent from /v1/models")
         manifest["models_response"] = models
-        # 原时序可恰好撞到服务端5秒keep-alive截止；每条请求新建连接，不重试非幂等POST。
+        # Force a fresh connection per request to avoid 5s keep-alive races; never retry non-idempotent POSTs.
         async with aiohttp.ClientSession(trust_env=False, connector=aiohttp.TCPConnector(force_close=True)) as session:
             if options.warmup_requests:
-                # 独立记录预热；不消费正式 trace 行、不复用正式窗口的时钟或计数。
+                # Record warmup separately without consuming timed trace rows or sharing window timers/counters.
                 warmup_row = dataclasses.replace(rows[0], output_len=min(rows[0].output_len, 32))
                 warmup_results = [dict(results[0], request_index=index, scheduled_offset_sec=0,
                                        requested_output_tokens=warmup_row.output_len)
@@ -652,7 +652,7 @@ async def _run_window(endpoint, output_dir, config):
                                      for status in ("finished", "partial_deadline", "partial_cancelled", "failure", "not_started", "running")}
         summary["trace_request_count"] = summary["selected_request_count"] = len(results)
         summary["requested_output_tokens_total"] = sum(r["requested_output_tokens"] for r in results)
-        # 外部取消、HTTP/解析/计数错误均无可评分 TPS，即使已收到了部分 token。
+        # External cancellation or HTTP/parse/counter errors invalidate scored throughput even with partial tokens.
         summary["counter_valid"] = summary["measured"] and summary["status"] in {"completed", "deadline"}
         if started is not None and summary["actual_elapsed_wall_sec"] is None:
             summary["actual_elapsed_wall_sec"] = min(loop.time(), deadline) - started
@@ -674,7 +674,7 @@ async def _run_window(endpoint, output_dir, config):
 
 
 def run_window(endpoint: str, output_dir: Path, config: dict) -> dict:
-    """同步 API；返回/落盘原始窗口 schema。失败与外部取消均不能视为有效得分。"""
+    """Synchronous API returning and writing the raw window schema; failures and cancellations never yield a score."""
     return asyncio.run(_run_window(endpoint, output_dir, config))
 
 

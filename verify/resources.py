@@ -1,7 +1,7 @@
-"""定位可信评测资源，并生成保留远端文件名的平铺运行目录。
+"""Locate trusted evaluation payloads and materialize a flat runtime bundle preserving remote filenames.
 
-源码按 domain 维护；运行目录仅包含清单中的脚本和数据，供本地子进程与远端上传共用。
-示例：payload_file("clean_benchmark.py")；payload_module("video_eval.py")。
+Source modules are organized by domain; the published bundle exposes only manifest-listed scripts and fixtures.
+Example: payload_file("clean_benchmark.py"); payload_module("video_eval.py")
 """
 from __future__ import annotations
 
@@ -35,7 +35,7 @@ _PIN_LOCK = threading.RLock()
 
 
 def source_file(name: str) -> Path:
-    """只接受清单中的平铺文件名，未知名称直接报错。"""
+    """Resolve a manifest-listed flat payload filename; raise KeyError for unknown names."""
     path = SOURCE_ROOT / PAYLOADS[name]
     if not path.is_file():
         raise FileNotFoundError(path)
@@ -43,7 +43,7 @@ def source_file(name: str) -> Path:
 
 
 def evaluator_sha256() -> str:
-    """记录当前进程实际使用的 Python payload 指纹。"""
+    """Return the SHA-256 fingerprint of Python payloads pinned by the current process."""
     payload_dir()
     assert _PINNED is not None
     return hashlib.sha256(b"".join(
@@ -53,11 +53,7 @@ def evaluator_sha256() -> str:
 
 
 def payload_dir() -> Path:
-    """首次使用固定整个资源包；长进程不混用随后更新的源码和已加载模块。
-
-    每次仍校验已发布内容；磁盘损坏不能由缓存或重新发布掩盖。
-    新进程会选择新版本，旧 worker 的本地导入、上传和指纹保持一致。
-    """
+    """Pin the complete payload bundle on first use while verifying on-disk integrity on every access."""
     global _PINNED
     with _PIN_LOCK:
         if _PINNED is None:
@@ -66,7 +62,7 @@ def payload_dir() -> Path:
         destination, files = _PINNED
         for name, data in files.items():
             if (destination / name).read_bytes() != data:
-                raise ValueError(f"可信评测 bundle 内容不匹配：{destination / name}")
+                raise ValueError(f"Trusted evaluation bundle content mismatch: {destination / name}")
         return destination
 
 
@@ -88,7 +84,7 @@ def _publish(files: dict[str, bytes]) -> Path:
                 bundle.rename(destination)
         for name, data in files.items():
             if (destination / name).read_bytes() != data:
-                raise ValueError(f"可信评测 bundle 内容不匹配：{destination / name}")
+                raise ValueError(f"Trusted evaluation bundle content mismatch: {destination / name}")
     return destination
 
 
@@ -99,17 +95,17 @@ def payload_file(name: str) -> Path:
 
 
 def payload_module(name: str) -> ModuleType:
-    """以远端相同的模块名加载，保证跨 domain 的同目录导入及类型身份一致。"""
+    """Import a payload using its flat remote module name so cross-domain imports and types match remote execution."""
     if name not in PAYLOADS:
         raise KeyError(name)
     if not name.endswith(".py"):
-        raise ValueError(f"不是 Python payload：{name}")
+        raise ValueError(f"Not a Python payload: {name}")
     bundle = payload_dir()
-    # 提前检查所有已加载的 payload，避免依赖模块被同名第三方模块替代。
+    # Verify already-loaded payloads so dependencies are not shadowed by third-party modules.
     for filename in PAYLOADS:
         module = sys.modules.get(Path(filename).stem) if filename.endswith(".py") else None
         if module is not None and Path(module.__file__).resolve() != bundle / filename:
-            raise ImportError(f"评测模块名称冲突：{filename}: {module.__file__}")
+            raise ImportError(f"Evaluation module name collision: {filename}: {module.__file__}")
     if str(bundle) in sys.path:
         sys.path.remove(str(bundle))
     sys.path.insert(0, str(bundle))

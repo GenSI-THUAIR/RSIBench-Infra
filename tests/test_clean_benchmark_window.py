@@ -107,7 +107,7 @@ class WindowNormalizationTest(unittest.TestCase):
             }))
             args = ["clean_benchmark.py", "http://unused", "unused", str(root / "out"), str(config)]
             with mock.patch.object(sys, "argv", args), mock.patch.dict(sys.modules, {"audio_eval": None}):
-                with self.assertRaisesRegex(ValueError, "固定窗口不能"):
+                with self.assertRaisesRegex(ValueError, "Fixed window cannot"):
                     clean_benchmark.main()
             self.assertFalse((root / "out/benchmark-summary.json").exists())
 
@@ -120,7 +120,7 @@ class WindowNormalizationTest(unittest.TestCase):
         result = clean_benchmark._window_performance(raw, self.bench)
         self.assertEqual(result["wall_time_sec"], 1800)
         self.bench["window_full_duration"] = True
-        with self.assertRaisesRegex(ValueError, "全部声明时长"):
+        with self.assertRaisesRegex(ValueError, "entire declared duration"):
             clean_benchmark._window_performance(raw, self.bench)
 
 

@@ -1,1 +1,1 @@
-"""text 评测组件。"""
+"""Text correctness evaluation scripts."""
