@@ -1,8 +1,8 @@
-# RSIBench Lite
+# RSIBench-Infra
 
 **A benchmark for evaluating coding agents on inference optimization.**
 
-RSIBench Lite evaluates changes to SGLang, vLLM, and vLLM-Omni while preserving
+RSIBench-Infra (Lite) evaluates changes to SGLang, vLLM, and vLLM-Omni while preserving
 model precision, correctness, and fixed evaluation workloads. Agents submit an
 OCI filesystem layer, which a trusted verifier evaluates in isolated environments
 on [Modal](https://modal.com/docs). The framework builds on
