@@ -1,0 +1,140 @@
+schema_version: '1.4'
+platforms:
+  modal:
+    image: docker.io/vllm/vllm-openai@sha256:ffb2d59b1c059a5bd8d781320c9f5189de8293693b7d95da54befddaa54abf52
+    setup: runtimes/open-setup.sh
+    model:
+      repository: MiniMaxAI/MiniMax-H3
+      revision: 48d93ede732756e404a3b1b2f3b3a9b5a22f6cfc
+      volume: rsibench-minimax-h3-48d93ede
+      manifest_sha256: 9ec87577b4a4685a80da9a88388edb5c49cbe2c1490b9cf749c75149a6e1dabe
+      manifest: runtimes/open-model.json
+      mount: /mnt/rsibench/minimax_h3_fl2va
+    data:
+      volume: rsibench-minimax-h3-data-a87e9efc
+      manifest_sha256: a87e9efcca8ee9f946d57dc6e229ea76b77ccfc5f9b0a0fa9d9fd7355bbd6e3c
+      manifest: runtimes/open-data.json
+      mount: /mnt/rsibench/rsibench
+task:
+  name: rsibench/infer-minimaxh3-64b
+  version: 0.1.0
+  description: Optimize vLLM-Omni MiniMax-H3 T2VA serving with official FP8 video/audio quality gates
+    on two H20 GPUs
+  authors:
+  - name: RSIBench contributors
+  keywords:
+  - inference
+  - deployment
+  - cuda
+  - h20
+  - vllm-omni
+  - video-generation
+  - audio-generation
+  - fp8
+metadata:
+  category: systems-engineering
+  difficulty: hard
+  display:
+    model: MiniMax-H3 FL2VA
+    score_phrase: steady-state video generation throughput
+    gate_phrase: the reference-video quality gate
+    python_row: '`python3` (included in the image with vLLM-Omni and its dependencies)'
+  contract:
+    launch_display: a foreground service process (do not daemonize)
+  resources: []
+environment:
+  os: linux
+  workdir: /workspace/deploy
+  build_timeout_sec: 46800.0
+  nodes: 1
+  gpus: 2
+  gpu_types:
+  - NVIDIA_H20
+  cpus: 44
+  memory_mb: 464896
+  storage_mb: 102400
+  env: {}
+  mounts:
+  - /mnt/rsibench/minimax_h3_fl2va
+  - /mnt/rsibench/rsibench
+agent:
+  timeout_sec: 28800.0
+  user: root
+verifier:
+  timeout_sec: 57600.0
+  environment_mode: separate
+  environment:
+    os: linux
+    workdir: /workspace/benchmark
+    nodes: 1
+    gpus: 2
+    gpu_types:
+    - NVIDIA_H20
+    cpus: 44
+    memory_mb: 464896
+    storage_mb: 102400
+    mounts:
+    - /mnt/rsibench/minimax_h3_fl2va
+    - /mnt/rsibench/rsibench
+    env: {}
+  scoring:
+    python: python3
+    engine_repo: /vllm-workspace/vllm-omni
+    layer_artifact: submit_oci.tar.gz
+    gate:
+      kind: video-reference
+      data: /mnt/rsibench/rsibench/minimax_h3_t2va_672x384_107f_10step_pr5737_33dc730_bf16.mp4
+      center: 1.0
+      tolerance: 0.0
+      stop_tokens: []
+      source: Public calibration reference.
+    service_label: MiniMax-H3 FL2VA
+    health_timeout_sec: 3600
+    model_path: /mnt/rsibench/minimax_h3_fl2va/FL2VA
+    served_model_name: MiniMaxAI/MiniMax-H3
+    video_benchmark:
+      endpoint_path: /v1/videos/sync
+      request:
+        prompt: A bright daytime cinematic tracking shot of a golden retriever running through a sunlit
+          meadow filled with colorful wildflowers, vivid blue sky, crisp natural colors.
+        width: 672
+        height: 384
+        aspect_ratio: '16:9'
+        fps: 24
+        num_frames: 107
+        num_inference_steps: 10
+        flow_shift: 12
+        seed: 42
+        extra_params:
+          task: t2va
+          audio_flow_shift: 3.0
+      warmup_num_inference_steps: 2
+      timeout_sec: 3600
+      quality:
+        expected_video_codec: h264
+        expected_audio_codec: aac
+        expected_fps: 24
+        expected_audio_sample_rate: 32000
+        expected_audio_channels: 2
+        expected_frame_count: 107
+        lpips_max: 0.2
+        audio_spectral_cosine_min: 0.8
+        audio_rms_ratio_min: 0.5
+        audio_rms_ratio_max: 2.0
+    performance_baseline:
+      unit: videos/hour
+      higher_is_better: true
+      output_throughput: 202.7968612802803
+      source: Public calibration reference.
+      protocol: T2VA 672x384 107 frames 24 FPS 10 steps seed=42; shape-matched 2-step warmup; concurrency=1
+      extra:
+        unit: videos/hour
+        warmup_wall_time_sec: 12.951774967834353
+        generation_wall_time_sec: 17.751754032447934
+        completed: 1
+        request_success_rate: 1.0
+        lpips: 0.12485221557528059
+        psnr_db: 23.3757488626323
+        audio_spectral_cosine: 0.9658780594666799
+        audio_rms_ratio: 0.9149855668968312
+        reference_sha256: a0e130856232dc735eb90c9a5b61aeff2104a97f724bd4168b6a90c6d7dae000

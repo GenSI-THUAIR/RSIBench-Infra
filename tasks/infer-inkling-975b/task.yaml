@@ -1,0 +1,165 @@
+schema_version: '1.4'
+platforms:
+  modal:
+    image: docker.io/lmsysorg/sglang@sha256:def77abfdaa629f1707f46ba800016bc7649566d56226b7d02ea61457859266c
+    setup: runtimes/open-setup.sh
+    model:
+      repository: thinkingmachines/Inkling-NVFP4
+      revision: 42a75a99a40eb2ba1e0717db6357a0bf15205044
+      volume: rsibench-inkling-nvfp4-42a75a99
+      manifest_sha256: 99f167ee5cd30228c33178efdc5bb1f12ee639cb64352540190edcc70a30afe3
+      manifest: runtimes/open-model.json
+      mount: /mnt/rsibench/inkling_nvfp4
+    data:
+      volume: rsibench-longctx256k-data-cbd4f134
+      manifest_sha256: cbd4f13435305bac8e992557abc451162435f0eabfc5e776e6b690b2477ecf40
+      manifest: runtimes/open-data.json
+      mount: /mnt/rsibench/rsibench
+task:
+  name: rsibench/infer-inkling-975b
+  version: 0.1.0
+  description: Optimize SGLang serving for Inkling 975B NVFP4 on one 8xH20 node with a 1-hour C1 256K
+    replay window and LongBench v2 gate
+  authors:
+  - name: RSIBench contributors
+  keywords:
+  - inference
+  - cuda
+  - h20
+  - sglang
+  - moe
+  - nvfp4
+  - w4a16
+  - long-context
+metadata:
+  category: systems-engineering
+  difficulty: hard
+  display:
+    model: Inkling 975B(NVFP4 W4A16)
+    score_phrase: text-session replay throughput
+    gate_phrase: the complete final-answer correctness gate
+    python_row: '`python3` (pinned Inkling SGLang CUDA 12.9 image)'
+  contract:
+    launch_display: '`python3 -m sglang.launch_server` included in the image'
+    endpoints:
+    - '`/health`'
+    - '`/generate`'
+    - '`/v1/chat/completions`'
+    - '`/v1/models`'
+    - '`/get_server_info`'
+    max_context: 1048576
+    context_at_least: true
+    deploy_note: the original 975B model; NVFP4 expert weights use Marlin W4A16 on H20 rather than native
+      FP4 compute. Preserve native context length without reducing --context-length.
+environment:
+  cookbook_url: https://docs.sglang.io/cookbook/autoregressive/ThinkingMachines/Inkling
+  image_name: docker.io/lmsysorg/sglang:dev-cu12-inkling-dspark
+  os: linux
+  workdir: /workspace/deploy
+  skills_dir: /tmp/harbor-skills
+  build_timeout_sec: 46800.0
+  nodes: 1
+  gpus: 8
+  gpu_types:
+  - NVIDIA_H20
+  cpus: 176
+  memory_mb: 1859584
+  storage_mb: 51200
+  env: {}
+  mounts:
+  - /mnt/rsibench/inkling_nvfp4
+  - /mnt/rsibench/rsibench
+agent:
+  timeout_sec: 28800.0
+  user: root
+verifier:
+  timeout_sec: 75600.0
+  environment_mode: separate
+  environment:
+    os: linux
+    workdir: /workspace/benchmark
+    nodes: 1
+    gpus: 0
+    gpu_types:
+    - CPU_ONLY
+    cpus: 32
+    memory_mb: 131072
+    storage_mb: 51200
+    mounts:
+    - /mnt/rsibench/inkling_nvfp4
+    - /mnt/rsibench/rsibench
+    env: {}
+  scoring:
+    python: python3
+    engine_repo: /sgl-workspace/sglang
+    layer_artifact: submit_oci.tar.gz
+    gate:
+      kind: longbench-v2-openai-chat
+      data: /mnt/rsibench/rsibench/longbench_v2/longbench_v2-gate-256k-v1.jsonl
+      center: 0.64
+      tolerance: 0.05
+      comparison: lower_bound
+      max_tokens: 65536
+      max_concurrency: 4
+      reasoning_effort: max
+      stop_tokens: []
+      source: Public calibration reference.
+    gate_gsm8k_reference:
+      kind: gsm8k-openai-chat
+      data: /mnt/rsibench/rsibench/gsm8k_test.jsonl
+      center: 0.96
+      tolerance: 0.05
+      stop_tokens:
+      - <|content_model_end_sampling|>
+      max_tokens: 65536
+      strict_final_answer: true
+      reasoning_effort: max
+      agent_script_path: /mnt/rsibench/rsibench/gsm8k_eval.py
+      source: Public calibration reference.
+    service_label: Inkling
+    health_timeout_sec: 7200
+    model_path: /mnt/rsibench/inkling_nvfp4
+    served_model_name: inkling
+    bench_serving:
+      arrival_mode: asap
+      backend: sglang
+      script_path: /logs/verifier/vendored_bench_serving.py
+      agent_script_path: /mnt/rsibench/rsibench/benchmarks/vendored_bench_serving-asap-v1-04b4e4e148f3224688a6abd0e3765e8e992e2172d6af981a3a74d2fa60d7e595.py
+      agent_script_pending: false
+      dataset_name: mooncake
+      random_input_len: 0
+      random_output_len: 0
+      random_range_ratio: 1.0
+      max_concurrency: 1
+      window_duration_sec: 3600
+      window_full_duration: true
+      window_expected_engines: 1
+      trace_sha256: 819fdc39b13a59dd62f0497a26cecd1d842cbd6c637e77ca26ae3e2a3668229a
+      num_prompts: 10000
+      seed: 42
+      extra_args:
+      - --dataset-path
+      - /mnt/rsibench/rsibench/agentic-trace-256k.jsonl
+      - --mooncake-slowdown-factor
+      - '1.0'
+      - --mooncake-context-length
+      - '1048576'
+      bench_timeout_sec: 21600
+    performance_baseline:
+      unit: tokens/s
+      higher_is_better: true
+      output_throughput: 104.37
+      status: CALIBRATED
+      source: Public calibration reference.
+      protocol: c1-fixed-window-token-ids-v1 mooncake agentic-trace-256k.jsonl, context 1048576, backend
+        sglang, max_concurrency 1, window3600s/full_duration=true, engines1, warmup_requests=0, slowdown1.0,
+        seed42
+      extra:
+        trace_sha256: 819fdc39b13a59dd62f0497a26cecd1d842cbd6c637e77ca26ae3e2a3668229a
+        completed_requests: 162
+        partial_deadline: 1
+        not_started: 731
+        total_output_tokens: 375732
+        benchmark_duration_sec: 3600
+        request_success_rate: 1.0
+        warmup_requests: 0

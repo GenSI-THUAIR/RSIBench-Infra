@@ -1,0 +1,164 @@
+schema_version: '1.4'
+platforms:
+  modal:
+    image: docker.io/vllm/vllm-openai@sha256:50509e700235cea487715cedeb501d20a1cd15fa6a54ce93688284bd0d96995d
+    setup: runtimes/open-setup.sh
+    model:
+      repository: Qwen/Qwen3-TTS-12Hz-1.7B-Base
+      revision: fd4b254389122332181a7c3db7f27e918eec64e3
+      volume: rsibench-qwen3tts-base-fd4b2543
+      manifest_sha256: 279dc33df9f5aae9e94b4450b9e967d3dc87fc778b26b734e9f2447d9230f244
+      manifest: runtimes/open-model.json
+      mount: /mnt/rsibench/tts-base-model
+    extra_models:
+    - repository: funasr/paraformer-zh
+      revision: d7811ee3ac581fbcfdeb37c98c6ba674028433dc
+      volume: rsibench-paraformer-zh-d7811ee3
+      manifest_sha256: dfc7a479eeb5205e28fbe666681d806fb70fb9afe6f472b82cb9452059fd6a95
+      manifest: runtimes/open-asr-model.json
+      mount: /mnt/rsibench/tts-asr
+    data:
+      volume: rsibench-qwen3tts-data-f3109457
+      manifest_sha256: f31094578e5fc62f33b1d35fdd37b05ea53961da999f813927d78c4df8a5ff5e
+      manifest: runtimes/open-data.json
+      mount: /mnt/rsibench/rsibench
+task:
+  name: rsibench/infer-qwen3ttsbase-1p7b
+  version: 0.1.0
+  description: Optimize Qwen3-TTS 12Hz 1.7B Base voice cloning on one H20 with fixed Chinese content quality
+    and single-concurrency audio throughput
+  authors:
+  - name: RSIBench contributors
+  keywords:
+  - inference
+  - cuda
+  - h20
+  - vllm-omni
+  - tts
+  - voice-cloning
+metadata:
+  category: systems-engineering
+  difficulty: hard
+  display:
+    model: Qwen3-TTS-12Hz-1.7B-Base
+    variant: native Base voice cloning, BF16
+    score_phrase: reference-audio throughput at concurrency 1
+    gate_phrase: the Chinese WER gate
+    python_row: '`python3` (included in the image with vLLM-Omni and its dependencies)'
+  contract:
+    launch_display: '`vllm serve --omni` included in the image (keep the service in the foreground, without
+      daemonizing; `--deploy-config` points to the preinstalled two-stage `tts-deploy.yaml` in the repository)'
+    deploy_note: preserve the complete read-only Base checkpoint and BF16 precision
+    endpoints:
+    - '`/health`'
+    - '`/v1/audio/speech`'
+environment:
+  cookbook_url: https://github.com/vllm-project/vllm-omni/blob/eb11446b7f2e30ca582f8aff3afe12e9a2e66f6c/docs/user_guide/endpoints/speech.md
+  image_name: docker.io/vllm/vllm-omni@sha256:4780186f168af96634917208596675439fa71cb5ed3440a30e8c21ca1defc451
+  os: linux
+  workdir: /workspace/deploy
+  skills_dir: /tmp/harbor-skills
+  build_timeout_sec: 10800.0
+  nodes: 1
+  gpus: 1
+  gpu_types:
+  - NVIDIA_H20
+  cpus: 22
+  memory_mb: 232448
+  storage_mb: 51200
+  env:
+    OMP_NUM_THREADS: '8'
+  mounts:
+  - /mnt/rsibench/tts-base-model
+agent:
+  timeout_sec: 28800.0
+  user: root
+verifier:
+  timeout_sec: 21600.0
+  environment_mode: separate
+  environment:
+    os: linux
+    workdir: /workspace/benchmark
+    nodes: 1
+    gpus: 0
+    gpu_types:
+    - CPU_ONLY
+    cpus: 16
+    memory_mb: 65536
+    storage_mb: 51200
+    mounts:
+    - /mnt/rsibench/tts-base-model
+    - /mnt/rsibench/rsibench
+    - /mnt/rsibench/tts-asr
+    env:
+      OMP_NUM_THREADS: '8'
+  scoring:
+    python: /opt/tts-eval/bin/python3
+    engine_repo: /vllm-workspace/vllm-omni
+    layer_artifact: submit_oci.tar.gz
+    service_label: Qwen3-TTS-Base
+    model_path: /mnt/rsibench/tts-base-model
+    served_model_name: Qwen/Qwen3-TTS-12Hz-1.7B-Base
+    health_timeout_sec: 5400
+    gate:
+      kind: tts-c1-wer
+      data: /mnt/rsibench/rsibench/tts-c1/cases.json
+      stop_tokens: []
+      center: 1
+      tolerance: 0
+      source: Fixed Chinese 202-case native Oracle WER 0.9840849648563998 percent; maximum 1.4 percent
+    performance_baseline:
+      unit: reference-audio-seconds/s
+      higher_is_better: true
+      output_throughput: 9.83149587958443
+      source: Public calibration reference.
+      protocol: tts-c1-wer/1; reference-audio-seconds/s; concurrency=1, rounds=1, excluded warmup=1; ASR
+        and persistence after timing
+      extra:
+        reference_audio_seconds: 1210.4000416666668
+        actual_audio_seconds: 1185.68
+        wall_time_sec: 123.11453480646014
+        wer_percent: 0.9104316439719102
+        request_success_rate: 1
+        ttfp_ms_p50: 124.04357641935349
+        ttfp_ms_p99: 171.3591758534313
+        e2e_ms_p50: 600.8387822657824
+        e2e_ms_p99: 860.418096482754
+        rtf_p50: 0.10410939919000323
+        rtf_p99: 0.1215330670277278
+    tts_benchmark:
+      protocol: tts-c1-wer/1
+      calibration_only: false
+      concurrency: 1
+      rounds: 1
+      warmup_requests: 1
+      case_count: 202
+      wer_limit_percent: 1.4
+      request_timeout_sec: 600
+      run_timeout_sec: 14400
+      max_audio_sec: 180
+      asr_device: cpu
+      asset_root: /mnt/rsibench/rsibench/tts-c1
+      cases:
+        path: /mnt/rsibench/rsibench/tts-c1/cases.json
+        sha256: f61059078a7d48484ab42d53fb03cda7485d43b5ff4fd1e1122cb61ed8b8a7f1
+      reference:
+        path: /mnt/rsibench/rsibench/tts-c1/oracle.json
+        sha256: 4d42b6d20e15612642fbe3d1133c323041e9a86ea238089cbd4417236ab378ac
+      scorer:
+        path: /mnt/rsibench/rsibench/tts-c1/scorer/official_run_wer.py
+        sha256: fa0ed5d65bdb48d57bf300206369474f48e29da5cdc07e22f50f6fd0952a4b16
+      asr_weights:
+        path: /mnt/rsibench/tts-asr/model.pt
+        sha256: 5bba782a5e9196166233b9ab12ba04cadff9ef9212b4ff6153ed9290ff679025
+      request:
+        model: Qwen/Qwen3-TTS-12Hz-1.7B-Base
+        task_type: Base
+        language: auto
+        response_format: pcm
+        stream_format: audio
+        speed: 1.0
+        max_new_tokens: 2048
+        non_streaming_mode: false
+        x_vector_only_mode: false
+        seed: 42

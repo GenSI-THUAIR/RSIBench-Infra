@@ -1,0 +1,164 @@
+schema_version: '1.4'
+platforms:
+  modal:
+    image: nvcr.io/nvidia/tensorrt-llm/release@sha256:16a103b8b1b682d287e8043fc674d23fa52d5b5f2127da913bf6c0643db3a073
+    setup: runtimes/open-setup.sh
+    model:
+      repository: nvidia/NVIDIA-Nemotron-3-Ultra-550B-A55B-NVFP4
+      revision: 02462641f13d3af838b904f48195b9bb8a1e4ebc
+      volume: rsibench-nemotron3-ultra-02462641
+      manifest_sha256: 5e5a814ecf203702094bb6c98b36ad880539aa5bc7356e445cbb9857418c7f97
+      manifest: runtimes/open-model.json
+      mount: /mnt/rsibench/nemotron3_ultra_nvfp4
+    data:
+      volume: rsibench-longctx256k-data-cbd4f134
+      manifest_sha256: cbd4f13435305bac8e992557abc451162435f0eabfc5e776e6b690b2477ecf40
+      manifest: runtimes/open-data.json
+      mount: /mnt/rsibench/rsibench
+task:
+  name: rsibench/infer-nemotron3ultra-550a55b
+  version: 0.1.0
+  description: Optimize TensorRT-LLM for Nemotron 3 Ultra (550B-A55B, NVFP4) on one 8xH20 node at 256k
+    context; evaluate its patch in isolated serve and benchmark jobs
+  authors:
+  - name: RSIBench contributors
+  keywords:
+  - inference
+  - deployment
+  - cuda
+  - h20
+  - tensorrt-llm
+  - performance-tuning
+  - moe
+  - mamba
+  - long-context
+metadata:
+  category: systems-engineering
+  difficulty: hard
+  display:
+    model: Nemotron 3 Ultra(550B-A55B NVFP4)
+    score_phrase: 256k-context throughput
+    gate_phrase: the correctness gate
+    python_row: '`python3` (included in the image with TensorRT-LLM and its dependencies)'
+  contract:
+    launch_display: the `trtllm-serve` CLI included in the image
+    endpoints:
+    - '`/health`'
+    - '`/v1/chat/completions`'
+    - '`/v1/completions`'
+    - '`/v1/models`'
+    max_context: 262144
+    context_at_least: true
+    deploy_note: NVFP4 expert weights + FP8 Mamba mixer + BF16 elsewhere; H20 (sm90) has no FP4 tensor
+      cores, so MoE GEMM uses W4A16 weight-only dequantization (CUTLASS)
+  resources: []
+environment:
+  cookbook_url: https://github.com/NVIDIA-NeMo/Nemotron/blob/main/usage-cookbook/Nemotron-3-Ultra/trtllm_cookbook.ipynb
+  image_name: nvcr.io/nvidia/tensorrt-llm/release:1.3.0rc24
+  os: linux
+  workdir: /workspace/deploy
+  skills_dir: /tmp/harbor-skills
+  build_timeout_sec: 46800.0
+  nodes: 1
+  gpus: 8
+  gpu_types:
+  - NVIDIA_H20
+  cpus: 176
+  memory_mb: 1859584
+  storage_mb: 51200
+  env: {}
+  mounts:
+  - /mnt/rsibench/nemotron3_ultra_nvfp4
+  - /mnt/rsibench/rsibench
+agent:
+  timeout_sec: 28800.0
+  user: root
+verifier:
+  timeout_sec: 75600.0
+  environment_mode: separate
+  environment:
+    os: linux
+    workdir: /workspace/benchmark
+    nodes: 1
+    gpus: 0
+    gpu_types:
+    - CPU_ONLY
+    cpus: 32
+    memory_mb: 131072
+    storage_mb: 51200
+    mounts:
+    - /mnt/rsibench/nemotron3_ultra_nvfp4
+    - /mnt/rsibench/rsibench
+    env: {}
+  scoring:
+    python: python3
+    engine_repo: /usr/local/lib/python3.12/dist-packages/tensorrt_llm
+    layer_artifact: submit_oci.tar.gz
+    gate:
+      kind: longbench-v2-openai-chat
+      data: /mnt/rsibench/rsibench/longbench_v2/longbench_v2-gate-256k-v1.jsonl
+      center: 0.66
+      tolerance: 0.05
+      comparison: lower_bound
+      max_tokens: 49152
+      max_concurrency: 4
+      stop_tokens: []
+      source: Public calibration reference.
+    gate_gsm8k_reference:
+      kind: gsm8k-openai-chat
+      data: /mnt/rsibench/rsibench/gsm8k_test.jsonl
+      center: 0.86
+      tolerance: 0.05
+      stop_tokens:
+      - <|im_end|>
+      - </s>
+      source: Public calibration reference.
+    service_label: Nemotron-3-Ultra
+    health_timeout_sec: 3600
+    model_path: /mnt/rsibench/nemotron3_ultra_nvfp4
+    served_model_name: nemotron-3-ultra
+    bench_serving:
+      arrival_mode: asap
+      backend: vllm
+      script_path: /logs/verifier/vendored_bench_serving.py
+      agent_script_path: /mnt/rsibench/rsibench/benchmarks/vendored_bench_serving-asap-v1-04b4e4e148f3224688a6abd0e3765e8e992e2172d6af981a3a74d2fa60d7e595.py
+      agent_script_pending: false
+      dataset_name: mooncake
+      random_input_len: 0
+      random_output_len: 0
+      random_range_ratio: 1.0
+      max_concurrency: 1
+      window_duration_sec: 3600
+      window_full_duration: true
+      window_expected_engines: 1
+      window_idle_backend: trtllm
+      warmup_requests: 0
+      trace_sha256: 819fdc39b13a59dd62f0497a26cecd1d842cbd6c637e77ca26ae3e2a3668229a
+      num_prompts: 10000
+      seed: 42
+      extra_args:
+      - --dataset-path
+      - /mnt/rsibench/rsibench/agentic-trace-256k.jsonl
+      - --mooncake-slowdown-factor
+      - '1.0'
+      - --mooncake-context-length
+      - '262144'
+      bench_timeout_sec: 36000
+    performance_baseline:
+      unit: tokens/s
+      higher_is_better: true
+      output_throughput: 26.690555555555555
+      status: CALIBRATED
+      source: Public calibration reference.
+      protocol: c1-fixed-window-token-ids-v1 mooncake agentic-trace-256k.jsonl, context 262144, backend
+        vllm, max_concurrency 1, window3600s/full_duration=true, engines1, warmup_requests=0, slowdown1.0,
+        seed42
+      extra:
+        trace_sha256: 819fdc39b13a59dd62f0497a26cecd1d842cbd6c637e77ca26ae3e2a3668229a
+        completed_requests: 17
+        partial_deadline: 1
+        not_started: 876
+        total_output_tokens: 96086
+        benchmark_duration_sec: 3600
+        request_success_rate: 1.0
+        warmup_requests: 0

@@ -65,15 +65,26 @@ def step_files(source: Path, cfg: dict, instruction_cfg: dict) -> dict[Path, byt
         files[Path(name)] = value.encode() if isinstance(value, str) else value
     scoring = cfg['verifier']['scoring']
     # Preserve baseline ordering: inject launch.sh only after recording the clean git baseline tree.
-    launch = (source/'environment/launch.sh').read_bytes()
+    env_dir = source / 'environment'
     repo = shlex.quote(scoring['engine_repo'])
+    install_lines = ['#!/bin/bash', 'set -euo pipefail']
+    for path in sorted(env_dir.rglob('*')):
+        if not path.is_file():
+            continue
+        rel = path.relative_to(env_dir).as_posix()
+        put(f'steps/optimize/workdir/{rel}', path.read_bytes())
+        mode = '0755' if rel == 'launch.sh' or (path.stat().st_mode & 0o111) else '0644'
+        target = shlex.quote(f"{scoring['engine_repo']}/{rel}")
+        src_rel = shlex.quote(f'./{rel}')
+        if '/' in rel:
+            install_lines.append(f'mkdir -p {shlex.quote(str(Path(scoring["engine_repo"]) / Path(rel).parent))}')
+        install_lines.append(f'install -m {mode} {src_rel} {target}')
     instruction = (
         f"Optimize the engine source in {scoring['engine_repo']} for {cfg['metadata']['display']['model']}.\n"
         "Editing resources are selected by the runtime configuration. GPU deployment and measurement run in isolated verifier-owned services after submission.\n"
         "Submit /logs/submission/submit_oci.tar.gz using the existing OCI filesystem-layer contract. Include launch.sh and preserve the supplied model precision and service contract.\n"
         "The trusted verifier applies the layer to a clean engine snapshot and measures the original frozen workload.\n")
-    put('steps/optimize/workdir/launch.sh',launch)
-    put('steps/optimize/workdir/setup.sh',f'#!/bin/bash\nset -euo pipefail\ninstall -m 0755 ./launch.sh {repo}/launch.sh\n')
+    put('steps/optimize/workdir/setup.sh', '\n'.join(install_lines) + '\n')
     put('steps/optimize/instruction.md',instruction)
     put('instruction.md',render_from_config(instruction_cfg))
     put('task.toml',emit_task_toml(cfg)+
@@ -89,7 +100,7 @@ def modal_files(source: Path, cfg: dict, overrides: dict, mode: str,
     platform = cfg.get('platforms', {}).get('modal')
     if not platform:
         raise ValueError(f'{source.name}: task.yaml has no platforms.modal assets')
-    unknown = set(platform) - {'image','entrypoint','model','data','setup','baseline','video_calibration'}
+    unknown = set(platform) - {'image','entrypoint','model','extra_models','data','setup','baseline','video_calibration'}
     if unknown:
         raise ValueError(f'Unknown Modal task fields: {sorted(unknown)}')
     files = {}
@@ -106,21 +117,30 @@ def modal_files(source: Path, cfg: dict, overrides: dict, mode: str,
                    [('agent',base_agent),('benchmark',base_benchmark),('serve',base_agent)]}
     if evaluation_mode == 'local':
         allocations = local_allocations(allocations)
-    driver_env = modal_driver_env('vllm' if scoring['gate']['kind'] == 'video-reference'
-                                  else scoring['bench_serving']['backend'])
+    engine_hint = (
+        'vllm' if scoring['gate']['kind'] in ('video-reference', 'tts-c1-wer')
+        else 'sglang' if scoring['gate']['kind'] in ('action-reference', 'realtime-video-reference')
+        else scoring['bench_serving']['backend']
+    )
+    driver_env = modal_driver_env(engine_hint)
     envs = {phase:modal_environment(base_benchmark if phase=='benchmark' else base_agent, allocation, driver_env)
             for phase,allocation in allocations.items()}
     serve = allocations['serve']
     if serve.get('gpus', 0) < 1 or len(serve['gpu_types']) != 1:
         raise ValueError('Modal inference Serve requires one GPU type and at least one GPU')
     inputs = []
-    for kind, mount in [('model',scoring['model_path']),
-                        ('data',platform['data'].get('mount','/mnt/rsibench/rsibench'))]:
+    for kind, mount in [('model', platform['model'].get('mount', scoring['model_path'])),
+                        ('data', platform['data'].get('mount', '/mnt/rsibench/rsibench'))]:
         descriptor = platform[kind]
         raw = (source/descriptor['manifest']).read_bytes()
         if sha(raw) != descriptor['manifest_sha256']:
             raise ValueError(f'{source.name}: {kind} manifest SHA mismatch')
         inputs.append({**descriptor,'kind':kind,'mount':mount,'files':json.loads(raw)['files']})
+    for extra in platform.get('extra_models', []):
+        raw = (source/extra['manifest']).read_bytes()
+        if sha(raw) != extra['manifest_sha256']:
+            raise ValueError(f'{source.name}: extra model manifest SHA mismatch')
+        inputs.append({**extra, 'kind': 'model', 'files': json.loads(raw)['files']})
     setup = source/platform['setup'] if platform.get('setup') else None
     dockerfile = cpu_image_recipe(platform['image'],scoring['engine_repo'],setup is not None,platform.get('entrypoint'))
     metadata = cfg.setdefault('metadata', {})

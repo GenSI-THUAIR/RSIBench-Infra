@@ -218,13 +218,25 @@ def main() -> None:
     gate_kind = str(config["gate"]["kind"])
     window_enabled = isinstance(config.get("bench_serving"), dict) and "window_duration_sec" in config["bench_serving"]
     if window_enabled and (config.get("agentic_rollout") or gate_kind in (
-        "video-reference", "action-reference", "realtime-video-reference", "audio-tts-reference",
+        "video-reference", "action-reference", "realtime-video-reference", "audio-tts-reference", "tts-c1-wer",
     )):
         raise ValueError("Fixed window cannot be combined with rollout or reference evaluators")
-    if gate_kind == "video-reference":
-        import video_eval
+    if gate_kind == "tts-c1-wer":
+        import tts_c1_eval
 
-        summary = video_eval.evaluate(endpoint, Path(data_path), output_dir, config_path)
+        tts_c1_eval.preflight(config, output_dir)
+        summary = tts_c1_eval.run(config, endpoint, output_dir)
+        print(json.dumps(summary, ensure_ascii=False), flush=True)
+        return
+    if gate_kind in ("video-reference", "action-reference", "realtime-video-reference"):
+        if gate_kind == "video-reference":
+            import video_eval as reference_eval
+        elif gate_kind == "action-reference":
+            import action_eval as reference_eval
+        else:
+            import realtime_video_eval as reference_eval
+
+        summary = reference_eval.evaluate(endpoint, Path(data_path), output_dir, config_path)
         (output_dir / "gate-result.json").write_text(
             json.dumps(summary["gate"], indent=2) + "\n"
         )

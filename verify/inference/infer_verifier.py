@@ -106,6 +106,9 @@ GATE_KINDS = (
     "longbench-v2-openai-chat",
     "mmmu-openai-chat",
     "video-reference",
+    "action-reference",
+    "realtime-video-reference",
+    "tts-c1-wer",
 )
 BENCH_KEYS = (
     "backend",
@@ -146,6 +149,28 @@ VIDEO_QUALITY_KEYS = (
     "audio_spectral_cosine_min",
     "audio_rms_ratio_min",
     "audio_rms_ratio_max",
+)
+ACTION_BENCH_KEYS = (
+    "endpoint_path",
+    "num_inference_steps",
+    "sample_size",
+    "warmup_requests",
+    "timed_rounds",
+    "request_timeout_sec",
+    "quality",
+)
+ACTION_QUALITY_KEYS = (
+    "max_abs_diff_max",
+    "mean_abs_diff_max",
+)
+REALTIME_BENCH_KEYS = (
+    "endpoint_path",
+    "init",
+    "events",
+    "num_chunks",
+    "warmup_chunks",
+    "timeout_sec",
+    "quality",
 )
 
 
@@ -191,6 +216,8 @@ class VerifierConfig:
     service_identity: Mapping[str, Any] | None = None
     # Controls Driver -> host MP4 transfer without affecting video generation, gates, or timing.
     collect_video_outputs: bool = True
+    # Optional TTS C1 benchmark protocol configuration.
+    tts_benchmark: Mapping[str, Any] | None = None
 
 
 def _is_json_scalar(value: object) -> bool:
@@ -335,7 +362,13 @@ def _load_verifier_config(tests_dir: Path) -> VerifierConfig:
         baseline = raw["performance_baseline"]
         if not isinstance(baseline, Mapping):
             raise TypeError(f"{config_path}: performance_baseline must be a JSON object")
-        if gate["kind"] == "video-reference":
+        tts_benchmark = None
+        if gate["kind"] == "tts-c1-wer" or "tts_benchmark" in raw:
+            from verify.resources import payload_module
+            tts_benchmark = payload_module("tts_c1_protocol.py").validate(dict(raw))
+        if gate["kind"] == "tts-c1-wer":
+            pass
+        elif gate["kind"] == "video-reference":
             video_bench = raw["video_benchmark"]
             if not isinstance(video_bench, Mapping):
                 raise TypeError(f"{config_path}: video_benchmark must be a JSON object")
@@ -373,6 +406,26 @@ def _load_verifier_config(tests_dir: Path) -> VerifierConfig:
                 raise ValueError(
                     f"{config_path}: video_benchmark.quality missing fields {missing}"
                 )
+        elif gate["kind"] == "action-reference":
+            action_bench = raw["action_benchmark"]
+            if not isinstance(action_bench, Mapping):
+                raise TypeError(f"{config_path}: action_benchmark must be a JSON object")
+            missing = [key for key in ACTION_BENCH_KEYS if key not in action_bench]
+            if missing:
+                raise ValueError(f"{config_path}: action_benchmark missing fields {missing}")
+            quality = action_bench["quality"]
+            if not isinstance(quality, Mapping):
+                raise TypeError(f"{config_path}: action_benchmark.quality must be a JSON object")
+            missing = [key for key in ACTION_QUALITY_KEYS if key not in quality]
+            if missing:
+                raise ValueError(f"{config_path}: action_benchmark.quality missing fields {missing}")
+        elif gate["kind"] == "realtime-video-reference":
+            realtime_bench = raw["realtime_video_benchmark"]
+            if not isinstance(realtime_bench, Mapping):
+                raise TypeError(f"{config_path}: realtime_video_benchmark must be a JSON object")
+            missing = [key for key in REALTIME_BENCH_KEYS if key not in realtime_bench]
+            if missing:
+                raise ValueError(f"{config_path}: realtime_video_benchmark missing fields {missing}")
         else:
             bench = raw["bench_serving"]
             if not isinstance(bench, Mapping):
@@ -382,6 +435,7 @@ def _load_verifier_config(tests_dir: Path) -> VerifierConfig:
                 raise ValueError(f"{config_path}: bench_serving missing fields {missing}")
         config = VerifierConfig(
             collect_video_outputs=collect_video_outputs,
+            tts_benchmark=tts_benchmark,
             python=str(raw["python"]),
             engine_repo=str(raw["engine_repo"]),
             patch_artifact=submission_artifact(raw),
@@ -396,7 +450,10 @@ def _load_verifier_config(tests_dir: Path) -> VerifierConfig:
             model_path=str(raw["model_path"]),
             served_model_name=str(raw["served_model_name"]),
             gate_stop_tokens=tuple(stop_tokens),
-            baseline_output_throughput=float(cast(Any, baseline["output_throughput"])),
+            baseline_output_throughput=(
+                None if tts_benchmark is not None and tts_benchmark.get("calibration_only")
+                else float(cast(Any, baseline["output_throughput"]))
+            ),
             gate_timeout_sec=(
                 None if raw.get("gate_timeout_sec") is None
                 else int(raw["gate_timeout_sec"])
@@ -519,6 +576,9 @@ def _build_rewards(
     gate_kind: str | None = None,
 ) -> dict[str, float | int]:
     """Compute Harbor numeric rewards from quality-gate outcome and baseline throughput."""
+    if gate_kind == "tts-c1-wer":
+        from verify.resources import payload_module
+        return payload_module("tts_c1_protocol.py").rewards(dict(summary), baseline_throughput)
     if baseline_throughput is None:
         raise ValueError("Lite scoring requires a performance baseline")
     if not math.isfinite(baseline_throughput) or baseline_throughput <= 0:
@@ -1032,6 +1092,10 @@ class InferVerifier(GrmGradedVerifier):
             "longbench_eval.py",
             "mmmu_eval.py",
             "video_eval.py",
+            "action_eval.py",
+            "realtime_video_eval.py",
+            "tts_c1_protocol.py",
+            "tts_c1_eval.py",
             "run_official_bench.py",
             "vendored_bench_serving.py",
         ):
@@ -1056,6 +1120,9 @@ class InferVerifier(GrmGradedVerifier):
             bench_budgets.append(
                 (len(video_benchmark["case_ids"]) + 1) * int(video_benchmark["timeout_sec"])
             )
+        tts_benchmark = raw_cfg.get("tts_benchmark", {})
+        if isinstance(tts_benchmark, Mapping) and tts_benchmark.get("run_timeout_sec"):
+            bench_budgets.append(int(tts_benchmark["run_timeout_sec"]))
         bench_budget = max([*bench_budgets, 5400])
         poll_budget = bench_budget + 1800
         async with phase(self.trial_paths.verifier_dir / 'phases', 'clean-driver', poll_budget):
@@ -1119,6 +1186,19 @@ class InferVerifier(GrmGradedVerifier):
                     video_benchmark["case_ids"], collect_media=config.collect_video_outputs)
             else:
                 optional_names.append("video-output.mp4")
+        if config.gate_kind == "action-reference":
+            optional_names.append("action-diff.json")
+        if config.gate_kind == "realtime-video-reference":
+            optional_names.append("realtime-chunks.json")
+        if config.gate_kind == "tts-c1-wer":
+            optional_names.extend([
+                "tts-c1-measurements.json",
+                "tts-c1-wer.jsonl",
+                "tts-c1-reference-cpu.jsonl",
+                "tts-c1-preflight.json",
+                "tts-c1-runtime.json",
+                "tts-c1-output-location.json",
+            ])
         for name in optional_names:
             try:
                 await self.environment.download_file(

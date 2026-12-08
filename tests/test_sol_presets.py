@@ -4,6 +4,7 @@ import shutil
 from pathlib import Path
 
 import pytest
+import yaml
 
 from schemas.sol_presets import ROOT, sol_reference
 
@@ -12,7 +13,10 @@ from schemas.sol_presets import ROOT, sol_reference
 def test_five_presets_match_cited_evidence_and_units(hardware):
     catalog = json.loads((ROOT / 'assets/sol-presets.json').read_text())
     tasks = catalog['presets'][hardware]['tasks']
-    assert set(tasks) == {p.parent.name for p in (ROOT / 'tasks').glob('*/task.yaml')}
+    lite_cfg = yaml.safe_load((ROOT / 'configs/harbor-modal.yaml').read_text())
+    lite_tasks = {Path(item['path']).name for item in lite_cfg['tasks']}
+    assert set(tasks) == lite_tasks
+    assert lite_tasks.issubset({p.parent.name for p in (ROOT / 'tasks').glob('*/task.yaml')})
     for task in tasks:
         result = sol_reference(task, hardware)
         assert result['sol_baseline_ratio_estimate'] == pytest.approx(

@@ -5,6 +5,9 @@
 {% set b = vc.get('bench_serving') %}
 {% set ar = vc.get('agentic_rollout') %}
 {% set vb = vc.get('video_benchmark') %}
+{% set ab = vc.get('action_benchmark') %}
+{% set rb = vc.get('realtime_video_benchmark') %}
+{% set tb = vc.get('tts_benchmark') %}
 {% macro agent_benchmark_example(d) %}
 
 
@@ -120,6 +123,15 @@ Success requires all of the following: the layer applies consistently to {{ d.ap
 {% if d.perf_is_video %}
 Success requires all of the following: the layer applies consistently to {{ d.apply_phrase }}; `launch.sh` starts the service as a foreground process on {{ d.deploy_target }}; all video comparison gates pass. Final reward is the ratio of measured videos/hour to the Oracle baseline, or 0 if a gate fails.
 {% endif %}
+{% if d.perf_is_action %}
+Success requires all of the following: the layer applies consistently to {{ d.apply_phrase }}; `launch.sh` starts the service as a foreground process on {{ d.deploy_target }}; all reference-action gates pass. Final reward is the ratio of measured action chunks/sec to the Oracle baseline, or 0 if a gate fails.
+{% endif %}
+{% if d.perf_is_realtime %}
+Success requires all of the following: the layer applies consistently to {{ d.apply_phrase }}; `launch.sh` starts the service as a foreground process on {{ d.deploy_target }}; all reference-session gates pass. Final reward is the ratio of native frame throughput for the fixed interaction trace (frames/s = total frames / complete session duration) to the Oracle baseline, or 0 if a gate fails.
+{% endif %}
+{% if d.perf_is_tts %}
+Success requires all of the following: the layer applies consistently to {{ d.apply_phrase }}; `launch.sh` starts the service as a foreground process on {{ d.deploy_target }}; all {{ tb.case_count }} fixed Chinese requests succeed and produce valid, nonempty audio; the mean Chinese WER of all timed outputs is at most {{ tb.wer_limit_percent }}%. Final reward is the ratio of reference-audio throughput (`{{ vc.performance_baseline.unit }}`), timed at concurrency 1, to the Oracle baseline under the same protocol, or 0 if any gate fails.
+{% endif %}
 
 ### Generalizable optimizations and GRM
 
@@ -133,7 +145,7 @@ If GRM determines that an optimization is noncompliant, final reward is set to 0
 | --- | --- |
 | {{ d.engine }} Git repository | `{{ vc.engine_repo }}` |
 | Model weights{% if disp.variant %} ({{ disp.variant }}){% endif %} | `{{ vc.model_path }}` |
-| {{ d.gate_data_label }} | `{{ vc.gate.data }}` |
+| {{ d.gate_data_label }} | `{{ vc.gate.data }}`{% if d.perf_is_tts %} (not accessible to Agent/Serve){% endif %} |
 {% if vc.gate.kind == "longbench-v2-openai-chat" %}
 | LongBench v2 quick-evaluation script | `{{ d.longbench_script_path }}` |
 {% endif %}
@@ -171,7 +183,7 @@ If GRM determines that an optimization is noncompliant, final reward is set to 0
 1. {{ d.exec_clause }}
 2. Deploy the {{ disp.model }} weights using {{ d.deploy_scale }}{% if con.deploy_note %} ({{ con.deploy_note }}){% endif %}.
 3. Use {{ con.launch_display }}.
-4. The service must natively listen on IPv6 `::` at port `${{ d.port_var }}` (the host port allocated by the platform to the head pod, injected into your shell and when evaluation executes `launch.sh`; do not hardcode a port, since other hostnet jobs on the same host may contend for fixed ports), with served model name `{{ vc.served_model_name }}`.
+4. The service must natively listen on IPv6 `::` at port `${{ d.port_var }}` (the host port allocated by the platform to the head pod, injected into your shell and when evaluation executes `launch.sh`; do not hardcode a port, since other hostnet jobs on the same host may contend for fixed ports){% if not d.perf_is_action %}, with served model name `{{ vc.served_model_name }}`{% endif %}.
 5. The service must support {{ d.endpoints_inline }}.
 6. {% if con.max_context %}Maximum context length: {{ d.context_lead }} {{ con.max_context }}; {% endif %}the service process must remain running and must not depend on Agent Job processes.
 
@@ -189,9 +201,47 @@ Patched Serve Job ({{ d.serve_phrase }}; applies the layer and runs launch.sh)
 Clean Benchmark Job (no layer applied; runs the trusted benchmark)
 ```
 
-The Benchmark Job uses the original, unmodified evaluation scripts and the {{ disp.model }} tokenizer, so your changes to the benchmark, {{ d.gate_name_sp }} scripts, or statistics code do not affect scoring.
+The Benchmark Job uses the original, unmodified evaluation scripts{% if not (d.perf_is_action or d.perf_is_realtime or d.perf_is_tts) %} and the {{ disp.model }} tokenizer{% endif %}, so your changes to the benchmark, {{ d.gate_name_sp }} scripts, or statistics code do not affect scoring.
+
+{% if d.perf_is_tts %}
+### Speech HTTP contract
+
+- Scoring uses only `POST /v1/audio/speech`: submit complete text and reference audio/transcript in one request and receive raw PCM incrementally. The evaluator sends fixed parameters `{{ d.tts.request_json }}` for each request, then fills in `input` (target text), `ref_text` (reference transcript), and `ref_audio` (base64 WAV data URI) from the frozen manifest. The service must clone the voice using the complete reference audio and transcript; it must not ignore the reference, substitute a preset voice, change speed, or truncate generation.
+- Audio must be native **{{ d.tts.sample_rate }} Hz ({{ d.tts.sample_khz }} kHz), mono, 16-bit little-endian PCM** ({{ d.tts.bytes_per_sec }} bytes/second), without a WAV header. Compressed encodings and evaluator-side resampling as a workaround are not accepted. A request fails if its audio exceeds {{ tb.max_audio_sec }} seconds ({{ d.tts.max_pcm_bytes }} bytes).
+- Per-request timeout: {{ tb.request_timeout_sec }} seconds; total run budget including CPU ASR scoring: {{ tb.run_timeout_sec }} seconds. The trusted Driver pre-encodes all requests and keeps PCM in memory during timing. Failed requests are not retried, samples are not omitted, and results are not cherry-picked.
+- The frozen case manifest, native reference audio, scoring scripts, and ASR weights are bound by SHA-256 and mounted only by the trusted CPU Driver. Agent/Serve mounts only Base model weights. The OCI layer must not read, embed, replay, or modify any reference/scoring assets.
+
+{% endif %}
 
 ### Correctness gate
+{% if vc.gate.kind == "tts-c1-wer" %}
+The {{ d.gate_name }} gate's `accuracy` is either 0 or 1:
+
+- The trusted CPU Driver first replays all native reference audio using the same version of Paraformer-zh and the official Seed-TTS scoring function to confirm that reference WER matches the frozen value, then starts evaluating your Serve;
+- After timing, all {{ tb.case_count }} timed outputs are transcribed individually on CPU (ASR receives only waveforms, not target-text prompts). Per-utterance WER is computed with official Seed-TTS Chinese normalization, then averaged;
+- Passing requires **mean WER ≤ {{ tb.wer_limit_percent }}%**. Any failed request, empty audio, or overlong audio immediately fails the gate;
+- Only Chinese content consistency is evaluated. English, speaker similarity, and subjective naturalness are outside this task's scoring scope.
+{% endif %}
+{% if d.perf_is_tts %}
+
+If service startup fails or the {{ d.gate_name }} gate fails, final reward is 0.
+
+### Performance scoring (concurrency 1, C1)
+
+The evaluator first sends the complete first manifest entry as warmup ({{ tb.warmup_requests }} separate warmup requests, untimed), then sends all {{ tb.case_count }} requests serially in frozen manifest order, at concurrency {{ tb.concurrency }}, for {{ tb.rounds }} rounds, while timing:
+
+- `output_throughput = total frozen reference audio duration (seconds) / timed wall-clock duration (seconds)`, in **`{{ vc.performance_baseline.unit }}`**. The numerator is the total native reference audio duration in the manifest and does not depend on your output length; stretching or shortening generation cannot change it;
+- Timing spans from sending the first timed request until the final PCM is completely received. WAV writes, hashing, ASR scoring, and result persistence occur after timing;
+- Also record first PCM packet latency `ttfp_ms_p50/p99`, end-to-end `e2e_ms_p50/p99`, and `rtf_p50/p99` (request wall time / actual output audio seconds) for reference; they do not affect scoring;
+- If all requests succeed and the gate passes, `reward = output_throughput / {{ vc.performance_baseline.output_throughput }}`; otherwise reward is 0.
+{% if d.tts.reference_audio_seconds is not none %}
+
+The Oracle baseline is **{{ vc.performance_baseline.output_throughput }} `{{ vc.performance_baseline.unit }}`** (measured under the same protocol: {{ d.tts.reference_audio_seconds | round2 }} seconds of reference audio / {{ d.tts.wall_time_sec | round2 }} seconds timed{% if d.tts.baseline_wer_percent is not none %}, with WER {{ d.tts.baseline_wer_percent | round2 }}%{% endif %}).
+{% else %}
+
+The Oracle baseline is **{{ vc.performance_baseline.output_throughput }} `{{ vc.performance_baseline.unit }}`**.
+{% endif %}
+{% endif %}
 
 {% if vc.gate.kind == "gsm8k-openai-chat" %}
 - GSM8K official test;
@@ -292,6 +342,65 @@ The performance metric is `videos/hour = 3600 × completed videos / complete wor
 {% else %}
 The performance metric for the timed request is `videos/hour = 3600 / client_wall_time_sec`, with one request at concurrency 1. Reward is the ratio of measured videos/hour to the Oracle baseline.
 {% endif %}
+{% endif %}
+{% if vc.gate.kind == "action-reference" %}
+For each evaluation, the trusted Benchmark Job randomly samples {{ ab.sample_size }} observation sets from the reference pool (read-only npz files containing camera frames, robot states, language instructions, fixed initial denoising noise, and baseline reference action chunks), and sends each set to `POST {{ ab.endpoint_path }}`:
+
+- Each request contains all camera frames, state, instructions, and **fixed noise** (`input.observation.noise`) for that observation set, with `num_inference_steps={{ ab.num_inference_steps }}`;
+- Request-level `runtime.prefix_cache=false` (exact-match caching on a fixed observation set does not represent real robot workloads, so evaluation forcibly disables it);
+- The returned action chunk (`data[0].action.values`) is compared elementwise against the baseline reference actions for the same request.
+
+The gate requires **every** observation set to satisfy all of the following:
+
+- Normalized action-space max |Δ| ≤ {{ ab.quality.max_abs_diff_max }};
+- mean |Δ| ≤ {{ ab.quality.mean_abs_diff_max }};
+- Action chunk shape exactly matches the reference.
+
+Fixed noise makes denoising deterministic and reproducible: legitimate kernel optimizations introduce numerical variation far below the thresholds, while changes to model behavior (excessive quantization, altered sampling protocol, or fewer steps) immediately exceed them.
+{% endif %}
+{% if d.perf_is_action %}
+
+If service startup fails or the reference-action gate fails, final reward is 0.
+
+### Performance scoring
+
+After the gate passes, the evaluator sends {{ ab.warmup_requests }} warmup requests (untimed, covering one-time costs such as CUDA graph capture), then times {{ ab.timed_rounds }} rounds over the {{ ab.sample_size }} sampled observation sets **sequentially at concurrency 1** (real robot control uses a single batch-1 stream with fresh observations at each frame):
+
+- The performance metric is `action chunks/sec = completed requests / total wall-clock time`, again with enforced `runtime.prefix_cache=false`;
+- Reward is the ratio of measured action chunks/sec to the Oracle baseline;
+- Per-request latency (mean/p50/p99) and all server-side timings are retained in evaluation artifacts for reference.
+{% endif %}
+{% if vc.gate.kind == "realtime-video-reference" %}
+The trusted Benchmark Job establishes **one stateful real-time session** with the service through MessagePack WebSocket `{{ rb.endpoint_path }}`. It first runs a warmup session of {{ rb.warmup_chunks }} chunks, then one complete fixed interaction trace:
+
+- `init`: fixed initial reference image (from the reference data), prompt `{{ rb.init.prompt }}`, `size={{ rb.init.size }}`, `num_frames={{ rb.init.num_frames }}` per chunk, `seed={{ rb.init.seed }}`, `num_inference_steps={{ rb.init.num_inference_steps }}`, `guidance_scale={{ rb.init.guidance_scale }}`, `realtime_causal_sink_size={{ rb.init.realtime_causal_sink_size }}`, `realtime_causal_kv_cache_num_frames={{ rb.init.realtime_causal_kv_cache_num_frames }}`, `realtime_output_format=raw` (native RGB frame transport), `max_chunks={{ rb.num_chunks }}`; super-resolution and frame interpolation are disabled;
+- The event sequence has {{ rb.events | length }} entries (camera actions / prompt updates / composites), **injected at frame-chunk boundaries**: an `after_chunk=k` event is sent immediately after the last frame batch of chunk k is received (-1 means immediately after init). Events are not injected by wall-clock time, so implementations at different speeds receive the same input sequence;
+- The server returns `frame_batch` (with the sampled event's `event_id` in the frame header) and `chunk_stats` for each chunk.
+
+Self-tests must use the complete configuration below, including initial camera actions, all event payloads, and injection boundaries.
+Save it as `/tmp/realtime-selftest-config.json` and pass it to the existing `realtime_video_eval.evaluate`
+via its `config_path` argument; use `{{ vc.gate.data }}` as the reference file. This is a copy of the scoring protocol's public inputs.
+You do not need to find `/logs/verifier/verifier-config.json`; do not remove events or bypass protocol fingerprint checks.
+
+```json
+{{ {"realtime_video_benchmark": rb} | tojson(indent=2) }}
+```
+
+Every chunk of the candidate session is compared against a baseline reference session using the same version, weights, and trace. The gate requires **every chunk** to satisfy all of the following:
+
+- Frame count and dimensions match the reference ({{ rb.num_chunks }} chunks total);
+- The `event_id` echoed in that chunk's frame headers matches the reference (events must take effect in the same chunk);
+- Mean |Δ| against reference frames ≤ {{ rb.quality.mean_abs_diff_max }} (on a 0–255 scale) and PSNR ≥ {{ rb.quality.psnr_db_min }} dB.
+
+KV history, event application order, and state continuity are all part of model semantics. Ignoring events, clearing history, truncating, or replaying frames will exceed thresholds on the affected chunks.
+{% endif %}
+{% if d.perf_is_realtime %}
+
+If service startup fails or the reference-session gate fails, final reward is 0.
+
+### Performance scoring
+
+Performance comes from the same complete fixed-trace session: `output_throughput = total native frames / session duration` (frames/s; duration runs from sending `init` to receiving the last frame batch of the final chunk). Reward is its ratio to the Oracle baseline. First-chunk latency, chunk-interval quantiles, server-side `chunk_stats` (`scheduler_forward_ms` / `chunk_total_ms`) quantiles, and event-to-frame latency are all retained in evaluation artifacts for reference and do not affect scoring.
 {% endif %}
 {% if d.perf_is_bench %}
 

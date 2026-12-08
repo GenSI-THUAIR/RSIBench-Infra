@@ -161,6 +161,49 @@ def evaluate(endpoint, reference_path, output_dir, config_path):
     }
 '''
 
+STUB_TTS = '''
+import json
+from pathlib import Path
+
+def preflight(config, out):
+    (out / "tts-c1-preflight.json").write_text(json.dumps({"passed": True, "config": config}) + "\\n")
+
+def run(config, endpoint, out):
+    baseline = config["performance_baseline"]["output_throughput"]
+    seconds = 100.0
+    duration = seconds / (2.0 * baseline)
+    summary = {
+        "protocol": "tts-c1-wer/1",
+        "gate": {
+            "passed": True,
+            "accuracy": 1,
+            "wer_percent": 0.9,
+            "wer_limit_percent": config["tts_benchmark"]["wer_limit_percent"],
+            "count": config["tts_benchmark"]["case_count"],
+        },
+        "performance": {
+            "throughput_unit": "reference-audio-seconds/s",
+            "output_throughput": seconds / duration,
+            "reference_audio_seconds": seconds,
+            "wall_time_sec": duration,
+            "actual_audio_seconds": seconds,
+            "request_success_rate": 1,
+            "completed": config["tts_benchmark"]["case_count"],
+            "concurrency": 1,
+            "rounds": 1,
+            "ttfp_ms_p50": 100.0,
+            "ttfp_ms_p99": 150.0,
+            "e2e_ms_p50": 500.0,
+            "e2e_ms_p99": 700.0,
+            "rtf_p50": 0.1,
+            "rtf_p99": 0.15,
+        },
+    }
+    (out / "benchmark-summary.json").write_text(json.dumps(summary) + "\\n")
+    (out / "gate-result.json").write_text(json.dumps(summary["gate"]) + "\\n")
+    return summary
+'''
+
 
 class MockServiceHandler(BaseHTTPRequestHandler):
     """返回请求中最后一道 GSM8K 问题的标准答案。
@@ -329,6 +372,15 @@ class CleanBenchmarkE2eTest(unittest.TestCase):
                 (workdir / "video_eval.py").write_text(STUB_VIDEO)
                 self._run_video_task(endpoint, tests_dir, data_path, workdir, config)
                 return
+            if config.gate_kind in ("action-reference", "realtime-video-reference"):
+                mod_name = "action_eval.py" if config.gate_kind == "action-reference" else "realtime_video_eval.py"
+                (workdir / mod_name).write_text(STUB_VIDEO)
+                self._run_video_task(endpoint, tests_dir, data_path, workdir, config)
+                return
+            if config.gate_kind == "tts-c1-wer":
+                (workdir / "tts_c1_eval.py").write_text(STUB_TTS)
+                self._run_tts_task(endpoint, tests_dir, data_path, workdir, config)
+                return
             num_prompts = int(raw_config["bench_serving"]["num_prompts"])
             stub = STUB_BENCH.replace(
                 '"output_throughput": -1.0',
@@ -447,6 +499,44 @@ class CleanBenchmarkE2eTest(unittest.TestCase):
             baseline_throughput=config.baseline_output_throughput,
             gate_center=config.gate_center,
             gate_tolerance=config.gate_tolerance,
+        )
+        self.assertEqual(rewards["accuracy_within_tolerance"], 1)
+        self.assertAlmostEqual(rewards["performance_score"], 2.0)
+        self.assertAlmostEqual(rewards["reward"], 2.0)
+
+    def _run_tts_task(
+        self,
+        endpoint: str,
+        tests_dir: Path,
+        data_path: Path,
+        workdir: Path,
+        config: VerifierConfig,
+    ) -> None:
+        """tts-c1-wer 分支走 stub evaluator 并产出可打分 artifact。"""
+        output_dir = workdir / "out"
+        result = subprocess.run(
+            [
+                sys.executable,
+                str(workdir / "clean_benchmark.py"),
+                endpoint,
+                str(data_path),
+                str(output_dir),
+                str(tests_dir / "verifier-config.json"),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=120,
+            check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        summary = json.loads((output_dir / "benchmark-summary.json").read_text())
+        self.assertEqual(summary["gate"]["accuracy"], 1)
+        rewards = _build_rewards(
+            summary,
+            baseline_throughput=config.baseline_output_throughput,
+            gate_center=config.gate_center,
+            gate_tolerance=config.gate_tolerance,
+            gate_kind=config.gate_kind,
         )
         self.assertEqual(rewards["accuracy_within_tolerance"], 1)
         self.assertAlmostEqual(rewards["performance_score"], 2.0)

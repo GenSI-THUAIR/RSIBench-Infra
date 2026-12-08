@@ -1,0 +1,1980 @@
+{
+  "files": [
+    {
+      "path": "tts-c1/cases.json",
+      "bytes": 95885,
+      "sha256": "f61059078a7d48484ab42d53fb03cda7485d43b5ff4fd1e1122cb61ed8b8a7f1"
+    },
+    {
+      "path": "tts-c1/oracle.json",
+      "bytes": 1859,
+      "sha256": "4d42b6d20e15612642fbe3d1133c323041e9a86ea238089cbd4417236ab378ac"
+    },
+    {
+      "path": "tts-c1/scorer/official_run_wer.py",
+      "bytes": 3605,
+      "sha256": "fa0ed5d65bdb48d57bf300206369474f48e29da5cdc07e22f50f6fd0952a4b16"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/00004505-00000093.wav",
+      "bytes": 195628,
+      "sha256": "6a9bccc3feed3d89250b23c3117fecf7e4fdada04f08002dad23fc7fcd629256"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/00004512-00000031.wav",
+      "bytes": 224556,
+      "sha256": "4cd3b5fb1c50e4ed1e2f4124b54123467bf0d66a41c0bfb1f3485306fc255c08"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/00004523-00000027.wav",
+      "bytes": 210876,
+      "sha256": "e224497859a15e7973d57ac1a51d23b36273fe58ea3ab03459a31b4e01486a41"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/00004525-00000003.wav",
+      "bytes": 199724,
+      "sha256": "071747a32ec03375e18151b0e2c701f20cb32d992dd882ef6123ed6fdb3855e8"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/00004526-00000023.wav",
+      "bytes": 196140,
+      "sha256": "4d001f817e3ecd0cabf6d3b7c8627ebe12444c60a31465f389e3a08d8aa735e7"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/00004529-00000070.wav",
+      "bytes": 196140,
+      "sha256": "f6514c4f5d6c6d75bc3838972fe3dcd82d88aa8b20693753d8e8a3c49d7e1af1"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/00004532-00000118.wav",
+      "bytes": 233772,
+      "sha256": "e3bc7caeb1fcef320b7c0260010f15b701ddfcb43e6390b72bb8378f03040eec"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/00004533-00000120.wav",
+      "bytes": 193068,
+      "sha256": "13a0c4a9fdde44359c9265d8da85d6408b35497395d57fa37ddf368feadffe1c"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/00004534-00000016.wav",
+      "bytes": 199212,
+      "sha256": "57ceb63482a124f7be3f72e443c8b8a89b5a770fd46afc46cbecf8636eb25001"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/00004537-00000059.wav",
+      "bytes": 228908,
+      "sha256": "ced7115688b544eba81dfa035d09ea371c2107a6f4e838997532570606b3abea"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/00004542-00000113.wav",
+      "bytes": 251948,
+      "sha256": "150061cad06109cddbdd0ad09bd3b957926a69458c1dde0f94f88b29daf168f1"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/00004543-00000086.wav",
+      "bytes": 203308,
+      "sha256": "d75690bc66dfc20a18ec430bc07b2d7d63bc0a6b6c32ea2aae1207098043e46d"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/00004547-00000084.wav",
+      "bytes": 296236,
+      "sha256": "35692574b150fe6b35968dbf305e58940a0f3ffef689823568ba9f77b781c906"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/00004560-00000096.wav",
+      "bytes": 266540,
+      "sha256": "a94d188e5044b55b384d72d8468bb243549c4c47b18c2ed9ca3e4dd1d9f70a93"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/00004562-00000037.wav",
+      "bytes": 214828,
+      "sha256": "2d0f0175e6d405636a53774d327a2845fcb474ac1bceabc086ec8a94b8bb9bd1"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/00004568-00000038.wav",
+      "bytes": 349740,
+      "sha256": "32514303c7e01416f7ad99dcd95cf56249966c034b3e45d3a59b17e97b5695fd"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/00004580-00000072.wav",
+      "bytes": 233004,
+      "sha256": "594c12c0b2c5aa0883c50577a6f66f1ab6505ff356fe52f3817e430f5da6b120"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/00004581-00000059.wav",
+      "bytes": 202796,
+      "sha256": "cbec0d7197ec09de93a06f748e75947b93db40f6a784e2770d4352586a8b4078"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/00004582-00000065.wav",
+      "bytes": 196652,
+      "sha256": "e13b38f674a5a5105a6519e7bc093b52368adbd4e38a08ce58b5bec3cdfe343a"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/00004584-00000100.wav",
+      "bytes": 249132,
+      "sha256": "f3bf675ec4c25b95c48ac101e03ddda5638be63a33b0d56be6a449309c60a950"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/00004585-00000091.wav",
+      "bytes": 214572,
+      "sha256": "9f54884a53869f9318d56fc61fbcedfa1680b5b86cd3f080945b7ddca9ba16b3"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/00004587-00000070.wav",
+      "bytes": 192556,
+      "sha256": "b6f7673d20eb18d477c8b6b2f3bff61546f19c114a77b4995e9d21f553602fef"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/00004593-00000013.wav",
+      "bytes": 202284,
+      "sha256": "008e4d86c9d3e1354f1948e34b2747507fdf566f720d62ca59917af16122f2d0"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/00004596-00000114.wav",
+      "bytes": 201772,
+      "sha256": "e36e8cbf9b06ad21a52c9976b93e3feaa052a0c23770b096bf59a2eb2f541ad1"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/00004609-00000024.wav",
+      "bytes": 273452,
+      "sha256": "1db52a9af61d600b928eb8d8ccaf5e5f648c8a7e647aba0953e7c751bfd45e11"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/00004620-00000032.wav",
+      "bytes": 196396,
+      "sha256": "5bb369725cda111ef60307cd94931e396e56111d40db8581f9591d55c6055ae4"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/00004644-00000001.wav",
+      "bytes": 219180,
+      "sha256": "26b8420f4757c45dc24db34da03ce0f4c6f12ec1194a202442ec383859337cc7"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/00004645-00000022.wav",
+      "bytes": 225580,
+      "sha256": "d0235507115c7e5808b64828a2d63fef294f84e9fea3dde604048358c306445a"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/00004655-00000046.wav",
+      "bytes": 250924,
+      "sha256": "14f3a7046598630860ca8f57d18c5733513c16958341aca7195b30e821f507b3"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/00004667-00000005.wav",
+      "bytes": 228396,
+      "sha256": "1d6607f09c820c0f1d518a40a8619ec2e3600f4ca74dd8f1b06a1ce2e03a0d13"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/00004671-00000086.wav",
+      "bytes": 217132,
+      "sha256": "4a84a624efa97a307d53e3b7f3a5cc9286983b38ba3f255e181efa05b75cd01f"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/00004675-00000086.wav",
+      "bytes": 218156,
+      "sha256": "85b3365b2f9539cfb2acc510a4f0e66d73b201c21911f11d529f956a857ebc3d"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/00004687-00000104.wav",
+      "bytes": 215596,
+      "sha256": "28528dd4032c5f731b8443b83704c242506bbf36f93067697f93bcf95e93351d"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/00004691-00000005.wav",
+      "bytes": 192300,
+      "sha256": "fdd9b34a7f8ed3788f1685a03f53a909846bba049eec82ffea1bdfbae1abc7f8"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/00004696-00000052.wav",
+      "bytes": 219436,
+      "sha256": "07a387f84eb55caad943dd8953b68d1375652b67d134d06e20439e3641990c6b"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/00004699-00000024.wav",
+      "bytes": 229484,
+      "sha256": "c833a76eb67232a5131f18cb84cbfc63698db17de042d424d4818672186393b3"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/00004705-00000080.wav",
+      "bytes": 192812,
+      "sha256": "053289266b7b5a70cca694ea11a4039094f092bbbd40eedcac1594e6e74b9805"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/00004714-00000089.wav",
+      "bytes": 207916,
+      "sha256": "fd025ef8f4757ad6a7b16f9096e561a630a16820d9dd9dae80b512570c42a37b"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/00004715-00000100.wav",
+      "bytes": 197676,
+      "sha256": "e071576b5dd8072d09db6d4e4365e0b23cf29e45354224fd1ed60df8267b6e81"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/00004716-00000088.wav",
+      "bytes": 203308,
+      "sha256": "252efff8e69ea94b235d5697694972d889c47abfa24e8690cc85f1e3cecf769e"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/00004717-00000060.wav",
+      "bytes": 207404,
+      "sha256": "702d2b3ecfe693bf0d36fa622eb99aa8db3a553f389ad8e670c2a75345343340"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/00004721-00000046.wav",
+      "bytes": 207404,
+      "sha256": "75c5f6612644244d73abb464c765e540d515da925b40d8b16db1ef6c72c8a12e"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/00004732-00000003.wav",
+      "bytes": 196652,
+      "sha256": "d5c754c685136ea009f2142cd570dd55399b854a8e686a9a072fe4eebd682d70"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/00004735-00000048.wav",
+      "bytes": 279852,
+      "sha256": "a5141b097147ef72e7e71487a6ed41922175918813086bf69526e0317c38713e"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/00004737-00000034.wav",
+      "bytes": 200652,
+      "sha256": "b4a59670f7305c6a90783f2035f4cf92ce2c933c9013861473c46a0c41a9d2aa"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/00004756-00000052.wav",
+      "bytes": 293420,
+      "sha256": "3baf6d6a6f50df60b3220086212a1783180f4a300c4eb7f867d01cd8aac9ee73"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/00004759-00000064.wav",
+      "bytes": 260396,
+      "sha256": "3f99b801a703645bb9d8f93c8372e9dfdfae2c14111c5cdc29da90ffb44ef255"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/00004765-00000017.wav",
+      "bytes": 212012,
+      "sha256": "d89357c44e1187eb0da3005fa83accf8ea656cc3b172f23776d4cb92df5a9021"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/00004772-00000115.wav",
+      "bytes": 236844,
+      "sha256": "426bb332df110f5c3a15786d251e42a0826f63b8536733ff52dd0419487b457c"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/00004786-00000073.wav",
+      "bytes": 198700,
+      "sha256": "91734b1ad7839925032acb07aee9dbeeb0b000ea3ad5256d81db84ab0f3df9da"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/00004792-00000120.wav",
+      "bytes": 240684,
+      "sha256": "c9b32b8034a3db0ef94f6f876b1fc2586c0e0c01c33b03e8f925ec97696e3a90"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/00004798-00000114.wav",
+      "bytes": 237100,
+      "sha256": "85f4492bb16899729e36c0350ad8c00b8c3a4cd808c40661b6e78a0bfe3a9af7"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/00004799-00000055.wav",
+      "bytes": 204588,
+      "sha256": "e19b95cf64c094f105d727777e45120592cd425001932a1b1644a82a0bd638b8"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/00004803-00000017.wav",
+      "bytes": 194604,
+      "sha256": "6a034137f0f22436dc7c3e257ee2b36a4cd86d06e2b16e78a65e7ee72e010bb7"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/00004814-00000048.wav",
+      "bytes": 204844,
+      "sha256": "ccdee4816eaa98a6c50c6b8d0f2babedfcce44212ed6e1fb81486567fc21411a"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/00004845-00000118.wav",
+      "bytes": 201388,
+      "sha256": "8afe074200c5ea73df992fdf4c4d124319908766f1769b5c1536bf915be0b5c9"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/00004851-00000106.wav",
+      "bytes": 192556,
+      "sha256": "97b3a1be58eaa8c963dc2f0b1089bd0f3ce18f2cbc1df6b9caab209260b5471f"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/00004863-00000050.wav",
+      "bytes": 208172,
+      "sha256": "2f21cc20ad8e4270bdc8bb9ec60cae2f5bf3d127758f847b8e3b398e4a8b28e3"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/00004867-00000049.wav",
+      "bytes": 235820,
+      "sha256": "59d031058a65e249e98151c5792cde59ea3fb88fed214a14df5774ca06ea770f"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/00004902-00000076.wav",
+      "bytes": 224556,
+      "sha256": "0aa2de80d1e574bf48f563538bf51af66aa49953f964d7e4b0d69f8945e6c106"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/00004907-00000047.wav",
+      "bytes": 218412,
+      "sha256": "1f2cc4c0a2dcc054b32337f9dabf2f263eacb3c6f89a695bf6612e70627e9c1b"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/00004912-00000003.wav",
+      "bytes": 199340,
+      "sha256": "c325a394e26bed6f5f8168a8d9aa94fbc23ff4478600e62a2d7fa6e123469a27"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/00004915-00000119.wav",
+      "bytes": 212204,
+      "sha256": "6246062dedbd99f5ec5125e73cb1a9ad690ae50c3843f938744f9fae2df26171"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/00004922-00000002.wav",
+      "bytes": 219436,
+      "sha256": "c8c3679314de481f4674a718476903f3fca7d5647ea9b559546a367245ce4249"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/00004930-00000047.wav",
+      "bytes": 248108,
+      "sha256": "1946dca1cdb55c056fd07f0953576362f0ae726d72410c4512be9ed07acb44a1"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/00004931-00000024.wav",
+      "bytes": 199212,
+      "sha256": "62a3fb30141f53a085481adfdc8ed45022401ec25dc3f64bd6dd108c18676ccd"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/00004935-00000095.wav",
+      "bytes": 255788,
+      "sha256": "77000229cd816e1a5ffd92d9d1979c2e555a56d43b927d864201d562dc9d4d9b"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/00004939-00000103.wav",
+      "bytes": 247084,
+      "sha256": "c94e93d5ffc141d305c4baedb6fa4111bf7109f7efcc6ef394ec6fbd3274e220"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/00004947-00000112.wav",
+      "bytes": 304172,
+      "sha256": "6e7f3ae55aa9b3de66a61b313921a8138ce529343b8effad533fd05d9f8cd846"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/00005000-00000108.wav",
+      "bytes": 267820,
+      "sha256": "43bc1dfdb4b725375ef7407c3403b7239bb0f69d987db4b9be6c727f4cf2f94d"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/00005030-00000086.wav",
+      "bytes": 224044,
+      "sha256": "231543fc40fefaec6c3591b83d63c402208028f46cf9e2abd63db76d029f90ad"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/00005031-00000010.wav",
+      "bytes": 197676,
+      "sha256": "ad053de1cbac8fb380eb75edd567849a03618e44bfa31ee8396edb915aabb3f0"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/00005038-00000041.wav",
+      "bytes": 204332,
+      "sha256": "4a6b8e794ee7c763803ce8020a21859986d336aeb3fa653ba533d9033c1212bb"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/00005039-00000044.wav",
+      "bytes": 202284,
+      "sha256": "fb2146d20895c42a7757a1158776edbd1cfb7f33dce22c3b7315de9fb5e5d4c7"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/00005050-00000024.wav",
+      "bytes": 238636,
+      "sha256": "4bcc5f8cd75e1d29b5f63c2f61df76983f0025be0fdd0ddffbc165e00c23b09b"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/00005058-00000005.wav",
+      "bytes": 201772,
+      "sha256": "5686f130e485aca567ff40b29a9b6399cf07cef6904e5fed6488e5851ef7beb9"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/00005060-00000052.wav",
+      "bytes": 236076,
+      "sha256": "824381c19465121196341aba33201a736b38137c08b148bb73fd3a63c47624fd"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/00005065-00000002.wav",
+      "bytes": 194092,
+      "sha256": "8594693b2b251961897e6851fee578d895c91056ce6dc1239fe9406934d47366"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/00005077-00000084.wav",
+      "bytes": 236076,
+      "sha256": "a94540f2642a7e0d41c413ddd062c9fea6255c4c1abaef0c244bfe5f612ea056"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/00005087-00000095.wav",
+      "bytes": 291628,
+      "sha256": "67ccf7f9288ab5e280261d47b5a85dcbc10304b313e5b9976ccd2d545f5850ce"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/00005088-00000025.wav",
+      "bytes": 233804,
+      "sha256": "21f7ae7141c28b5bd8c16761f5f9b7620e736241ea6d45c16d3d18cb143b48bd"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/00005100-00000058.wav",
+      "bytes": 285228,
+      "sha256": "a6905f23f7e6b49af829b9ea0fd0125fb866dd79cf23458aede673f9cfb2dd93"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/00005106-00000100.wav",
+      "bytes": 196908,
+      "sha256": "d5994107db82f78b2dc6f8cfe8d49304da7f2643278753b811a47ff3c2ee7df5"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/00005107-00000063.wav",
+      "bytes": 218668,
+      "sha256": "95a94912c1ab17d27e52b75c0b8ccfeb4e44671e83fe9924b56e61f5a941e338"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/00005109-00000060.wav",
+      "bytes": 197676,
+      "sha256": "73c16ad6f868778ee4b4b827aea0d70c7cf73551dde3bb4322f187fcf522d203"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/00005112-00000034.wav",
+      "bytes": 217644,
+      "sha256": "6deae71308e455b2f7d0f896bf702fa0062a3270a1fb4c83ecff1f3b26031603"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/00005117-00000056.wav",
+      "bytes": 202284,
+      "sha256": "1295f779f81618200577bdbb9d88c8cb106b5e3cb3bfb8d3fda27eadf17d2bb5"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/00005119-00000065.wav",
+      "bytes": 226860,
+      "sha256": "f39a054d918a3d6ae6cff7bbda08a38819e6308eb276214b271473cd199af97e"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/00005125-00000094.wav",
+      "bytes": 197676,
+      "sha256": "d0be3631d755b0b77adea24817bf464725ead7383b48579c4d458ba3f41839b3"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/00005134-00000084.wav",
+      "bytes": 205100,
+      "sha256": "741fbba2770c88292150c319394e87af2e62e4ecda8730df2ecb7f0b9e9545e9"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/00005146-00000090.wav",
+      "bytes": 215340,
+      "sha256": "b7e4749fcf1f5b71b4c11f7a3699916923aca3346602bfad4bf8443b73c71ea9"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/00005153-00000100.wav",
+      "bytes": 229740,
+      "sha256": "a5c03908777d5c9e95caf99d838fb096d89547d504b72a4882cb310eeb850f44"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/00005157-00000024.wav",
+      "bytes": 193676,
+      "sha256": "c10abb1d66a2e84c5a8a82a877e45fea76242d345c2e74bab4440ab942a1466c"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/00005159-00000116.wav",
+      "bytes": 205868,
+      "sha256": "91973d6a5207f85e9b62e352daf5fbd4ce8ecd7528828c553d162d113c61ec8f"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/00005160-00000077.wav",
+      "bytes": 202604,
+      "sha256": "cfd3f10633425c7b8033806b75a0ca816a11e2b115851ad8469482e3fa02ad53"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/00005162-00000036.wav",
+      "bytes": 193580,
+      "sha256": "098a167be7c0ec93dfb3bb88476e060b76180a6cfa7b9daa6452877f3e8811e4"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/00005166-00000038.wav",
+      "bytes": 202540,
+      "sha256": "23ecb839029c25f4c82b731e2bd551990503a5bef9c3a375ce8d0431326a91d2"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/00005181-00000029.wav",
+      "bytes": 304940,
+      "sha256": "f0b2e8fb35fe16ab432ad40948995343da5df194a0720c52e88249131f07b2fd"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/00005186-00000036.wav",
+      "bytes": 200748,
+      "sha256": "9a2784d625c56a9370ff25f0c493dc0ee2ed77b9d98a6876c4c8ff7a150635dc"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/00005193-00000001.wav",
+      "bytes": 221228,
+      "sha256": "a552ea9cbd46d18f57b78f909d5ebfcb0d5b301525d5de818d69499c567a03a4"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/00005208-00000007.wav",
+      "bytes": 275500,
+      "sha256": "a5523b53de694f74acb1ffd25dfc3e555e7b1026dee7e1486de2411cbdc9d17e"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/00005210-00000067.wav",
+      "bytes": 239404,
+      "sha256": "b6fbb043ec3fa6d6c0fc7b50547ae08a55bb7ee7de9734f7c595ad9a79a32b1e"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/00005211-00000007.wav",
+      "bytes": 193324,
+      "sha256": "b69b5914b31cd3dc937bb5ddf15a38736173acce1d4675c0bbc0aadb99a14520"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/00005213-00000042.wav",
+      "bytes": 334892,
+      "sha256": "58662982f38979243e9076c4f01fc6ee23a0277595b25d4127184c9d3b3e1bd7"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/00005214-00000106.wav",
+      "bytes": 212268,
+      "sha256": "e7e54a4e405129e7a2ae49bcdd8da37bff5137b3695cead85a84672d8e9d831d"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/00005222-00000025.wav",
+      "bytes": 197676,
+      "sha256": "865e40d2db02cd2a8e570efc6863344b49a19ec7b4d01e2870a3fe6c0a79edb9"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/00005224-00000077.wav",
+      "bytes": 198444,
+      "sha256": "1f988ffe09acfed2ce71098cce72e5f7672f91b85bcaad0aeae7dbc01992a4b5"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/00005234-00000024.wav",
+      "bytes": 213164,
+      "sha256": "27a2c108169ab6aff289fe39ae7fb70b4bebc7a51d0a535c183120f6cb38ce0c"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/00005239-00000021.wav",
+      "bytes": 208460,
+      "sha256": "9d17ab7ffd54c6e20d9f41872567be78a6a145220a3a33e833e574f719e9d9b5"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/00005241-00000051.wav",
+      "bytes": 240428,
+      "sha256": "28711b2e5f47e0d4db75b60875718f2244486028194bf3d241d0c56aaf0783f2"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/00005244-00000007.wav",
+      "bytes": 235308,
+      "sha256": "84902676780a19ffddf71d8dc7753aca149be492e8d9340bd51fcf37772cfc06"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/00005246-00000065.wav",
+      "bytes": 223020,
+      "sha256": "38298c03d970a6caeec7127082726c68337b8c1185f7d26bb6ca9cd0472b6113"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/00005255-00000029.wav",
+      "bytes": 196140,
+      "sha256": "7fee434409e98ee374fdefd70da9319d919bb7ea0aba6a58e677780f2be01325"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/00005261-00000034.wav",
+      "bytes": 215596,
+      "sha256": "9affcae505b239c4232755f869e9f2d95f1c4181625bdfcae1785fb9e53fbc82"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/00005265-00000003.wav",
+      "bytes": 202028,
+      "sha256": "5747154e653a6256f6aeee7ac322f4e45c17dfbad8bceeefc1e62f2c79eb5135"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/00005269-00000019.wav",
+      "bytes": 239916,
+      "sha256": "9caf2b48d54b65069f644ea19f9439496a992ccfa498646c97394b70a0aba5dd"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/00005275-00000070.wav",
+      "bytes": 209196,
+      "sha256": "dea83732647255401d244fdd7c87b2515eaf10a898fe83b35c9e6f157cd5a1db"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/00005276-00000028.wav",
+      "bytes": 221228,
+      "sha256": "0a4c109fe049bc776d66a57de4cb5bc1f65f04a19d9fffaf33d4cbd1b71ef521"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/00005280-00000049.wav",
+      "bytes": 215084,
+      "sha256": "917782278bf1689a967fc8b41cc6a9141b6a17f3df031262ede23eafe642b9c6"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/00005283-00000033.wav",
+      "bytes": 246220,
+      "sha256": "7c690679f0df5737ba4da56c0736bd8eaa376c93b9dfa53a8efd4c14835fb431"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/00005301-00000085.wav",
+      "bytes": 201772,
+      "sha256": "b6ad9ee3655f908321d9d84493e3ef92aaabdaedf83f7f380349c51f7d539ee2"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/00005314-00000078.wav",
+      "bytes": 302892,
+      "sha256": "b840ae359b5cb965820af208cc7d7c4668abf2da077b568cdf1bf64610396185"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/00005315-00000049.wav",
+      "bytes": 197932,
+      "sha256": "0662432b2c6c2e717d102aa0c39cd90e0181ff996481e4ec48e18526fb5afd4c"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/00005316-00000044.wav",
+      "bytes": 209964,
+      "sha256": "bc6484055604d117cce9df64326d6bd2c3288022777e2f0bd854a80d2ee5d692"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/00005318-00000065.wav",
+      "bytes": 200492,
+      "sha256": "b1b2c4b5d657c95e01535a3afb6fe6e492fe2a23a7b38e18ee7f162a368e092f"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/00005332-00000027.wav",
+      "bytes": 200780,
+      "sha256": "32c4452094ba1fb5c1cfa3e8d26c53d59b2e35a85d01053c338a75762f1e657e"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/00005340-00000082.wav",
+      "bytes": 244012,
+      "sha256": "8e9c7e3e93deca610e83e50763f801e3b7187fb7ec5020da5c817aa6956afcbe"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/00005345-00000012.wav",
+      "bytes": 276012,
+      "sha256": "0ff4a577279386b8163652eaf17f929b527e15bff4b471df26c449bbe2fd0934"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/00005354-00000031.wav",
+      "bytes": 263468,
+      "sha256": "d8e50fff1067da5a43f997882d00e5459590fcfc4f2d5c9e9d203f8a2e726441"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/00005360-00000067.wav",
+      "bytes": 197676,
+      "sha256": "9688f05a9e4a408359e1cf888aa958e99081f65f93193b47d57c86c465bb2e40"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/00005369-00000059.wav",
+      "bytes": 247596,
+      "sha256": "2664d922d81a1693d1acd111d741259d6ff98dc8ff4d4a80145f85e331c480c0"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/00005378-00000006.wav",
+      "bytes": 213548,
+      "sha256": "6b1c0e071f03b099e6e19af9828d1a1beb1cd79238b0c327aac83f733ef35ea2"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/00005379-00000017.wav",
+      "bytes": 322604,
+      "sha256": "1310eb4bb4dbb5ab7faf2fa9b20c93883d2b8ddbba3c75e89c498ef2a9c51f24"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/00005385-00000068.wav",
+      "bytes": 213804,
+      "sha256": "98559d624c11c6075f0ca61f41d5ddee652c27793afe37baf71f3c7b4ede8c35"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/00005390-00000002.wav",
+      "bytes": 199436,
+      "sha256": "970e45757a7146291dd0d55d66909c0e7eefaf4a42d307e95a6e885bfb006103"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/00005400-00000105.wav",
+      "bytes": 200236,
+      "sha256": "35490840d86202c6272098eebe0da4f6e743c3c239171991bc0219f6979c0405"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/00005401-00000058.wav",
+      "bytes": 206124,
+      "sha256": "3caeab996254b6bd12694ed964d884f94d861ce6d6ba9a7d9c6e59205f6d2e94"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/00005411-00000039.wav",
+      "bytes": 192556,
+      "sha256": "9e37086b753319d8ed43d9c004de8e3fa2050c4a34e3c845a23d52f5899cb986"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/00005413-00000102.wav",
+      "bytes": 195116,
+      "sha256": "f7e846b24a8996eac464cb3188b95fc6a5e6fb2ccb2d8830c848dc2d6be870bc"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/00005421-00000074.wav",
+      "bytes": 221228,
+      "sha256": "ad38d62e315cfc7ddf478116d78868e56729241390fbed15c2fd4087be131fd2"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/00005428-00000062.wav",
+      "bytes": 195628,
+      "sha256": "9f677fe2a476c80f7f76462e41568c2d0eadb3e3998e1dcee44ee9129e1ab312"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/00005445-00000096.wav",
+      "bytes": 196396,
+      "sha256": "f5ed8152bbfd710c9549be891da42c9d8599ca7e71b734c7a96d326522822684"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/00005447-00000002.wav",
+      "bytes": 242220,
+      "sha256": "f35db77a8f937370aecfbbef3cdd8fd46b8d73a2951eb5cdf19c5bc3619e137f"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/00005457-00000114.wav",
+      "bytes": 196876,
+      "sha256": "767ed742c43c92be042b800fbce6ece0d7cce88866d4c7860b08dcefd5e510fa"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/00005462-00000010.wav",
+      "bytes": 222252,
+      "sha256": "9c2fd55990ad72e12353c655db61dd159f1113bf15a3ff03fdaa8b06e3ef647d"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/00005474-00000006.wav",
+      "bytes": 224044,
+      "sha256": "bd029a2a7c25ce151f538e6c4297ee1b2353a6b8831b66b06771e76ae1b884d3"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/00005481-00000012.wav",
+      "bytes": 270892,
+      "sha256": "39f0ae51fd5d82b986a59eead77ad2f2f4f6f731db90d939006f02363f0aa494"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/00005493-00000060.wav",
+      "bytes": 199980,
+      "sha256": "c299b2a5be806e846135774fb815f90ab576648b10deba1bc5705f63d8a6aaf5"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/00005497-00000103.wav",
+      "bytes": 298284,
+      "sha256": "c47065b80ec709a18a1cf429fc06589b8f46586a8bc66c43261b90564992d80c"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/00005519-00000040.wav",
+      "bytes": 203052,
+      "sha256": "d1dfeb42feddb7ad92c1fae0a1ac1dbf6e4f9b1483d80ccb4861ca10b6085ef5"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/00005524-00000046.wav",
+      "bytes": 250412,
+      "sha256": "18effcf4f570531aafc62a9e500ec6ae74f80613a70adc9760c633d2b979c30c"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/00005543-00000027.wav",
+      "bytes": 198188,
+      "sha256": "8ebff7daf1346ee413a5506e90f6c04ee1a8b708433daf57d858dfbe548c5bea"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/00012033-00000012.wav",
+      "bytes": 200492,
+      "sha256": "25e3a841219326a9c376ec6cc24ebf6291a7cb92a5acc089c08b211f40a6fecc"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/00012279-00000020.wav",
+      "bytes": 215596,
+      "sha256": "7ddbf47270ad0d4f13083769dc0cb2946d6045b341cc9df3e0ebb5618eb4c927"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/00013044-00000204.wav",
+      "bytes": 287532,
+      "sha256": "465ced526de2866b1e079d323dc604b5906cc677274f2b06d9dec43f229dc737"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/00013124-00000647.wav",
+      "bytes": 197932,
+      "sha256": "436692d1679a4b59fe31a90167496edec7de3f8295fe6a0ee358bbf08dc900bb"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/00013281-00000014.wav",
+      "bytes": 239404,
+      "sha256": "8e6c819bbf8ae17d593bf3a046cb27425522fb6b9e3e72d69c0af7104ea79e7c"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/00013317-00000005.wav",
+      "bytes": 245804,
+      "sha256": "9cdcf79fc3bb729d37312836dd63dba68e95ca39a4ea5f174a0bb0b0b21c4075"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/00013364-00000864.wav",
+      "bytes": 194348,
+      "sha256": "c36768f80f6c65576b3a2b6711b4884e7f92ee5c0b6a402cbe56a9f5122ad32f"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/00013375-00000041.wav",
+      "bytes": 197612,
+      "sha256": "63a3aa441e77351d1ef25eca3b08ff21452a667ca53b52d27bfd232211a08f93"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/00013783-00000279.wav",
+      "bytes": 219180,
+      "sha256": "4a7f6afea063212964ea776c99cc5f96bd83d24922a4aec37b049fdeeb368011"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/00107970-00000010.wav",
+      "bytes": 217420,
+      "sha256": "113e834fb54150df1bffc5e367eb29689564bff6e3f59eb2e164bd8a8afd0270"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/00108373-00000170.wav",
+      "bytes": 199468,
+      "sha256": "3c35d7339ff11fbe4fffba270093f957042779884a79901aa3d352c500e33ba3"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/00110690-00000001.wav",
+      "bytes": 207148,
+      "sha256": "1294267ba48166f31567f95888f1afdf7b4233ba11bb0de8263b2d690dadecbc"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/00111778-00000015.wav",
+      "bytes": 207660,
+      "sha256": "d3b2832ee5a61e442dd99ed779f606c59e503b9b938ac6c4b60c1da6422fd723"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/00122028-00000020.wav",
+      "bytes": 219436,
+      "sha256": "1ebd7377c76edf99a4594c5e57184b73137c0b5211a794672c8405b4cad2950a"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/10002309-00000029.wav",
+      "bytes": 193068,
+      "sha256": "b67213e8bbcedb2e05de89230a387e6e0df625002843d7e1a1c5cc5d66b00029"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/10002394-00000014.wav",
+      "bytes": 391196,
+      "sha256": "c45e2c8fde68140f47d81f88b455d28f6c741144b63da93083ec81b2efc46567"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/10002536-00000092.wav",
+      "bytes": 201772,
+      "sha256": "1564ad4436d455b89514479cbd255e13f475891dd60fb45b58d422e0edb9d484"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/10002753-00000016.wav",
+      "bytes": 223276,
+      "sha256": "ad0bf25434d8fbabc7501bf9ddcf6c762697b3b33f9cc092df830a538de29739"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/10002756-00000011.wav",
+      "bytes": 201004,
+      "sha256": "5298b5b6d0e9d3a6325ecb8dc5a3cbaaa5ef6f1c64b004882aa52dc345477687"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/10002830-00000009.wav",
+      "bytes": 247340,
+      "sha256": "fed1a3c74b56e8f77ae98b8507b06b001b0b54eb192bdcd96ad4e8622292eec0"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/10002832-00000037.wav",
+      "bytes": 324908,
+      "sha256": "1348eaa3e6a1318ff607859379da30a1fbf72413525797f58b0f0b0861cae48d"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/10002858-00000085.wav",
+      "bytes": 243756,
+      "sha256": "e7be95075c27b19c3f24a74b7728da0360757317fe6960085bac8aa9b79f1cae"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/10002895-00000035.wav",
+      "bytes": 217132,
+      "sha256": "18bcaf7942ee6975c5d6bb4651f0818933cd76d92ff350fb642a2a51eaa08294"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/10002899-00000011.wav",
+      "bytes": 206636,
+      "sha256": "f340187d57abe2afd5424cc1f1c65f98d81a9c261fa5807869e4ed6db4ef0b83"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/10003220-00000024.wav",
+      "bytes": 322604,
+      "sha256": "f9f046bfae7188aecfd0068b07364e8f48b2fca650667836503d8011eac42025"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/10003277-00000021.wav",
+      "bytes": 280620,
+      "sha256": "0e4521c3d33fce9d09988c4db8791dbb733c141e1ac6023bce9b6108316044e3"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/10003502-00000041.wav",
+      "bytes": 226604,
+      "sha256": "fe6b7f544ca7e74efdb382de3b08c5a20fca5aa300c7df695dd265539f92b05b"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/10003610-00000015.wav",
+      "bytes": 219436,
+      "sha256": "359df71b398fadde05fc86d6b7f34cf3067f53f003d2a823e0474d049735f181"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/10003613-00000035.wav",
+      "bytes": 192812,
+      "sha256": "7f7fa54d7a36261e50096e9fb72d26230e02113b728ef52ef423f218d59ee787"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/10003649-00000107.wav",
+      "bytes": 202028,
+      "sha256": "3c9667755e0f31c02ab5a5b5b8f69a670fe8bb816457e71701aecbe936c7a530"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/10003656-00000018.wav",
+      "bytes": 195116,
+      "sha256": "017dce815991ce0cc1e2d61944e97a89fe4383f398b1b56a5920b22ac766a327"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/10004126-00000002.wav",
+      "bytes": 226092,
+      "sha256": "8c583d0c871f304b57dafc43185dd7a4bda15d6727d15714d2f5cdfda29e9f27"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/10004345-00000040.wav",
+      "bytes": 276268,
+      "sha256": "d29fbc3f92eec9c4a312f09ec12e2c7d553933162d7ca2be0a84fda3c515e67f"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/10004360-00000078.wav",
+      "bytes": 296396,
+      "sha256": "37bfa89c80885ffd9a2206884c11fcb33894094c87364256675d229da517a6f0"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/10004383-00000096.wav",
+      "bytes": 244556,
+      "sha256": "11d53c709995422cafbaf883d481dc9eeca08b40f3cbf1801653d6aa8b59c406"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/10004414-00000058.wav",
+      "bytes": 195308,
+      "sha256": "4fc3c527a985c0e43125525537e086dc323371e0ad62d2802bfe57c00e66a969"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/10004471-00000062.wav",
+      "bytes": 387884,
+      "sha256": "25b3274caca951e77a287d1766f24eeacf72a95b5374694b3e3b77efed7a0678"
+    },
+    {
+      "path": "tts-c1/prompt-wavs/10004481-00000107.wav",
+      "bytes": 199868,
+      "sha256": "f59fa0b8ba432a23c0ab122f218ce5bd102af3526213a0f2aae60dfe043f9984"
+    },
+    {
+      "path": "tts-c1/oracle-audio/00004505-00000075.wav",
+      "bytes": 257324,
+      "sha256": "b23648b02bc29bf6222bf1803b7660164f5ea64e0cfcc84b10659a7e7758bcf5"
+    },
+    {
+      "path": "tts-c1/oracle-audio/00004512-00000067.wav",
+      "bytes": 326444,
+      "sha256": "7a92c277aa56ccdfbec22568c8843e6637d17a99e4ccb48e8bad69c559c14e83"
+    },
+    {
+      "path": "tts-c1/oracle-audio/00004523-00000030.wav",
+      "bytes": 276524,
+      "sha256": "e84c7e73f7f74e1027efeb735604e976d57821bf4b06e9d94a785d2fe469937d"
+    },
+    {
+      "path": "tts-c1/oracle-audio/00004525-00000019.wav",
+      "bytes": 234284,
+      "sha256": "6a938b73271ac54c2963be91b58ae9e6322096ec925626a5a9e81f70913f6c35"
+    },
+    {
+      "path": "tts-c1/oracle-audio/00004526-00000038.wav",
+      "bytes": 234284,
+      "sha256": "84f4dce141f276fe715bb92f65ee653f8df721ce7204d5905ba35e8678a3134f"
+    },
+    {
+      "path": "tts-c1/oracle-audio/00004529-00000079.wav",
+      "bytes": 222764,
+      "sha256": "bb2573809fab8e1af06805cc5dd8a70fbe9402b673f0e6ea3bbad0df78238d15"
+    },
+    {
+      "path": "tts-c1/oracle-audio/00004532-00000036.wav",
+      "bytes": 337964,
+      "sha256": "d35030def6937e2b858a7fce9f20602006c77d11067032974923e32656bd799e"
+    },
+    {
+      "path": "tts-c1/oracle-audio/00004533-00000083.wav",
+      "bytes": 334124,
+      "sha256": "15f00dfb326a67abc667ac95c84cfba3b7239e3fdcc74eb41945754f35429fa3"
+    },
+    {
+      "path": "tts-c1/oracle-audio/00004534-00000056.wav",
+      "bytes": 349484,
+      "sha256": "fdd665f279a15d05e95964a7e7dffcadf8503b6e46c682b426a40a9d236f8f71"
+    },
+    {
+      "path": "tts-c1/oracle-audio/00004537-00000030.wav",
+      "bytes": 253484,
+      "sha256": "ac4a9cf0a68438e31741764968fc15f2ce1afdce3e53744669adfc634cf45560"
+    },
+    {
+      "path": "tts-c1/oracle-audio/00004542-00000013.wav",
+      "bytes": 311084,
+      "sha256": "c292050361bf613d16819584b65414e4490f78b794c99071d543de95ace59852"
+    },
+    {
+      "path": "tts-c1/oracle-audio/00004543-00000111.wav",
+      "bytes": 376364,
+      "sha256": "633e6b0f18bf4b8b1a20a264a71586cc9f4e87e24025b3f1d0a54f7e0e5284c5"
+    },
+    {
+      "path": "tts-c1/oracle-audio/00004547-00000041.wav",
+      "bytes": 295724,
+      "sha256": "f9872ec460c58c71b6a5c87fab76e0ed2f3c0560b10bd2ed72e52dc4b226e3e0"
+    },
+    {
+      "path": "tts-c1/oracle-audio/00004560-00000116.wav",
+      "bytes": 403244,
+      "sha256": "e7e2189f6b41a208a264b3b68c9438ef807cb1d163b6d61925315f49921cadb2"
+    },
+    {
+      "path": "tts-c1/oracle-audio/00004562-00000021.wav",
+      "bytes": 276524,
+      "sha256": "84bc31c5476969c4681b4a250ad6634f6c874b4bd4e82dc2a17582b1b8aa0c12"
+    },
+    {
+      "path": "tts-c1/oracle-audio/00004568-00000064.wav",
+      "bytes": 303404,
+      "sha256": "104e51496fe0ffce41b44a2e6f0a3494e1aef812c92eb7360ecfb75a3ce709db"
+    },
+    {
+      "path": "tts-c1/oracle-audio/00004580-00000036.wav",
+      "bytes": 245804,
+      "sha256": "1c47cde12a051a6819d8b6a79f8a62b560638f0cea494086f30899ec9b29474d"
+    },
+    {
+      "path": "tts-c1/oracle-audio/00004581-00000091.wav",
+      "bytes": 337964,
+      "sha256": "35bc6493143b805be2d442e8fbe0d82ef8ae78b79733565b71b890cf8e638a52"
+    },
+    {
+      "path": "tts-c1/oracle-audio/00004582-00000092.wav",
+      "bytes": 222764,
+      "sha256": "5e321b12a21f9c1b9b20994dd432746ec741a6569119e568c990afcc4cb7247a"
+    },
+    {
+      "path": "tts-c1/oracle-audio/00004584-00000109.wav",
+      "bytes": 288044,
+      "sha256": "c955526ebfd7a94856b42a7e257136507687fa5569c0e6198c074d69c2db3110"
+    },
+    {
+      "path": "tts-c1/oracle-audio/00004585-00000062.wav",
+      "bytes": 288044,
+      "sha256": "7ed98c6c5f0bc86ad2721ea902ed26a2103e6599465b1ee2107360de578c08fe"
+    },
+    {
+      "path": "tts-c1/oracle-audio/00004587-00000116.wav",
+      "bytes": 257324,
+      "sha256": "fc9e1de2319181b92aa4dc8f39f2ba63c2fbdd55b578b39ed6f28f817edb023b"
+    },
+    {
+      "path": "tts-c1/oracle-audio/00004593-00000042.wav",
+      "bytes": 299564,
+      "sha256": "2ee32a586d819f94e152678d7584bd5f9d2ffab4ae4f0678c0a9ab5b97c6b486"
+    },
+    {
+      "path": "tts-c1/oracle-audio/00004596-00000012.wav",
+      "bytes": 249644,
+      "sha256": "78c46ec66ca93d79388b96408e7e3c39ecf844c74d7177f8c2532758a7cf1c5c"
+    },
+    {
+      "path": "tts-c1/oracle-audio/00004609-00000106.wav",
+      "bytes": 299564,
+      "sha256": "df5269c8034c9c86e097625d0e4f8e66933dc3ec57afefb30c105f19ad42a73e"
+    },
+    {
+      "path": "tts-c1/oracle-audio/00004620-00000056.wav",
+      "bytes": 280364,
+      "sha256": "cbb1b24565ecbf1e6f69f43508e74ad66c2a03b1f675878ccbe24259c73cae34"
+    },
+    {
+      "path": "tts-c1/oracle-audio/00004620-00000062.wav",
+      "bytes": 303404,
+      "sha256": "d5abddf3697c9d4782685c05a48399f0b5db418c75f8458a32ae51ff5a80adc2"
+    },
+    {
+      "path": "tts-c1/oracle-audio/00004644-00000061.wav",
+      "bytes": 268844,
+      "sha256": "681861b0b64a32e0865413511c35b3f66c21c789383cbef7e6f86d02582bbf5b"
+    },
+    {
+      "path": "tts-c1/oracle-audio/00004645-00000057.wav",
+      "bytes": 303404,
+      "sha256": "9c6775d52094422e60903a3095dd18076e7d899beede3fcc592aecb7fe8f6e9a"
+    },
+    {
+      "path": "tts-c1/oracle-audio/00004655-00000049.wav",
+      "bytes": 314924,
+      "sha256": "8f275feec6121c0e3503273db40e494d5e940a2de76576e3d92f1c66683da3e3"
+    },
+    {
+      "path": "tts-c1/oracle-audio/00004667-00000075.wav",
+      "bytes": 410924,
+      "sha256": "fddaf77824c3268bac74856ec10a2219ceda5d2ae62feedb9260a813dbd2a421"
+    },
+    {
+      "path": "tts-c1/oracle-audio/00004671-00000103.wav",
+      "bytes": 253484,
+      "sha256": "0388c4ca000ea3b651f70da40744e0bc8bde4e9a8773b9f6aad40f7f70d185d2"
+    },
+    {
+      "path": "tts-c1/oracle-audio/00004675-00000115.wav",
+      "bytes": 330284,
+      "sha256": "45903eb29292451e13ee2187e06a2edf0ca902b8de4a56e576f29f2c3fcc1525"
+    },
+    {
+      "path": "tts-c1/oracle-audio/00004687-00000064.wav",
+      "bytes": 280364,
+      "sha256": "36fbd81cbd7ac75d2fbf73a2d440dbe900b79ba78c626e0d388a578c59ebc05c"
+    },
+    {
+      "path": "tts-c1/oracle-audio/00004691-00000054.wav",
+      "bytes": 311084,
+      "sha256": "92b548df130624169e98c2dd4875f51de92dfea8f858bf2d6b73696ae1578770"
+    },
+    {
+      "path": "tts-c1/oracle-audio/00004696-00000015.wav",
+      "bytes": 230444,
+      "sha256": "0435e6e77f21676ef442ef8dc1b306ea4d23b61758d73800ca304c1ac95937e8"
+    },
+    {
+      "path": "tts-c1/oracle-audio/00004696-00000061.wav",
+      "bytes": 238124,
+      "sha256": "cb59945524448379f443d648697d74a1c0dae9601e2a97823c39a9097868b0a8"
+    },
+    {
+      "path": "tts-c1/oracle-audio/00004699-00000035.wav",
+      "bytes": 311084,
+      "sha256": "9282cf2ce1ec6f235352d12ab945375bda6af4aab0e1c087def9ec7295924a69"
+    },
+    {
+      "path": "tts-c1/oracle-audio/00004705-00000092.wav",
+      "bytes": 291884,
+      "sha256": "1c81d17165580d0b17d95c493f6126acccd0c5ce51ae4c3f567ff9a0bb6e29ca"
+    },
+    {
+      "path": "tts-c1/oracle-audio/00004714-00000086.wav",
+      "bytes": 295724,
+      "sha256": "d34a15c80c5d2e2cdafc0b88a88251bcea2ea18ed27468778321ff5a4def1a96"
+    },
+    {
+      "path": "tts-c1/oracle-audio/00004715-00000009.wav",
+      "bytes": 257324,
+      "sha256": "ec3ebd2d9ade8d36679e308db75e7e1ecc2c078c661aaf4e262d0965f26a07bc"
+    },
+    {
+      "path": "tts-c1/oracle-audio/00004716-00000006.wav",
+      "bytes": 241964,
+      "sha256": "5d38e82cdafc1b828fcf878cf52355007d5f2903ec3b147103d0153e6d465288"
+    },
+    {
+      "path": "tts-c1/oracle-audio/00004717-00000081.wav",
+      "bytes": 284204,
+      "sha256": "e318dbc400ed819d1627f681f780a940ad20fe2043f660e6ad8cf454867c2af4"
+    },
+    {
+      "path": "tts-c1/oracle-audio/00004721-00000034.wav",
+      "bytes": 249644,
+      "sha256": "14cd7cc5a5b6379ee167315acabf5e20c40e47de980e8bb61d91c61a95a2d00b"
+    },
+    {
+      "path": "tts-c1/oracle-audio/00004732-00000034.wav",
+      "bytes": 314924,
+      "sha256": "1cd7b1e5c4585a1e597c08657c5b8410aa27bcd31e7aac758012140db4166dbb"
+    },
+    {
+      "path": "tts-c1/oracle-audio/00004735-00000068.wav",
+      "bytes": 276524,
+      "sha256": "8a52907ca89aa80aa8f28e32359ba408ecaa8128bc86bc12c3f0e6f2b5321f1e"
+    },
+    {
+      "path": "tts-c1/oracle-audio/00004737-00000066.wav",
+      "bytes": 249644,
+      "sha256": "aa908e277a74baee0cc379b28d07a8a726d7a8989f3dcd0b694e6ec76dfdbe49"
+    },
+    {
+      "path": "tts-c1/oracle-audio/00004756-00000058.wav",
+      "bytes": 207404,
+      "sha256": "b59f5b1ce9c51002c9f3bc3bcb4bdae8c926f511167dc31addd93667332148a3"
+    },
+    {
+      "path": "tts-c1/oracle-audio/00004759-00000040.wav",
+      "bytes": 307244,
+      "sha256": "3607e458cbf9c6d20f98b574b5f0b3e08057ab995ce8bf1d1a9a3fab7c88d31d"
+    },
+    {
+      "path": "tts-c1/oracle-audio/00004759-00000098.wav",
+      "bytes": 322604,
+      "sha256": "81729ebdd804b76044743f5cccf28cff81e0b7c039e3ca4109a2eb8529adce2a"
+    },
+    {
+      "path": "tts-c1/oracle-audio/00004765-00000089.wav",
+      "bytes": 218924,
+      "sha256": "d906d337c1b12286ec343ac97de590378646c209a9eb0800869eed4a7f8d852b"
+    },
+    {
+      "path": "tts-c1/oracle-audio/00004772-00000037.wav",
+      "bytes": 280364,
+      "sha256": "17928ceade2f256df189cd637955a3245ec193e57288163fe6dbaf6888f6215e"
+    },
+    {
+      "path": "tts-c1/oracle-audio/00004786-00000025.wav",
+      "bytes": 303404,
+      "sha256": "211cc8ee326b17b5b41b29de05d300863a7409b17f0823dd27bfaa6625128b51"
+    },
+    {
+      "path": "tts-c1/oracle-audio/00004792-00000034.wav",
+      "bytes": 295724,
+      "sha256": "fa02e039564f6b2890687b2f5c21b5236551014ac9b3f1de39a41aaf64130df8"
+    },
+    {
+      "path": "tts-c1/oracle-audio/00004792-00000040.wav",
+      "bytes": 265004,
+      "sha256": "de47591c09014a4c06fba7d3c0ac145ea7ad4e7279d11d2fdc4156818509f130"
+    },
+    {
+      "path": "tts-c1/oracle-audio/00004798-00000013.wav",
+      "bytes": 314924,
+      "sha256": "058508820a5a1a2263f5eca177648561c1464085525d94dc54195771ea21f591"
+    },
+    {
+      "path": "tts-c1/oracle-audio/00004799-00000062.wav",
+      "bytes": 249644,
+      "sha256": "448c820df77610f8a85ff163eb1800d24cfb276fa337567f4e3872b93448b3cb"
+    },
+    {
+      "path": "tts-c1/oracle-audio/00004803-00000077.wav",
+      "bytes": 241964,
+      "sha256": "87cafc143122efda62bd4bf461d9e3083cfb9cf5d8ea6cbc5712b0d434496b6b"
+    },
+    {
+      "path": "tts-c1/oracle-audio/00004814-00000078.wav",
+      "bytes": 238124,
+      "sha256": "176fa9c5393019e1b96a6c5de19e304183d785514633521bd4ad6b91c23c4a58"
+    },
+    {
+      "path": "tts-c1/oracle-audio/00004845-00000049.wav",
+      "bytes": 307244,
+      "sha256": "24d51e52cbe7229bccb76089babf53ef58b13dd784e488d2e1ab602f422e51f5"
+    },
+    {
+      "path": "tts-c1/oracle-audio/00004851-00000096.wav",
+      "bytes": 307244,
+      "sha256": "1744ef4405d02082ac3093aae41ec02da5a55639802df5d8227864521bf41298"
+    },
+    {
+      "path": "tts-c1/oracle-audio/00004863-00000075.wav",
+      "bytes": 357164,
+      "sha256": "42133910c10b95608ec805e35053c7f40b003ae9997b5d4be50b6dff6d54bbce"
+    },
+    {
+      "path": "tts-c1/oracle-audio/00004867-00000078.wav",
+      "bytes": 330284,
+      "sha256": "b0dcb3450ae330daa5c1507064e3b05e667c8bd284fff5454c858c3f32c22f34"
+    },
+    {
+      "path": "tts-c1/oracle-audio/00004902-00000063.wav",
+      "bytes": 261164,
+      "sha256": "48c702998b53b9d0ecbeaec645ef2aa57606a3559db66625007eca6ed5678cbd"
+    },
+    {
+      "path": "tts-c1/oracle-audio/00004907-00000075.wav",
+      "bytes": 238124,
+      "sha256": "210f9453978fdd46ecf1ead8d54a74d486f3092acff0d603a00bf702d8d2500c"
+    },
+    {
+      "path": "tts-c1/oracle-audio/00004912-00000043.wav",
+      "bytes": 291884,
+      "sha256": "09cfa27b6e6b3f8ecb9a38bb8abd9f80717453123cf96478f39b1d28c2efc0f8"
+    },
+    {
+      "path": "tts-c1/oracle-audio/00004912-00000051.wav",
+      "bytes": 245804,
+      "sha256": "6ca2d3a580345e969383cb01ffef1616781a11b86fa7d3d5e4059e9b5e66693e"
+    },
+    {
+      "path": "tts-c1/oracle-audio/00004915-00000113.wav",
+      "bytes": 353324,
+      "sha256": "b85273ca6fc668a7aea869e0de9ffe00f06310b072c24e2d4f5a560e003b5e23"
+    },
+    {
+      "path": "tts-c1/oracle-audio/00004922-00000019.wav",
+      "bytes": 253484,
+      "sha256": "23b6201c451ceacd799224a1a75de4da9a085d2fe6659bccafeb12f9d90cf27b"
+    },
+    {
+      "path": "tts-c1/oracle-audio/00004930-00000084.wav",
+      "bytes": 211246,
+      "sha256": "1c56be0127bdf69299427d2050289b398cfdab49d61c0e1883ecd31146b4c47f"
+    },
+    {
+      "path": "tts-c1/oracle-audio/00004931-00000080.wav",
+      "bytes": 334124,
+      "sha256": "34d44d067a15858b01df9897c8e5e19a38039299e2628fb939acaf82cad86dea"
+    },
+    {
+      "path": "tts-c1/oracle-audio/00004935-00000031.wav",
+      "bytes": 261164,
+      "sha256": "6d03c130fcd25ecf393d5538b2cf2b6a715dcbc62775dff0bc5ab2eab5d48489"
+    },
+    {
+      "path": "tts-c1/oracle-audio/00004939-00000094.wav",
+      "bytes": 330284,
+      "sha256": "6316feaaf8410570ca563664e69a64b49243dd00f3b4c2c5f6cd75b563c59919"
+    },
+    {
+      "path": "tts-c1/oracle-audio/00004947-00000090.wav",
+      "bytes": 376364,
+      "sha256": "52aec1176cdab9f00a05bf09614a5197b49a3dadeb67a722d44fb57175d7669e"
+    },
+    {
+      "path": "tts-c1/oracle-audio/00005000-00000022.wav",
+      "bytes": 368684,
+      "sha256": "541851051d30d3eac3f2d7a9adc2b8aa556d7ce90971895af376a8b4e960e1f5"
+    },
+    {
+      "path": "tts-c1/oracle-audio/00005030-00000116.wav",
+      "bytes": 326444,
+      "sha256": "b02f8795e10cf9788064a50627db63563b8119fed016b30f44c575b4885fc859"
+    },
+    {
+      "path": "tts-c1/oracle-audio/00005031-00000082.wav",
+      "bytes": 353324,
+      "sha256": "f66d3ca69b01374795017a657f16ad1660ee501c4c20a5f6a6630d0276ab05f7"
+    },
+    {
+      "path": "tts-c1/oracle-audio/00005038-00000006.wav",
+      "bytes": 307244,
+      "sha256": "ffe29e93e9c89fe3bb1372f895057167ccd09b0feb1e28b9caa7e4a0c9c8a679"
+    },
+    {
+      "path": "tts-c1/oracle-audio/00005039-00000072.wav",
+      "bytes": 322604,
+      "sha256": "4eab3670596f4293519c936aca277af3f655338b6d16ca4bc73248a30583b951"
+    },
+    {
+      "path": "tts-c1/oracle-audio/00005050-00000050.wav",
+      "bytes": 280364,
+      "sha256": "ad08771c43c72f9a9a5cd1e5e913b5a1903efcd18afb526e3e89454bb608fcd8"
+    },
+    {
+      "path": "tts-c1/oracle-audio/00005050-00000083.wav",
+      "bytes": 257324,
+      "sha256": "5f523bc0a48088de7d048bad7da8358651856dab54ca056248a297335d45e385"
+    },
+    {
+      "path": "tts-c1/oracle-audio/00005058-00000079.wav",
+      "bytes": 311084,
+      "sha256": "4c214a87dfad701b02fdf81ebe649f09daffa535a9f7b0c1ff0baadbfecac980"
+    },
+    {
+      "path": "tts-c1/oracle-audio/00005060-00000078.wav",
+      "bytes": 322604,
+      "sha256": "bdcdb6fa214d1e1dabe8de2e2341c9b1e4029dceff7ad503257c343e4796a20f"
+    },
+    {
+      "path": "tts-c1/oracle-audio/00005065-00000095.wav",
+      "bytes": 284204,
+      "sha256": "665474ef27bbd4f5f51607b6a2e22d0c1124a8eb0503b276c235d13d07010e2a"
+    },
+    {
+      "path": "tts-c1/oracle-audio/00005077-00000063.wav",
+      "bytes": 253484,
+      "sha256": "c8a6461635585f69f6e0c3ee475255cd26c1b1b4c32bcf672b6b3430757e0c08"
+    },
+    {
+      "path": "tts-c1/oracle-audio/00005087-00000024.wav",
+      "bytes": 387884,
+      "sha256": "560c61a5c0a2a8346d90d45fce614e2d5c39d255746713445bf79bc65a9ab27a"
+    },
+    {
+      "path": "tts-c1/oracle-audio/00005088-00000045.wav",
+      "bytes": 299564,
+      "sha256": "6404d3f79ca0839718652e8f5ddcc28d49e037683915b57e481339c34293b323"
+    },
+    {
+      "path": "tts-c1/oracle-audio/00005100-00000067.wav",
+      "bytes": 245804,
+      "sha256": "3e903da064d2c913c3ab27546a4c0d0f2e566e9a35e4d0bc6435277946a941ff"
+    },
+    {
+      "path": "tts-c1/oracle-audio/00005100-00000098.wav",
+      "bytes": 334124,
+      "sha256": "df530dff19b708d36cb30498ae6c545211d4e665b4be1c9c03acd7787f29bda7"
+    },
+    {
+      "path": "tts-c1/oracle-audio/00005106-00000078.wav",
+      "bytes": 353324,
+      "sha256": "19cb312a13d52f212e3e4cc2a675eb069876d3f4e145820aabe23ed0f4b5e7ce"
+    },
+    {
+      "path": "tts-c1/oracle-audio/00005107-00000046.wav",
+      "bytes": 303404,
+      "sha256": "f420ce687acbb7da35d30f63ff5ee039b438aab618553bc27bf546707160a5d9"
+    },
+    {
+      "path": "tts-c1/oracle-audio/00005109-00000070.wav",
+      "bytes": 299564,
+      "sha256": "50a76e063567a2e43de634a78fdd9323df706e658033f2e61d0c0a23b6cbbd99"
+    },
+    {
+      "path": "tts-c1/oracle-audio/00005112-00000001.wav",
+      "bytes": 276524,
+      "sha256": "a10ef65172d7fac46ddbccec48bcc06231f0fe7a5a8cddf5780ffdd9684c0c5d"
+    },
+    {
+      "path": "tts-c1/oracle-audio/00005117-00000044.wav",
+      "bytes": 307244,
+      "sha256": "ae843f18244cf76d5aae0c6f7daf67d38a4e60d7cce5c43b949165fb3111e480"
+    },
+    {
+      "path": "tts-c1/oracle-audio/00005119-00000050.wav",
+      "bytes": 280364,
+      "sha256": "0db9c31b4ecce9e3974886fd3103154063a6aba4cf2c69218136236b2ff31527"
+    },
+    {
+      "path": "tts-c1/oracle-audio/00005125-00000102.wav",
+      "bytes": 268844,
+      "sha256": "757c153de2fc5c42e30fb3c6a419a0bec98748ea98fa5e2c5604347ae650ae56"
+    },
+    {
+      "path": "tts-c1/oracle-audio/00005134-00000004.wav",
+      "bytes": 261164,
+      "sha256": "9290a0faaf6922cef759f6691f3abd01aae839ef8ed4af0a2c4763a3e35ee23b"
+    },
+    {
+      "path": "tts-c1/oracle-audio/00005146-00000058.wav",
+      "bytes": 314924,
+      "sha256": "6b61fff18f8c56a17622bda46676ea64dca70b90005bec963136599cacdacbc6"
+    },
+    {
+      "path": "tts-c1/oracle-audio/00005153-00000091.wav",
+      "bytes": 322604,
+      "sha256": "5e961e153fb508ff5317b9136a2aceb6e8a66c555de78ad45fc0c7b822b5ffb1"
+    },
+    {
+      "path": "tts-c1/oracle-audio/00005157-00000003.wav",
+      "bytes": 295724,
+      "sha256": "14fbbabc237856a897aa3daa4586ada65c09837956c75ce02d9869591ecbf38a"
+    },
+    {
+      "path": "tts-c1/oracle-audio/00005159-00000031.wav",
+      "bytes": 180524,
+      "sha256": "21d42c5104c5e455751351835ada9867dc0344035dba9f1be3391ba8fb68e378"
+    },
+    {
+      "path": "tts-c1/oracle-audio/00005160-00000078.wav",
+      "bytes": 303404,
+      "sha256": "915827dd5e45df8d8e9d8ed98ba9c50dc92ad8d391e984fa882fe54f646bc8b4"
+    },
+    {
+      "path": "tts-c1/oracle-audio/00005162-00000074.wav",
+      "bytes": 291884,
+      "sha256": "f15dc385d5cea2b3880dee6c33e78d6ec3759dfb4194fc0207569599d691a879"
+    },
+    {
+      "path": "tts-c1/oracle-audio/00005166-00000062.wav",
+      "bytes": 218924,
+      "sha256": "ce3ed0ac364cb2b68ad5f59030abc83e1ecddb661890691fb22783b736006708"
+    },
+    {
+      "path": "tts-c1/oracle-audio/00005181-00000072.wav",
+      "bytes": 433964,
+      "sha256": "c6f2078ce014dd42cc44813b96e2be67cc7293e42e31d4285e71f1920c3b5a7d"
+    },
+    {
+      "path": "tts-c1/oracle-audio/00005186-00000044.wav",
+      "bytes": 268844,
+      "sha256": "73c9e92e5fe328b2646646622a881319060d879fd3189e797d66f949307491a1"
+    },
+    {
+      "path": "tts-c1/oracle-audio/00005186-00000058.wav",
+      "bytes": 326444,
+      "sha256": "691ed8f836be430fd64488913403552341451dcbb67381c5412a7f4cabd09720"
+    },
+    {
+      "path": "tts-c1/oracle-audio/00005193-00000032.wav",
+      "bytes": 357164,
+      "sha256": "0409ae7b26c95c737bb2fabe31cc2d66d8eb16db349477f8bb7c2db218377378"
+    },
+    {
+      "path": "tts-c1/oracle-audio/00005208-00000090.wav",
+      "bytes": 314924,
+      "sha256": "31bafcfc0fc085b284e567e100440f325355be3b0632d4d8e789726029203f37"
+    },
+    {
+      "path": "tts-c1/oracle-audio/00005210-00000018.wav",
+      "bytes": 307244,
+      "sha256": "d9802e4589b931062117907cb90b43b05461af3f529ee159126f99c990fa3fa4"
+    },
+    {
+      "path": "tts-c1/oracle-audio/00005211-00000031.wav",
+      "bytes": 257324,
+      "sha256": "498282a6c0d486d0577fa97e36f6fd48088f10c54f86b68856c4e803f64e730b"
+    },
+    {
+      "path": "tts-c1/oracle-audio/00005213-00000082.wav",
+      "bytes": 353324,
+      "sha256": "22e4e86c2b79981488dc08d1685356910c1b22634803a564b005d1aaee892a53"
+    },
+    {
+      "path": "tts-c1/oracle-audio/00005214-00000018.wav",
+      "bytes": 257324,
+      "sha256": "ce202019a369c6eb96dafad57ff9e933713a1b9e6561464d0dcffb3ae4b49a8c"
+    },
+    {
+      "path": "tts-c1/oracle-audio/00005222-00000054.wav",
+      "bytes": 241964,
+      "sha256": "833a8a8fb2c74b2076b6ea7eb33b00e8b4996eb42e4ea0b0305a471e1bfe8f2c"
+    },
+    {
+      "path": "tts-c1/oracle-audio/00005224-00000112.wav",
+      "bytes": 203564,
+      "sha256": "becb198bc6c08bf082eb1afd81f6537c9c189c8a065357d247ec1994985251a7"
+    },
+    {
+      "path": "tts-c1/oracle-audio/00005234-00000037.wav",
+      "bytes": 326444,
+      "sha256": "62e7b438f847bb9e34db56ee0478e0e7374ddfcd641797a96b5dbd5698b7526f"
+    },
+    {
+      "path": "tts-c1/oracle-audio/00005239-00000076.wav",
+      "bytes": 280364,
+      "sha256": "422eb0685285d5968de435080dfedf138971c973ef1fae8e1c2768cbc50de9be"
+    },
+    {
+      "path": "tts-c1/oracle-audio/00005241-00000105.wav",
+      "bytes": 303404,
+      "sha256": "9fd615b84ce223d679cc827b0b4be12f337f01e4ebb31ff0fce226c3aca434fd"
+    },
+    {
+      "path": "tts-c1/oracle-audio/00005244-00000051.wav",
+      "bytes": 318764,
+      "sha256": "406693098ae57ba7727e0a959b4d298200595f7947b17ee661508d0d8420d5ff"
+    },
+    {
+      "path": "tts-c1/oracle-audio/00005246-00000029.wav",
+      "bytes": 238124,
+      "sha256": "6e9410e2ddf6c74495c0930c73d4f414b497503bc62fe4cbf2b1c9add6be9cc0"
+    },
+    {
+      "path": "tts-c1/oracle-audio/00005255-00000032.wav",
+      "bytes": 337964,
+      "sha256": "5574c7cbeaf59e276f8b4383fb290d5136d501d9ca0b0065bdabdfa387462bd7"
+    },
+    {
+      "path": "tts-c1/oracle-audio/00005261-00000060.wav",
+      "bytes": 218924,
+      "sha256": "01c9ece11dfbd45d3c4d3b5185fa781b0d69eae1f53af33fc3eb4aa80da06854"
+    },
+    {
+      "path": "tts-c1/oracle-audio/00005265-00000018.wav",
+      "bytes": 265004,
+      "sha256": "2c6e92b5c76bf4eb5f26ac037bde4fe167e7ded6e60896e812d37d4098a6e706"
+    },
+    {
+      "path": "tts-c1/oracle-audio/00005269-00000018.wav",
+      "bytes": 288044,
+      "sha256": "06699e7f979026977e331829d4779951112984d841a3d3562a4e77e9fb731b16"
+    },
+    {
+      "path": "tts-c1/oracle-audio/00005275-00000071.wav",
+      "bytes": 188204,
+      "sha256": "33c532f9b18012891c5947164833b4e1f939699d4547bff2338c6310df4695f0"
+    },
+    {
+      "path": "tts-c1/oracle-audio/00005276-00000009.wav",
+      "bytes": 253484,
+      "sha256": "1e85b406ad0cba4f03509123fb8a96360867fe17a2715eec76856cb8337bac2c"
+    },
+    {
+      "path": "tts-c1/oracle-audio/00005280-00000055.wav",
+      "bytes": 265004,
+      "sha256": "d239f03a6772552fae463e6437dd9b7d47a404b19d6cb6558ae942f6f1570ca0"
+    },
+    {
+      "path": "tts-c1/oracle-audio/00005283-00000055.wav",
+      "bytes": 284204,
+      "sha256": "40c9c3508a2036c01070767c959d1d36ce1266f4dcc2dc7c6f8af7711aff27e4"
+    },
+    {
+      "path": "tts-c1/oracle-audio/00005301-00000021.wav",
+      "bytes": 226604,
+      "sha256": "cf60308323387243c1f1a7a46994e2753fc11f45c9070b4cdb223bc781bc6abc"
+    },
+    {
+      "path": "tts-c1/oracle-audio/00005314-00000083.wav",
+      "bytes": 249644,
+      "sha256": "14ebc24d7eb2385abcf7a137fa30a76d1a6b1f6811b6c9567200f95c04529899"
+    },
+    {
+      "path": "tts-c1/oracle-audio/00005315-00000030.wav",
+      "bytes": 238124,
+      "sha256": "0f86d5a86c1178e833c6220ed1863f710eff35169e5c2b8d912557cf9df2e213"
+    },
+    {
+      "path": "tts-c1/oracle-audio/00005316-00000069.wav",
+      "bytes": 284204,
+      "sha256": "7dccf0da1fb4493862b62140f6a16b3af72134369134532fb6102c7fb0a83d31"
+    },
+    {
+      "path": "tts-c1/oracle-audio/00005318-00000078.wav",
+      "bytes": 218924,
+      "sha256": "6b6dcb8b290520597a5239f951b994c1108ecbeac526d6f65b6bb1f8549fdcb6"
+    },
+    {
+      "path": "tts-c1/oracle-audio/00005332-00000032.wav",
+      "bytes": 265004,
+      "sha256": "fe45f55fc23e1ceeea14eaafccf734a8ebc7ed3c4816563666151ca12a9386c0"
+    },
+    {
+      "path": "tts-c1/oracle-audio/00005340-00000005.wav",
+      "bytes": 318764,
+      "sha256": "de2e546351b84bab10f59fa1aae9bd048e65706c3e2983a4b12fc32eeebf7358"
+    },
+    {
+      "path": "tts-c1/oracle-audio/00005345-00000058.wav",
+      "bytes": 299564,
+      "sha256": "aa641f8bc30175503fad05e4b8dc5c38b50015bc7709bc79902e45099019a994"
+    },
+    {
+      "path": "tts-c1/oracle-audio/00005354-00000007.wav",
+      "bytes": 326444,
+      "sha256": "68267e7ceefcd8a0e57a4b4760484b2cd6be84c151575a8a0a719282eccaac71"
+    },
+    {
+      "path": "tts-c1/oracle-audio/00005360-00000005.wav",
+      "bytes": 238124,
+      "sha256": "fc5deb4af5629998edb04060e3efdfb0247b15a7a53c29d65e332703e8d77f7f"
+    },
+    {
+      "path": "tts-c1/oracle-audio/00005369-00000019.wav",
+      "bytes": 288044,
+      "sha256": "355dd90f794fa74a534f43b097bb38c25b1fb2cbe39e6a4fc01f9db14b55beec"
+    },
+    {
+      "path": "tts-c1/oracle-audio/00005378-00000051.wav",
+      "bytes": 253484,
+      "sha256": "dd249d58bc946e1b012ed77aece66ccaf063aa4273138a8f74629b27f10748d7"
+    },
+    {
+      "path": "tts-c1/oracle-audio/00005378-00000116.wav",
+      "bytes": 199724,
+      "sha256": "ed166f04d8286563eb8e717af3fa51f4a570cd7fc7b18510886b72ecadf113b0"
+    },
+    {
+      "path": "tts-c1/oracle-audio/00005379-00000109.wav",
+      "bytes": 418604,
+      "sha256": "02b53f9145560ec0a963627bc367878cc5d20087c1d961c974d48ea895a29b77"
+    },
+    {
+      "path": "tts-c1/oracle-audio/00005385-00000049.wav",
+      "bytes": 268844,
+      "sha256": "b3bbe2e6ef3abd99705bd613b1f0a90c290dead62dc77969840e61a6aa99dde0"
+    },
+    {
+      "path": "tts-c1/oracle-audio/00005390-00000084.wav",
+      "bytes": 211244,
+      "sha256": "844e6cab9207bc48e6406fd0a9283770c2a0a89ab7e2ad0362272ac73be20b5f"
+    },
+    {
+      "path": "tts-c1/oracle-audio/00005400-00000103.wav",
+      "bytes": 288044,
+      "sha256": "d3440a376172a6f4243c3a8e7594f65154223ddcb39db56f9aa31c5fd6c53ed2"
+    },
+    {
+      "path": "tts-c1/oracle-audio/00005401-00000016.wav",
+      "bytes": 284204,
+      "sha256": "a523df543d30048e856a88b5df4238ee132edb45ce18441e6bd10e2f75b5a0ea"
+    },
+    {
+      "path": "tts-c1/oracle-audio/00005411-00000040.wav",
+      "bytes": 272684,
+      "sha256": "e17a5b911a5e52c8801028d3c1b9935058a3f64b9b87ee915638a858abcd16f4"
+    },
+    {
+      "path": "tts-c1/oracle-audio/00005413-00000031.wav",
+      "bytes": 288044,
+      "sha256": "125fd8a9c71979ea8b69ead93ee5e64a7907d44267cfcb6a6c0261fc2f12a6d5"
+    },
+    {
+      "path": "tts-c1/oracle-audio/00005413-00000064.wav",
+      "bytes": 280364,
+      "sha256": "83b01f57fdf23c48e9c7f3fa2eab47388b89c52b2b147121bf42613bf5564538"
+    },
+    {
+      "path": "tts-c1/oracle-audio/00005421-00000043.wav",
+      "bytes": 303404,
+      "sha256": "ec58ee71dd54cf1e6b1651462f1d3e68c6e705f48ac5dded72e776a8253c6f62"
+    },
+    {
+      "path": "tts-c1/oracle-audio/00005428-00000097.wav",
+      "bytes": 218924,
+      "sha256": "a4b5b6dca2e7605eba35992e42142923bd2e47530a17c48a0c5f4f9abeee5840"
+    },
+    {
+      "path": "tts-c1/oracle-audio/00005445-00000063.wav",
+      "bytes": 245804,
+      "sha256": "e87f6642dbcb7bfa37c537ac844768ce085cececbcc7e68478ba0906b5d4d72e"
+    },
+    {
+      "path": "tts-c1/oracle-audio/00005447-00000084.wav",
+      "bytes": 326444,
+      "sha256": "7767f57b4b9ba2201555ea396b2d5e96fdd28a8da188ded8bd8df78977fd5fbc"
+    },
+    {
+      "path": "tts-c1/oracle-audio/00005457-00000077.wav",
+      "bytes": 249644,
+      "sha256": "4200a6ebdb9521c4eb8161b55cb642c024d712b2a15cd4ba8aff572ccb345f2f"
+    },
+    {
+      "path": "tts-c1/oracle-audio/00005462-00000074.wav",
+      "bytes": 238124,
+      "sha256": "ef91097d1e8812c7b5970a08b98678c52b3b8b84f6bdef46e39c0d376c77394d"
+    },
+    {
+      "path": "tts-c1/oracle-audio/00005474-00000083.wav",
+      "bytes": 314924,
+      "sha256": "cda954567c9eb0ee6b5ef8a925e5da1c33bfe50089b3bfdabc94437078fb629e"
+    },
+    {
+      "path": "tts-c1/oracle-audio/00005481-00000044.wav",
+      "bytes": 345644,
+      "sha256": "6368270315c17534994c1e06b866811084988738deb5e9f7fbceacb14c729f9a"
+    },
+    {
+      "path": "tts-c1/oracle-audio/00005481-00000081.wav",
+      "bytes": 307244,
+      "sha256": "a3f7742e7205fc897f58bd1ee57fe500ea646c3a5262e228118538929189f883"
+    },
+    {
+      "path": "tts-c1/oracle-audio/00005493-00000034.wav",
+      "bytes": 311084,
+      "sha256": "347cc94d5d95c0c6f1cdffe1b395e375903c74998111fd1a9e09b80a48d11598"
+    },
+    {
+      "path": "tts-c1/oracle-audio/00005497-00000083.wav",
+      "bytes": 303404,
+      "sha256": "15527c4d1624c7e06527b6f2f73cd4afce0c1fc95c5e4cf10dab6402551e9197"
+    },
+    {
+      "path": "tts-c1/oracle-audio/00005519-00000035.wav",
+      "bytes": 314924,
+      "sha256": "905b8c79f0a719a2cd8f162f5c51c7c048a4d489592565db05b68f18839cbff0"
+    },
+    {
+      "path": "tts-c1/oracle-audio/00005524-00000008.wav",
+      "bytes": 280364,
+      "sha256": "a0b574bee15a3b1266d4992ea2fd0ff6e53d3066d3a880773a9f3e04457b1dd1"
+    },
+    {
+      "path": "tts-c1/oracle-audio/00005543-00000053.wav",
+      "bytes": 334124,
+      "sha256": "03c654c5ab676506aa7cb4eb3605af839862c95bf51b86bc80654c43523ee282"
+    },
+    {
+      "path": "tts-c1/oracle-audio/00012033-00000049.wav",
+      "bytes": 215084,
+      "sha256": "e4be46ead721e7426008020940f9ce484f856ef5306ffa9f977115a2623b46d7"
+    },
+    {
+      "path": "tts-c1/oracle-audio/00012279-00000123.wav",
+      "bytes": 238124,
+      "sha256": "53f38bb9a6b1560bc9a991bc516b18a4aa0fc6e008eb5716ccaeae8b9f82bd40"
+    },
+    {
+      "path": "tts-c1/oracle-audio/00013044-00000102.wav",
+      "bytes": 334124,
+      "sha256": "916ef873f71245e9f4e8b9c2cdc84ef8ac5416e8d098e772d0013ee03b142b86"
+    },
+    {
+      "path": "tts-c1/oracle-audio/00013124-00000063.wav",
+      "bytes": 249644,
+      "sha256": "735a17eb2558a94f12e1418b2ed7baa4c4fc9d8e0356e8a584f4d0fa61bc0a0a"
+    },
+    {
+      "path": "tts-c1/oracle-audio/00013281-00000731.wav",
+      "bytes": 176684,
+      "sha256": "943fb9ba8418b28af6df0af6a088fca449ead43fc5a4935919df942e8b224a90"
+    },
+    {
+      "path": "tts-c1/oracle-audio/00013317-00000006.wav",
+      "bytes": 322604,
+      "sha256": "1a4d9c977bb4be0077d1772650b2a49f9101f6abb193cb356fe027bd815f0f35"
+    },
+    {
+      "path": "tts-c1/oracle-audio/00013317-00000648.wav",
+      "bytes": 318764,
+      "sha256": "250f64de7560bccdb020b34d39576e2a2718299222c2a7da690c24c50317cab2"
+    },
+    {
+      "path": "tts-c1/oracle-audio/00013364-00000012.wav",
+      "bytes": 268844,
+      "sha256": "aa99d2da079585cceb2ef3e2e286fb8a032733c60a453d0848683782ef06d452"
+    },
+    {
+      "path": "tts-c1/oracle-audio/00013375-00000021.wav",
+      "bytes": 280364,
+      "sha256": "db6a334641e84572d846ee38197a267993c3a9def5cc01bfcc724060fa7f0b8b"
+    },
+    {
+      "path": "tts-c1/oracle-audio/00013783-00000039.wav",
+      "bytes": 353324,
+      "sha256": "da4d1d31ccec586974b878983460a1c3a889d5dcc696a762d8b91d16dffb041f"
+    },
+    {
+      "path": "tts-c1/oracle-audio/00107970-00000648.wav",
+      "bytes": 318764,
+      "sha256": "088a1af221359f5d6df546a754c6234766567baa0a385f99f47d2e626efc9d5f"
+    },
+    {
+      "path": "tts-c1/oracle-audio/00108373-00000021.wav",
+      "bytes": 238124,
+      "sha256": "2f25451c98b73c0bd8dfc97aa3d457edf90bd263e5b51f5fa9b800ee88e9def9"
+    },
+    {
+      "path": "tts-c1/oracle-audio/00110690-00000532.wav",
+      "bytes": 234284,
+      "sha256": "fd16c7cf9cc9a3d4fd85c3375109c44017d750ac433eb516ad47c6962cfa50fa"
+    },
+    {
+      "path": "tts-c1/oracle-audio/00111778-00000019.wav",
+      "bytes": 211244,
+      "sha256": "dc42b0276aa1f38ea84ec09b079fdd1e529e36acd3bf390c30428cb42ab8d7f4"
+    },
+    {
+      "path": "tts-c1/oracle-audio/00122028-00000040.wav",
+      "bytes": 218924,
+      "sha256": "b7b36a4e74ae1f058b3e7ce74b343f588666c3817e0420ffc6bc92fd2c7ad387"
+    },
+    {
+      "path": "tts-c1/oracle-audio/10002309-00000033.wav",
+      "bytes": 192044,
+      "sha256": "9f0221671d64c91f5985eb0d23483b284e289e94beedc36c4ae48ab503f8e57c"
+    },
+    {
+      "path": "tts-c1/oracle-audio/10002394-00000011.wav",
+      "bytes": 341804,
+      "sha256": "436ff9d48ac868088aef7557574e2587e32e41a2ab8fd9b4382983ea53c0c68f"
+    },
+    {
+      "path": "tts-c1/oracle-audio/10002536-00000061.wav",
+      "bytes": 280364,
+      "sha256": "3bb51313e8a59299eea44dceac45f22a1a96b66104ad6b2318370cf36d186023"
+    },
+    {
+      "path": "tts-c1/oracle-audio/10002753-00000069.wav",
+      "bytes": 303404,
+      "sha256": "6d8eb4672d5e585c842d263535c5df929c0c5bd4481b98b4b77f0ef4efcc128e"
+    },
+    {
+      "path": "tts-c1/oracle-audio/10002756-00000021.wav",
+      "bytes": 288044,
+      "sha256": "6a889028b073dd8d46663b9a5981c8e0be9d5bffdeecf4f66f742632449c68de"
+    },
+    {
+      "path": "tts-c1/oracle-audio/10002830-00000039.wav",
+      "bytes": 345644,
+      "sha256": "ed4f50e33a2e0f8036a0fec9e19224546acdaa5617008ee1eb27b51635068fdf"
+    },
+    {
+      "path": "tts-c1/oracle-audio/10002832-00000056.wav",
+      "bytes": 414764,
+      "sha256": "4faaf23eaaf40ce78fafac22d1cb632b0bc9fe3b9edc27069ca6d051ec36eede"
+    },
+    {
+      "path": "tts-c1/oracle-audio/10002858-00000038.wav",
+      "bytes": 257324,
+      "sha256": "db5ebf25f9958ffcd4815240bfca5c77b5a29f59ce3ad0c35af4221cee431271"
+    },
+    {
+      "path": "tts-c1/oracle-audio/10002895-00000015.wav",
+      "bytes": 222764,
+      "sha256": "cbc3e966e43e0c10155953047201852328d154ec7f8307905e2bb0f8d6cf4daf"
+    },
+    {
+      "path": "tts-c1/oracle-audio/10002899-00000084.wav",
+      "bytes": 361004,
+      "sha256": "dbd37bfe19f228ab0583ddc9390282a181ec96b240d294c9d212ae7d22fe6647"
+    },
+    {
+      "path": "tts-c1/oracle-audio/10003220-00000046.wav",
+      "bytes": 380204,
+      "sha256": "3aab85992f4ae74766b91476c1556a6a9247b99e3d542a51655bf9f7288078a1"
+    },
+    {
+      "path": "tts-c1/oracle-audio/10003277-00000067.wav",
+      "bytes": 330284,
+      "sha256": "29fe274d043f08ce8fd53f6897174f1088869174212707a920c009af8263ea34"
+    },
+    {
+      "path": "tts-c1/oracle-audio/10003502-00000006.wav",
+      "bytes": 311084,
+      "sha256": "1623d6a2a05a62e93b286a7a6230afa2fde3608cfa3685448a60794f91e29a32"
+    },
+    {
+      "path": "tts-c1/oracle-audio/10003610-00000079.wav",
+      "bytes": 303404,
+      "sha256": "ec703f7ff852b61efdd2f6c036bac4a19309b2552354a9b26111791ca934627e"
+    },
+    {
+      "path": "tts-c1/oracle-audio/10003613-00000062.wav",
+      "bytes": 284204,
+      "sha256": "478efb87fdd0a195bf656b76385b401d117c9c1038f8ee4d91f201a6c9492992"
+    },
+    {
+      "path": "tts-c1/oracle-audio/10003649-00000081.wav",
+      "bytes": 330284,
+      "sha256": "95a7c1f1413958ed7e6c47e496b2cd3b37984869399a96c55fb19e1f88c4ecd6"
+    },
+    {
+      "path": "tts-c1/oracle-audio/10003656-00000056.wav",
+      "bytes": 230444,
+      "sha256": "01e3b035639eac82fd770749f8da28ea3a5886e81a9a409f72aa8e1b62bd718b"
+    },
+    {
+      "path": "tts-c1/oracle-audio/10004126-00000109.wav",
+      "bytes": 272684,
+      "sha256": "3fc9214fe46e924f9ffc179e1d8d80a3cbeee2aeba7483f9b4a8c009b70afce6"
+    },
+    {
+      "path": "tts-c1/oracle-audio/10004345-00000020.wav",
+      "bytes": 245804,
+      "sha256": "c00df1ef3dc3415c2ba02ca84347ff7c73bc4de9c1cb92df14aeb708aa76e5e2"
+    },
+    {
+      "path": "tts-c1/oracle-audio/10004360-00000048.wav",
+      "bytes": 226604,
+      "sha256": "0193dd3cc135077b6b01701f905399f63cb2383ac853ffd40ff34e1c92b37a13"
+    },
+    {
+      "path": "tts-c1/oracle-audio/10004383-00000079.wav",
+      "bytes": 349484,
+      "sha256": "9d564162e23f49dd9225debd1eb706b79a9660035443b148b4e45fc8a3d55122"
+    },
+    {
+      "path": "tts-c1/oracle-audio/10004414-00000049.wav",
+      "bytes": 245804,
+      "sha256": "acbcd984955339247bd284d0e4b03b7e42f681be749ac03109b39ee8207dd8a9"
+    },
+    {
+      "path": "tts-c1/oracle-audio/10004471-00000044.wav",
+      "bytes": 483884,
+      "sha256": "3c3f29051ddfd046872946beb9ff7e01f4fe8dd875d4e55917b8eafdd32f5a01"
+    },
+    {
+      "path": "tts-c1/oracle-audio/10004481-00000009.wav",
+      "bytes": 207404,
+      "sha256": "d8c40832c506ec4c7256e958814491f673b265a5e204c617af37c471f8270e01"
+    }
+  ],
+  "total_bytes": 101126007
+}

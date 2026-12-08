@@ -58,6 +58,9 @@ _GPQA_NUM_QUESTIONS = 198
 _LONGBENCH_NUM_QUESTIONS = 100
 _LONGBENCH_PARALLEL = 4
 _LONGBENCH_MAX_TOKENS = 4096
+# Matches verify/tts/tts_c1_eval.py: 24 kHz, 16-bit mono raw PCM (48000 bytes/s).
+_TTS_PCM_SAMPLE_RATE = 24000
+_TTS_PCM_BYTES_PER_SEC = 48000
 # Runtime injects the allocated head service port via HARBOR_SERVICE_PORT.
 _SERVICE_PORT_ENV = "HARBOR_SERVICE_PORT"
 
@@ -82,6 +85,9 @@ def render_from_config(cfg: dict[str, Any]) -> str | None:
 
 def build_context(cfg: dict[str, Any]) -> dict[str, Any]:
     vc = cfg["verifier"]["scoring"]
+    if vc["gate"]["kind"] == "tts-c1-wer" or "tts_benchmark" in vc:
+        from verify.resources import payload_module
+        payload_module("tts_c1_protocol.py").validate(vc)
     env = cfg["environment"]
     # Topology and accelerator specs come from platform-agnostic environment declarations.
     nodes = int(env.get("nodes", 1))
@@ -110,6 +116,9 @@ def build_context(cfg: dict[str, Any]) -> dict[str, Any]:
     gate_kind = gate["kind"]
     has_rollout = vc.get("agentic_rollout") is not None
     has_video = vc.get("video_benchmark") is not None
+    has_action = vc.get("action_benchmark") is not None
+    has_realtime = vc.get("realtime_video_benchmark") is not None
+    has_tts = vc.get("tts_benchmark") is not None
     bench = vc.get("bench_serving") or {}
     perf_is_window = "window_duration_sec" in bench
     arrival_mode = bench.get("arrival_mode", "trace")
@@ -124,7 +133,7 @@ def build_context(cfg: dict[str, Any]) -> dict[str, Any]:
         raise ValueError("arrival scheduling must be set by bench_serving.arrival_mode, not extra_args")
     bench_extra = _pairs(bench.get("extra_args", []))
     perf_is_replay = (
-        not has_rollout and not has_video
+        not has_rollout and not has_video and not has_action and not has_realtime and not has_tts
         and bench.get("dataset_name") == "mooncake"
     )
 
@@ -192,11 +201,17 @@ def build_context(cfg: dict[str, Any]) -> dict[str, Any]:
         # ---- Evaluation mode flags (mutually exclusive) ----
         "has_rollout": has_rollout,
         "perf_is_video": has_video,
+        "perf_is_action": has_action,
+        "perf_is_realtime": has_realtime,
+        "perf_is_tts": has_tts,
         "perf_is_replay": perf_is_replay,
         "perf_is_window": perf_is_window,
         "bench_arrival_mode": arrival_mode,
         "perf_is_bench": not has_rollout
         and not has_video
+        and not has_action
+        and not has_realtime
+        and not has_tts
         and not perf_is_replay,
         # ---- Asset mount paths ----
         "mounts": {
@@ -307,6 +322,19 @@ def build_context(cfg: dict[str, Any]) -> dict[str, Any]:
                 "audio_codec": _codec(quality["expected_audio_codec"]),
                 "audio_flow_shift": _trim_float(request["extra_params"]["audio_flow_shift"]),
             }
+    if has_tts:
+        tts = vc["tts_benchmark"]
+        baseline_extra = vc["performance_baseline"].get("extra") or {}
+        derived["tts"] = {
+            "sample_rate": _TTS_PCM_SAMPLE_RATE,
+            "sample_khz": _TTS_PCM_SAMPLE_RATE // 1000,
+            "bytes_per_sec": _TTS_PCM_BYTES_PER_SEC,
+            "request_json": json.dumps(tts["request"], ensure_ascii=False, sort_keys=True),
+            "max_pcm_bytes": int(tts["max_audio_sec"]) * _TTS_PCM_BYTES_PER_SEC,
+            "reference_audio_seconds": baseline_extra.get("reference_audio_seconds"),
+            "wall_time_sec": baseline_extra.get("wall_time_sec"),
+            "baseline_wer_percent": baseline_extra.get("wer_percent"),
+        }
 
 
     return {**cfg, "metadata": metadata, "derived": derived}
@@ -400,7 +428,7 @@ def _exec_clause(nodes: int) -> str:
         workers = ", ".join(f"worker-{i}" for i in range(nodes - 1))
         return (
             f"The same script must run on head and {workers}, determining "
-            "`node-rank` automatically from `MY_POD_NAME`."
+            "`node-rank` automatically from `HARBOR_SERVE_RANK`."
         )
     return "Run on a single node without relying on orchestration information other than `MY_POD_NAME`."
 
@@ -485,6 +513,9 @@ def _gate_name(kind: str) -> str:
         "gpqa-diamond-openai-chat": "GPQA",
         "longbench-v2-openai-chat": "LongBench v2",
         "video-reference": "reference-video",
+        "action-reference": "reference-action",
+        "realtime-video-reference": "reference-session",
+        "tts-c1-wer": "Chinese speech consistency",
     }[kind]
 
 
@@ -496,6 +527,9 @@ def _gate_data_label(kind: str) -> str:
         "gpqa-diamond-openai-chat": "GPQA diamond data",
         "longbench-v2-openai-chat": "LongBench v2 data",
         "video-reference": "BF16 reference video",
+        "action-reference": "Reference observations/actions",
+        "realtime-video-reference": "Reference session frames",
+        "tts-c1-wer": "Frozen Chinese evaluation manifest (evaluator-only)",
     }[kind]
 
 

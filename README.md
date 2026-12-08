@@ -7,10 +7,10 @@
 
 **A benchmark for evaluating coding agents on inference optimization.**
 
-RSIBench-Infra (Lite) evaluates changes to SGLang, vLLM, and vLLM-Omni while preserving
-model precision, correctness, and fixed evaluation workloads. Agents submit an
+RSIBench-Infra evaluates changes to SGLang, vLLM, vLLM-Omni, and TensorRT-LLM while
+preserving model precision, correctness, and fixed evaluation workloads. Agents submit an
 OCI filesystem layer, which a trusted verifier evaluates in isolated environments
-on [Modal](https://modal.com/docs). The framework builds on
+on [Modal](https://modal.com/docs) or standalone Docker/Kubernetes GPU clusters. The framework builds on
 [Harbor](https://github.com/laude-institute/harbor).
 
 [Project page](https://rsibench-infra.github.io/) ·
@@ -41,6 +41,28 @@ Task definitions pin the workload, model revisions, images, correctness gates,
 and input manifests. All baseline measurements passed correctness checks;
 compliance judging was not configured for those measurements. Formal agent
 runs require the configured correctness and compliance checks.
+
+### Extended H20 inference tasks (open-source task definitions)
+
+Beyond the five single-H200 Lite tasks, the repository also publishes eight additional
+open-source NVIDIA H20 inference tasks with pinned public container images, Hugging Face
+model manifests, standalone evaluators, and OCI-layer reference solutions (without
+proprietary infrastructure dependencies):
+
+| Task | Hardware | Engine | Gate | H20 baseline | Unit |
+| --- | --- | --- | --- | ---: | --- |
+| [Pi0.5 LIBERO (3.3B)](tasks/infer-pi0p5libero-3p3b) | 1x H20 | SGLang (diffusion VLA) | Reference-action (16 obs) | 2.707846 | action_chunks/s |
+| [Qwen3-TTS 1.7B Base](tasks/infer-qwen3ttsbase-1p7b) | 1x H20 | vLLM-Omni | Chinese WER <= 1.4% (202 cases) | 9.831496 | reference-audio-seconds/s |
+| [MiniMax-H3 FL2VA (64B)](tasks/infer-minimaxh3-64b) | 2x H20 | vLLM-Omni | Reference T2VA (LPIPS + audio) | 202.796861 | videos/hour |
+| [LingBot-World 2.0 (14B)](tasks/infer-lingbotworld2p0-14b) | 8x H20 | SGLang (realtime WS) | Reference-session (16 chunks) | 7.542009 | frames/s |
+| [Inkling 975B NVFP4](tasks/infer-inkling-975b) | 8x H20 | SGLang | LongBench v2 (256k) | 104.370000 | tokens/s |
+| [Nemotron 3 Ultra (550B-A55B NVFP4)](tasks/infer-nemotron3ultra-550a55b) | 8x H20 | TensorRT-LLM | LongBench v2 (256k) | 26.690556 | tokens/s |
+| [GLM-5.3 FP8 (744B)](tasks/infer-glm5p3-744b) | 2x8 H20 | SGLang (TP16) | LongBench v2 (256k) | 113.460833 | tokens/s |
+| [Kimi-K3 MXFP4 (2.8T)](tasks/infer-kimik3-2p8t) | 4x8 H20 | SGLang (TP32) | LongBench v2 (256k) | 26.246667 | tokens/s |
+
+Multi-node tasks (`infer-glm5p3-744b`, `infer-kimik3-2p8t`) use generic environment variables
+(`HARBOR_SERVE_RANK`, `HARBOR_SERVICE_PORT`, `HARBOR_DIST_PORT`, `HARBOR_MASTER_ADDR` / `MASTER_ADDR`)
+so they run on any standard Kubernetes or Slurm multi-node GPU cluster.
 
 ## Leaderboard summary
 

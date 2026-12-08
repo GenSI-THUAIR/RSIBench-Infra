@@ -37,7 +37,16 @@ class PerformanceBaselineSchemaTest(unittest.TestCase):
             scoring = load_yaml(path)["verifier"]["scoring"]
             metadata = validate_performance_baseline(scoring)
             units[metadata["unit"]] = units.get(metadata["unit"], 0) + 1
-        self.assertEqual(units, {"tokens/s": 4, "videos/hour": 1})
+        self.assertEqual(
+            units,
+            {
+                "tokens/s": 8,
+                "videos/hour": 2,
+                "action_chunks/s": 1,
+                "frames/s": 1,
+                "reference-audio-seconds/s": 1,
+            },
+        )
 
 
     def test_build_and_check_reject_invalid_metadata_before_writing(self):

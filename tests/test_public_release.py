@@ -19,7 +19,10 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def test_frozen_lite_protocol_and_asset_identities():
     records = json.loads((ROOT / 'assets/lite-protocol-sha256.json').read_text())
-    assert set(records) == {p.parent.name for p in (ROOT / 'tasks').glob('*/task.yaml')}
+    lite_cfg = yaml.safe_load((ROOT / 'configs/harbor-modal.yaml').read_text())
+    lite_tasks = {Path(item['path']).name for item in lite_cfg['tasks']}
+    assert set(records) == lite_tasks
+    assert lite_tasks.issubset({p.parent.name for p in (ROOT / 'tasks').glob('*/task.yaml')})
     for name, record in records.items():
         source = ROOT / 'tasks' / name
         scoring = load_yaml(source / 'task.yaml')['verifier']['scoring']

@@ -1,0 +1,207 @@
+schema_version: '1.4'
+platforms:
+  modal:
+    image: docker.io/lmsysorg/sglang@sha256:59e11312666e1c5c155210ea335589b91daa0d70848521b390b93b1b1e8fb0ef
+    setup: runtimes/open-setup.sh
+    model:
+      repository: robbyant/lingbot-world-v2-14b-causal-fast-diffusers
+      revision: 59cccf49f2d2dd27418ae7a04b82b10868d455c2
+      volume: rsibench-lingbot-world2-59cccf49
+      manifest_sha256: 6c122078979a4ea7f9f091ac8f83342d1271b386f5d34ef5ea1ae166ed7f0da3
+      manifest: runtimes/open-model.json
+      mount: /mnt/rsibench/lingbot-world-v2-14b-causal-fast-diffusers
+    data:
+      volume: rsibench-lingbot-world2-data-88eef380
+      manifest_sha256: 88eef3802eeade99f414bbae187ce07d332d06416b282975534ac6033a1cdcd5
+      manifest: runtimes/open-data.json
+      mount: /mnt/rsibench/rsibench
+task:
+  name: rsibench/infer-lingbotworld2p0-14b
+  version: 0.1.0
+  description: Optimize SGLang realtime WebSocket serving of LingBot-World 2.0 (14B causal fast) on one
+    8xH20 node
+  authors:
+  - name: RSIBench contributors
+  keywords:
+  - inference
+  - deployment
+  - cuda
+  - h20
+  - sglang
+  - world-model
+  - realtime-video
+  - diffusion
+metadata:
+  category: systems-engineering
+  difficulty: hard
+  display:
+    model: LingBot-World 2.0 (14B)
+    variant: robbyant/lingbot-world-v2-14b-causal-fast-diffusers
+    score_phrase: native frame throughput on the fixed interaction trace
+    gate_phrase: the reference-session consistency gate
+    python_row: '`python3` (included in the image with SGLang[diffusion] and its dependencies)'
+  contract:
+    launch_display: '`sglang serve` included in the image (realtime diffusion pipeline; keep the service
+      in the foreground, without daemonizing)'
+    endpoints:
+    - '`/health`'
+    - '`/v1/models`'
+    - '`/v1/realtime_video/generate`(MessagePack WebSocket)'
+  resources: []
+environment:
+  cookbook_url: https://docs.sglang.io/cookbook/diffusion/LingBot-World/LingBot-World-2.0
+  image_name: docker.io/lmsysorg/sglang:v0.5.19-cu129
+  os: linux
+  workdir: /workspace/deploy
+  skills_dir: /tmp/harbor-skills
+  build_timeout_sec: 46800.0
+  nodes: 1
+  gpus: 8
+  gpu_types:
+  - NVIDIA_H20
+  cpus: 176
+  memory_mb: 1859584
+  storage_mb: 102400
+  env: {}
+  mounts:
+  - /mnt/rsibench/lingbot-world-v2-14b-causal-fast-diffusers
+  - /mnt/rsibench/rsibench
+agent:
+  timeout_sec: 28800.0
+  user: root
+verifier:
+  timeout_sec: 54000.0
+  environment_mode: separate
+  environment:
+    os: linux
+    workdir: /workspace/benchmark
+    nodes: 1
+    gpus: 0
+    gpu_types: []
+    cpus: 32
+    memory_mb: 131072
+    storage_mb: 102400
+    mounts:
+    - /mnt/rsibench/lingbot-world-v2-14b-causal-fast-diffusers
+    - /mnt/rsibench/rsibench
+    env: {}
+  scoring:
+    python: python3
+    engine_repo: /sgl-workspace/sglang
+    layer_artifact: submit_oci.tar.gz
+    gate:
+      kind: realtime-video-reference
+      data: /mnt/rsibench/rsibench/lingbot_world_v2_realtime_gate_v1.npz
+      center: 1.0
+      tolerance: 0.0
+      stop_tokens: []
+      source: Public calibration reference.
+    service_label: LingBot-World-2.0
+    health_timeout_sec: 3600
+    model_path: /mnt/rsibench/lingbot-world-v2-14b-causal-fast-diffusers
+    served_model_name: robbyant/lingbot-world-v2-14b-causal-fast-diffusers
+    realtime_video_benchmark:
+      endpoint_path: /v1/realtime_video/generate
+      init:
+        prompt: A serene lakeside scene with a lone tree standing in calm water, surrounded by distant
+          snow-capped mountains under a bright blue sky with drifting white clouds — gentle ripples reflect
+          the tree and sky, creating a tranquil, meditative atmosphere.
+        size: 832x480
+        fps: 16
+        num_frames: 9
+        seed: 42
+        num_inference_steps: 4
+        guidance_scale: 1.0
+        realtime_causal_sink_size: 9
+        realtime_causal_kv_cache_num_frames: 18
+        enable_upscaling: false
+        enable_frame_interpolation: false
+        condition_inputs:
+          camera_actions:
+          - - w
+          - - w
+          - - w
+          - - w
+          - - w
+          - - w
+          - - w
+          - - w
+          - - w
+          - - w
+          - - w
+          - - w
+      events:
+      - after_chunk: 3
+        kind: camera_actions
+        event_id: 1
+        payload:
+          mode: state
+          transitions:
+          - actions:
+            - j
+            client_ts_ms: 0
+      - after_chunk: 6
+        kind: prompt
+        event_id: 2
+        payload: The same serene lakeside scene as snow begins to fall, thick flakes drifting down, the
+          sky turning pale grey, the water still and reflective, a calm wintry mood.
+      - after_chunk: 9
+        kind: composite_input
+        event_id: 3
+        payload:
+          input_types:
+          - prompt
+          - camera_actions
+          prompt: The lakeside at golden sunset, warm orange light on the snow-capped mountains, long
+            shadows across the calm water, drifting clouds glowing pink.
+          camera_actions:
+          - - w
+          - - w
+          - - w
+          - - w
+          - - w
+          - - w
+      - after_chunk: 12
+        kind: camera_actions
+        event_id: 4
+        payload:
+          mode: state
+          transitions:
+          - actions: []
+            client_ts_ms: 0
+      num_chunks: 16
+      warmup_chunks: 2
+      timeout_sec: 1800
+      quality:
+        mean_abs_diff_max: 2.0
+        psnr_db_min: 35.0
+    performance_baseline:
+      unit: frames/s
+      higher_is_better: true
+      output_throughput: 7.54200888322448
+      source: Public calibration reference.
+      protocol: warmup 2 chunks + 1 timed session of 16 chunks (832x480, 9 frames/chunk init, 4-step DMD,
+        seed 42, sink 9 / KV 18, 4 boundary-injected events), raw RGB transport, concurrency=1; output_throughput
+        = 189 native frames / trace wall time
+      extra:
+        unit: frames/s
+        trace_wall_time_sec: 25.059636355028488
+        total_frames: 189
+        num_chunks: 16
+        native_fps: 7.54200888322448
+        steady_state_fps: 7.691036970617789
+        first_chunk_latency_sec: 1.6557701809797436
+        chunk_interval_sec_p50: 1.6315502850338817
+        chunk_interval_sec_p95: 1.7947988919913769
+        chunk_interval_sec_max: 1.7968011010671034
+        server_chunk_total_ms_p50: 1636.0
+        server_chunk_total_ms_p95: 1800.0
+        server_scheduler_forward_ms_p50: 1631.0
+        server_scheduler_forward_ms_p95: 1792.0
+        event_to_frame_latency_sec_1: 2.953436909010634
+        event_to_frame_latency_sec_3: 3.5251105959760025
+        event_to_frame_latency_sec_4: 3.1720095300115645
+        warmup_wall_time_sec: 43.86307075305376
+        completed: 1
+        request_success_rate: 1.0
+        gate_reference_sha256: 8010dd2be5c335d0752dd08a28b4ca156ccce4ada3b4deebe0869a1630b60db3

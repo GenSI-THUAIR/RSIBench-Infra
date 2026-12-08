@@ -21,7 +21,9 @@ _GROUPS = {
     "inference": "clean_benchmark fixed_window_benchmark run_official_bench vendored_bench_serving",
     "text": "gsm8k_eval gpqa_eval longbench_eval",
     "vision": "mmmu_eval",
-    "video": "video_eval",
+    "video": "video_eval realtime_video_eval",
+    "action": "action_eval",
+    "tts": "tts_c1_protocol tts_c1_eval",
 }
 PAYLOADS = {
     f"{name}.py": f"{domain}/{name}.py"

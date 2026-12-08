@@ -43,7 +43,10 @@ class RuntimeInferVerifier(InferVerifier):
             valid=valid and _accuracy_passes(gate['accuracy'],config.gate_center,config.gate_tolerance,config.gate_comparison)
         elif config.gate_kind == 'video-reference':
             # Video reference receipts bind the full working set; smoke keeps all cases and sampling params.
-            valid=valid and gate['passed'] and perf['completed']==len(gate['cases'])
+            expected_cases = len(gate['cases']) if 'cases' in gate else 1
+            valid=valid and gate['passed'] and perf['completed']==expected_cases
+        elif config.gate_kind in ('action-reference', 'realtime-video-reference', 'tts-c1-wer'):
+            valid=valid and gate['passed']
         else:
             valid=valid and perf['completed']==2 and gate['num_questions']==3 and gate['invalid_rate']==0
         return {f'{self.mode}_complete':int(valid), 'output_throughput':perf['output_throughput'],
@@ -115,7 +118,7 @@ class RuntimeInferVerifier(InferVerifier):
                 'baseline_source':raw['performance_baseline'].get('source'),
                 'baseline_output_throughput':raw['performance_baseline'].get('output_throughput'),
             },indent=2)+'\n')
-        if self.mode=='smoke' and raw['gate']['kind']!='video-reference':
+        if self.mode=='smoke' and raw['gate']['kind'] not in ('video-reference', 'action-reference', 'realtime-video-reference', 'tts-c1-wer'):
             raw['gate']['num_questions']=3
             raw['bench_serving']['num_prompts']=2
             if 'window_duration_sec' in raw['bench_serving']:

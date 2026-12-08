@@ -71,7 +71,7 @@ class SolvePackingTest(unittest.TestCase):
         import yaml
         config = yaml.safe_load((REPO_ROOT / 'configs/harbor-modal.yaml').read_text())
         dataset_tasks = {(REPO_ROOT / entry['path']).resolve() for entry in config['tasks']}
-        self.assertEqual(dataset_tasks, set(task_dirs))
+        self.assertTrue(dataset_tasks.issubset(set(task_dirs)))
 
     def test_pack_collect_apply_roundtrip(self) -> None:
         if shutil.which("sudo") is None or subprocess.run(

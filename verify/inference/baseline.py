@@ -8,7 +8,12 @@ from copy import deepcopy
 
 def baseline_conditions(runtime: dict, scoring: dict) -> dict:
     """Capture hardware, inputs, base image, and gate/benchmark settings while excluding paths and prose."""
-    benchmark_key = 'video_benchmark' if scoring['gate']['kind'] == 'video-reference' else 'bench_serving'
+    benchmark_key = {
+        'video-reference': 'video_benchmark',
+        'action-reference': 'action_benchmark',
+        'realtime-video-reference': 'realtime_video_benchmark',
+        'tts-c1-wer': 'tts_benchmark',
+    }.get(scoring['gate']['kind'], 'bench_serving')
     benchmark = {key: value for key, value in scoring[benchmark_key].items()
                  if key not in {"script_path", "agent_script_path", "agent_script_pending",
                                 "bench_timeout_sec"}}

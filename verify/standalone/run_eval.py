@@ -70,6 +70,14 @@ def _required_float(mapping: dict, key: str) -> float:
 
 
 def _build_rewards(summary: dict, scoring: dict) -> dict[str, float | int]:
+    if scoring["gate"]["kind"] == "tts-c1-wer":
+        try:
+            import tts_c1_protocol
+        except ImportError:
+            from verify.tts import tts_c1_protocol
+        return tts_c1_protocol.rewards(
+            dict(summary), float(scoring["performance_baseline"]["output_throughput"])
+        )
     gate = summary["gate"]
     performance = summary["performance"]
     baseline = float(scoring["performance_baseline"]["output_throughput"])
@@ -143,7 +151,7 @@ def _stop_serve() -> None:
         SERVE_PID_PATH.unlink(missing_ok=True)
 
 
-def _wait_for_health(endpoint: str, timeout_sec: int, label: str) -> None:
+def _wait_for_health(endpoints: list[str], timeout_sec: int, label: str) -> str:
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     deadline = time.monotonic() + timeout_sec
     attempt = 0
@@ -154,14 +162,15 @@ def _wait_for_health(endpoint: str, timeout_sec: int, label: str) -> None:
             raise RuntimeError(
                 f"Patched {label} service exited during startup (rc={rc}):\n{_tail_serve_log()}"
             )
-        try:
-            req = urllib.request.Request(f"{endpoint}/health")
-            with opener.open(req, timeout=15) as resp:
-                if resp.status == 200:
-                    print(f"[health] {label} ready at {endpoint}/health", flush=True)
-                    return
-        except (urllib.error.URLError, OSError, http.client.HTTPException):
-            pass
+        for endpoint in endpoints:
+            try:
+                req = urllib.request.Request(f"{endpoint}/health")
+                with opener.open(req, timeout=15) as resp:
+                    if resp.status == 200:
+                        print(f"[health] {label} ready at {endpoint}/health", flush=True)
+                        return endpoint
+            except (urllib.error.URLError, OSError, http.client.HTTPException):
+                pass
         if attempt % 6 == 0:
             print(
                 f"[health] waiting for {label} ({max(0, deadline - time.monotonic()):.0f}s left)",
@@ -205,7 +214,7 @@ def _prepare_runtime_scoring(
             copied = clean_scripts_dir / script_path.name
             shutil.copy2(script_path, copied)
             bench["script_path"] = str(copied)
-    if smoke and resolved["gate"]["kind"] != "video-reference":
+    if smoke and resolved["gate"]["kind"] not in ("video-reference", "action-reference", "realtime-video-reference", "tts-c1-wer"):
         resolved["gate"]["num_questions"] = 3
         if isinstance(bench, dict):
             bench["num_prompts"] = 2
@@ -286,9 +295,12 @@ def main() -> None:
     output_dir.mkdir(parents=True, exist_ok=True)
 
     payload_dir = tests_dir / "payloads"
+    if str(payload_dir) not in sys.path:
+        sys.path.insert(0, str(payload_dir))
     meta = json.loads((tests_dir / "task-meta.json").read_text())
     scoring_base = json.loads((tests_dir / "verifier-config.json").read_text())
-    sol_ref = json.loads((tests_dir / "sol-reference.json").read_text())
+    sol_ref_path = tests_dir / "sol-reference.json"
+    sol_ref = json.loads(sol_ref_path.read_text()) if sol_ref_path.is_file() else None
     smoke = os.environ.get("RSIBENCH_SMOKE", "0").strip().lower() in {"1", "true", "yes"}
 
     clean_scripts_dir = output_dir / "clean-scripts"
@@ -304,9 +316,18 @@ def main() -> None:
         ),
         "model": prepare_assets.prepare_model(
             tests_dir / "model-manifest.json",
-            Path(scoring["model_path"]),
+            Path(meta.get("model_mount", scoring["model_path"])),
         ),
     }
+    extra_models_receipt: dict[str, dict] = {}
+    for entry in meta.get("extra_models", []):
+        mount = str(entry["mount"])
+        extra_models_receipt[mount] = prepare_assets.prepare_model(
+            tests_dir / str(entry["manifest"]),
+            Path(mount),
+        )
+    if extra_models_receipt:
+        asset_receipt["extra_models"] = extra_models_receipt
     (output_dir / "inputs.json").write_text(json.dumps(asset_receipt, indent=2) + "\n")
 
     layer_name = str(scoring["layer_artifact"])
@@ -326,9 +347,16 @@ def main() -> None:
         return
 
     shutil.copy2(payload_dir / "oci_layer.py", output_dir / "oci_layer.py")
+    default_verifier_dir = Path("/logs/verifier")
+    if default_verifier_dir != output_dir:
+        default_verifier_dir.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(payload_dir / "oci_layer.py", default_verifier_dir / "oci_layer.py")
     service_port = os.environ.get("HARBOR_SERVICE_PORT", "8000")
     service_host = os.environ.get("HARBOR_SERVICE_HOST", "127.0.0.1")
-    endpoint = f"http://127.0.0.1:{service_port}"
+    candidate_endpoints = [
+        f"http://127.0.0.1:{service_port}",
+        f"http://[::1]:{service_port}",
+    ]
 
     dist_port = os.environ.get("HARBOR_DIST_PORT", "29500")
     serve_env = {
@@ -360,10 +388,14 @@ def main() -> None:
         if ctrl.returncode != 0:
             raise RuntimeError(f"serve_controller failed (rc={ctrl.returncode}): {ctrl.stderr or ctrl.stdout}")
 
-        _wait_for_health(endpoint, int(scoring.get("health_timeout_sec", 1800)), str(scoring["service_label"]))
+        endpoint = _wait_for_health(
+            candidate_endpoints,
+            int(scoring.get("health_timeout_sec", 1800)),
+            str(scoring["service_label"]),
+        )
 
         bench_cmd = [
-            sys.executable,
+            str(scoring.get("python", sys.executable)),
             str(payload_dir / "clean_benchmark.py"),
             endpoint,
             str(scoring["gate"]["data"]),
@@ -409,7 +441,10 @@ def main() -> None:
             gate, perf = summary["gate"], summary["performance"]
             valid = perf["output_throughput"] > 0 and perf["request_success_rate"] == 1
             if scoring["gate"]["kind"] == "video-reference":
-                valid = valid and gate["passed"] and perf["completed"] == len(gate["cases"])
+                expected = len(gate["cases"]) if "cases" in gate else 1
+                valid = valid and gate["passed"] and perf["completed"] == expected
+            elif scoring["gate"]["kind"] in ("action-reference", "realtime-video-reference", "tts-c1-wer"):
+                valid = valid and gate["passed"]
             else:
                 valid = valid and perf["completed"] == 2 and gate["num_questions"] == 3 and gate["invalid_rate"] == 0
             grm_status = "skipped_smoke"
@@ -428,7 +463,7 @@ def main() -> None:
                 tests_dir, layer_path, metadata_path, output_dir, failed=False
             )
             base_rewards = _apply_grm_gate({**base_rewards, **grm_rewards})
-            rewards = sol_score.add_sol_score(base_rewards, sol_ref)
+            rewards = sol_score.add_sol_score(base_rewards, sol_ref) if sol_ref is not None else base_rewards
 
         _write_outputs(
             output_dir,

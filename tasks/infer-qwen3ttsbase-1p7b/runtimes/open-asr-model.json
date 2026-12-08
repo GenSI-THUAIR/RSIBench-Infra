@@ -1,0 +1,57 @@
+{
+  "repository": "funasr/paraformer-zh",
+  "revision": "d7811ee3ac581fbcfdeb37c98c6ba674028433dc",
+  "files": [
+    {
+      "path": ".gitattributes",
+      "bytes": 1579,
+      "sha256": "f54782c11efaa25c6ea44f69f1dabc8cfdd954026860c4df545cfc748e9a2909"
+    },
+    {
+      "path": "README.md",
+      "bytes": 3537,
+      "sha256": "513555aa084cc8a00e7bf1c916e659dfa9f70166ce6aaf6fe281c537bd6f1053"
+    },
+    {
+      "path": "am.mvn",
+      "bytes": 11203,
+      "sha256": "29b3c740a2c0cfc6b308126d31d7f265fa2be74f3bb095cd2f143ea970896ae5"
+    },
+    {
+      "path": "config.yaml",
+      "bytes": 2509,
+      "sha256": "bfd424b9f61846aac63591e96fe24d66b35f4643bddcb4b9bb759db8f987ab79"
+    },
+    {
+      "path": "configuration.json",
+      "bytes": 472,
+      "sha256": "b7d2917954fc547e43ad61486a5248596738cf5909907eade11e71c56f446f34"
+    },
+    {
+      "path": "example/asr_example.wav",
+      "bytes": 417742,
+      "sha256": "732f28a4445eb2b656675b946695e59752b7df824d475c4bc531c441f43b30f9"
+    },
+    {
+      "path": "fig/struct.png",
+      "bytes": 49870,
+      "sha256": "bf0244c008d8e49e6c78f1d37820255d4b0690ef6aded9ddbc4afb3a12f0344b"
+    },
+    {
+      "path": "model.pt",
+      "bytes": 880502012,
+      "sha256": "5bba782a5e9196166233b9ab12ba04cadff9ef9212b4ff6153ed9290ff679025"
+    },
+    {
+      "path": "seg_dict",
+      "bytes": 8287834,
+      "sha256": "59a2ef803a3f1648ad03a2e1480db1c1ee0c0d7dc4ef4dbd16cea33944329022"
+    },
+    {
+      "path": "tokens.json",
+      "bytes": 93676,
+      "sha256": "2b20c2b12572d682afff84ce1c8d560f67b8b32a4c1f21567411d141ed352127"
+    }
+  ],
+  "total_bytes": 889370434
+}

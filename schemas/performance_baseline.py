@@ -17,6 +17,9 @@ INFER_UNITS = {
     "longbench-v2-openai-chat": "tokens/s",
     "mmmu-openai-chat": "tokens/s",
     "video-reference": "videos/hour",
+    "action-reference": "action_chunks/s",
+    "realtime-video-reference": "frames/s",
+    "tts-c1-wer": "reference-audio-seconds/s",
 }
 
 

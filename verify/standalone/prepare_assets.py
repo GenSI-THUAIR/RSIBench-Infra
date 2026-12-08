@@ -17,6 +17,7 @@ Environment variables:
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor, as_completed
 import hashlib
 import json
 import os
@@ -46,7 +47,8 @@ def verify_manifest_dir(manifest: dict, directory: Path, *, label: str) -> None:
     files = manifest.get("files")
     if not isinstance(files, list) or not files:
         raise ValueError(f"{label}: manifest has no files")
-    for index, item in enumerate(files, 1):
+
+    def _verify_one(item: dict) -> Path:
         rel = _safe_relative(str(item["path"]))
         target = directory / rel
         if not target.is_file():
@@ -62,8 +64,24 @@ def verify_manifest_dir(manifest: dict, directory: Path, *, label: str) -> None:
             raise ValueError(
                 f"{label}: SHA-256 mismatch for {rel}: expected {item['sha256']}, got {actual_sha}"
             )
-        if index == len(files) or index % 20 == 0:
-            print(f"[{label}] verified {index}/{len(files)}: {rel}", flush=True)
+        return rel
+
+    workers = max(1, min(len(files), int(os.environ.get("RSIBENCH_VERIFY_WORKERS", "8"))))
+    if workers == 1:
+        for index, item in enumerate(files, 1):
+            rel = _verify_one(item)
+            if index == len(files) or index % 20 == 0:
+                print(f"[{label}] verified {index}/{len(files)}: {rel}", flush=True)
+        return
+
+    completed = 0
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        futures = [pool.submit(_verify_one, item) for item in files]
+        for future in as_completed(futures):
+            rel = future.result()
+            completed += 1
+            if completed == len(files) or completed % 20 == 0:
+                print(f"[{label}] verified {completed}/{len(files)}: {rel}", flush=True)
 
 
 def _dir_matches_manifest(manifest: dict, directory: Path) -> bool:

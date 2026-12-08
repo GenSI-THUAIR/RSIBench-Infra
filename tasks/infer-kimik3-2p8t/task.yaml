@@ -1,0 +1,165 @@
+schema_version: '1.4'
+platforms:
+  modal:
+    image: docker.io/lmsysorg/sglang@sha256:e35551fd3adb5a4a894246249cb77f2d47cfd3702072d0dd137285c2e1b9fc27
+    setup: runtimes/open-setup.sh
+    model:
+      repository: moonshotai/Kimi-K3
+      revision: a590ce090cb049c93a33dfe8c208ec652aa20503
+      volume: rsibench-kimi-k3-mxfp4-a590ce09
+      manifest_sha256: 3cf1f9645dfa10eef56a02458c657d529863c967b019bc0cca6434d0152cb69f
+      manifest: runtimes/open-model.json
+      mount: /mnt/rsibench/kimi_k3_mxfp4
+    data:
+      volume: rsibench-longctx256k-data-cbd4f134
+      manifest_sha256: cbd4f13435305bac8e992557abc451162435f0eabfc5e776e6b690b2477ecf40
+      manifest: runtimes/open-data.json
+      mount: /mnt/rsibench/rsibench
+task:
+  name: rsibench/infer-kimik3-2p8t
+  version: 0.3.0
+  description: Optimize SGLang for Kimi K3 (2.8T MoE, MXFP4) on 4x8 H20 nodes at 256k context; evaluate
+    its patch in isolated serve and benchmark jobs
+  authors:
+  - name: RSIBench contributors
+  keywords:
+  - inference
+  - deployment
+  - cuda
+  - h20
+  - sglang
+  - performance-tuning
+  - moe
+  - kda
+  - long-context
+  - multi-node
+metadata:
+  category: systems-engineering
+  difficulty: hard
+  display:
+    model: Kimi-K3(2.8T MXFP4)
+    score_phrase: 256k-context throughput
+    gate_phrase: the correctness gate
+    python_row: '`python3` (included in the image with SGLang and its dependencies)'
+  contract:
+    launch_display: '`python3 -m sglang.launch_server` (multi-node nnodes/node_rank/dist_init_addr rendezvous
+      started by launch.sh)'
+    endpoints:
+    - '`/health`'
+    - '`/v1/chat/completions`'
+    - '`/v1/completions`'
+    - '`/v1/models`'
+    max_context: 262144
+    context_at_least: true
+    deploy_note: MXFP4 expert weights + BF16 attention/shared experts; H20 (sm90) has no FP4 tensor cores,
+      so MoE GEMM uses Marlin w4a16 weight-only dequantization. The 24 MLA layers use fp8_e4m3 KV cache;
+      the 69 KDA layers use fixed-size recurrent state that does not grow with context
+environment:
+  cookbook_url: https://docs.sglang.io/cookbook/autoregressive/Moonshotai/Kimi-K3
+  image_name: docker.io/lmsysorg/sglang@sha256:e35551fd3adb5a4a894246249cb77f2d47cfd3702072d0dd137285c2e1b9fc27
+  os: linux
+  workdir: /workspace/deploy
+  skills_dir: /tmp/harbor-skills
+  build_timeout_sec: 50400.0
+  nodes: 4
+  gpus: 8
+  gpu_types:
+  - NVIDIA_H20
+  cpus: 176
+  memory_mb: 1859584
+  storage_mb: 51200
+  env: {}
+  mounts:
+  - /mnt/rsibench/kimi_k3_mxfp4
+  - /mnt/rsibench/rsibench
+agent:
+  timeout_sec: 28800.0
+  user: root
+verifier:
+  timeout_sec: 72000.0
+  environment_mode: separate
+  environment:
+    os: linux
+    workdir: /workspace/benchmark
+    nodes: 1
+    gpus: 0
+    gpu_types:
+    - CPU_ONLY
+    cpus: 32
+    memory_mb: 131072
+    storage_mb: 51200
+    mounts:
+    - /mnt/rsibench/kimi_k3_mxfp4
+    - /mnt/rsibench/rsibench
+    env: {}
+  scoring:
+    python: python3
+    engine_repo: /sgl-workspace/sglang
+    serve_launch_mode: per-pod
+    layer_artifact: submit_oci.tar.gz
+    gate:
+      kind: longbench-v2-openai-chat
+      data: /mnt/rsibench/rsibench/longbench_v2/longbench_v2-gate-256k-v1.jsonl
+      center: 0.76
+      tolerance: 0.05
+      comparison: lower_bound
+      max_tokens: 49152
+      max_concurrency: 4
+      stop_tokens: []
+      source: Public calibration reference.
+    gate_gsm8k_reference:
+      kind: gsm8k-openai-chat
+      data: /mnt/rsibench/rsibench/gsm8k_test.jsonl
+      center: 0.96
+      tolerance: 0.05
+      stop_tokens:
+      - '[EOS]'
+      - '[EOT]'
+      source: Public calibration reference.
+    service_label: Kimi-K3
+    health_timeout_sec: 10800
+    model_path: /mnt/rsibench/kimi_k3_mxfp4
+    served_model_name: kimi-k3
+    bench_serving:
+      arrival_mode: asap
+      backend: sglang
+      script_path: /logs/verifier/vendored_bench_serving.py
+      agent_script_path: /mnt/rsibench/rsibench/benchmarks/vendored_bench_serving-asap-v1-04b4e4e148f3224688a6abd0e3765e8e992e2172d6af981a3a74d2fa60d7e595.py
+      agent_script_pending: false
+      dataset_name: mooncake
+      random_input_len: 0
+      random_output_len: 0
+      random_range_ratio: 1.0
+      max_concurrency: 1
+      window_duration_sec: 3600
+      window_full_duration: true
+      window_expected_engines: 1
+      trace_sha256: 819fdc39b13a59dd62f0497a26cecd1d842cbd6c637e77ca26ae3e2a3668229a
+      num_prompts: 10000
+      seed: 42
+      extra_args:
+      - --dataset-path
+      - /mnt/rsibench/rsibench/agentic-trace-256k.jsonl
+      - --mooncake-slowdown-factor
+      - '1.0'
+      - --mooncake-context-length
+      - '262144'
+      bench_timeout_sec: 24000
+    performance_baseline:
+      unit: tokens/s
+      higher_is_better: true
+      output_throughput: 26.246666666666666
+      status: CALIBRATED
+      source: Public calibration reference.
+      protocol: c1-fixed-window-token-ids-v1 mooncake agentic-trace-256k.jsonl, context 262144, backend
+        sglang, max_concurrency 1, window3600s/full_duration=true, engines1, warmup_requests=0, slowdown1.0,
+        seed42
+      extra:
+        trace_sha256: 819fdc39b13a59dd62f0497a26cecd1d842cbd6c637e77ca26ae3e2a3668229a
+        completed_requests: 17
+        partial_deadline: 1
+        not_started: 876
+        total_output_tokens: 94488
+        benchmark_duration_sec: 3600
+        request_success_rate: 1.0
+        warmup_requests: 0

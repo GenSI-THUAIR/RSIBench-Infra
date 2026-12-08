@@ -1,0 +1,148 @@
+schema_version: '1.4'
+platforms:
+  modal:
+    image: docker.io/lmsysorg/sglang@sha256:b688781f3ef66522365ec570885a064b6734750ee22f0d32b3ed49aad87fbf90
+    setup: runtimes/open-setup.sh
+    model:
+      repository: lerobot/pi05_libero_base
+      revision: a217bfd3b14673cf2ce597e69997ab21866438dd
+      volume: rsibench-pi05-libero-a217bfd3
+      manifest_sha256: cfbab27954e23b8cf4fe5ff00c9312587d0a2c2dca75fe16cec57a5a83e4ff8e
+      manifest: runtimes/open-model.json
+      mount: /mnt/rsibench/pi05_libero_base
+    data:
+      volume: rsibench-pi05-data-b501ed01
+      manifest_sha256: b501ed019b7f3a2bd102971bad259a676ea7b0045d2111a19c7a6d218b2a2d16
+      manifest: runtimes/open-data.json
+      mount: /mnt/rsibench/rsibench
+task:
+  name: rsibench/infer-pi0p5libero-3p3b
+  version: 0.1.0
+  description: Optimize SGLang multimodal_gen serving of the Pi0.5 VLA policy on a single H20 under a
+    deterministic-noise reference-action gate
+  authors:
+  - name: RSIBench contributors
+  keywords:
+  - inference
+  - deployment
+  - cuda
+  - h20
+  - sglang
+  - vla
+  - robotics
+  - diffusion-policy
+metadata:
+  category: systems-engineering
+  difficulty: hard
+  display:
+    model: π0.5
+    variant: lerobot/pi05_libero_base
+    score_phrase: action-chunk generation throughput
+    gate_phrase: the reference-action consistency gate
+    python_row: '`python3` (included in the image with SGLang[diffusion] and its dependencies)'
+  contract:
+    launch_display: '`sglang serve` included in the image (diffusion pipeline; keep the service in the
+      foreground, without daemonizing)'
+    endpoints:
+    - '`/health`'
+    - '`/v1/actions/generations`'
+    - '`/v1/actions/metadata`'
+  resources: []
+environment:
+  cookbook_url: https://docs.sglang.io/cookbook/vla/OpenPI/Pi0.5
+  image_name: docker.io/lmsysorg/sglang:v0.5.16-cu129
+  os: linux
+  workdir: /workspace/deploy
+  skills_dir: /tmp/harbor-skills
+  build_timeout_sec: 46800.0
+  nodes: 1
+  gpus: 1
+  gpu_types:
+  - NVIDIA_H20
+  cpus: 22
+  memory_mb: 232448
+  storage_mb: 51200
+  env: {}
+  mounts:
+  - /mnt/rsibench/pi05_libero_base
+  - /mnt/rsibench/rsibench
+agent:
+  timeout_sec: 28800.0
+  user: root
+verifier:
+  timeout_sec: 54000.0
+  environment_mode: separate
+  environment:
+    os: linux
+    workdir: /workspace/benchmark
+    nodes: 1
+    gpus: 1
+    gpu_types:
+    - NVIDIA_H20
+    cpus: 22
+    memory_mb: 232448
+    storage_mb: 51200
+    mounts:
+    - /mnt/rsibench/pi05_libero_base
+    - /mnt/rsibench/rsibench
+    env: {}
+  scoring:
+    python: python3
+    engine_repo: /sgl-workspace/sglang
+    layer_artifact: submit_oci.tar.gz
+    gate:
+      kind: action-reference
+      data: /mnt/rsibench/rsibench/pi05_libero_gate_v1.npz
+      center: 1.0
+      tolerance: 0.0
+      stop_tokens: []
+      source: Public calibration reference.
+    service_label: Pi0.5-LIBERO
+    health_timeout_sec: 1800
+    model_path: /mnt/rsibench/pi05_libero_base
+    served_model_name: lerobot/pi05_libero_base
+    action_benchmark:
+      endpoint_path: /v1/actions/generations
+      num_inference_steps: 10
+      sample_size: 16
+      warmup_requests: 2
+      timed_rounds: 3
+      request_timeout_sec: 600
+      quality:
+        max_abs_diff_max: 0.05
+        mean_abs_diff_max: 0.01
+    performance_baseline:
+      unit: action_chunks/s
+      higher_is_better: true
+      output_throughput: 2.7078457221609487
+      source: Public calibration reference.
+      protocol: 16 obs x 3 rounds sequential concurrency=1, prefix_cache=false per-request, 10 denoise
+        steps
+      extra:
+        unit: action_chunks/s
+        action_chunks_per_sec: 2.7078457221609487
+        completed: 48
+        request_success_rate: 1.0
+        benchmark_wall_time_sec: 17.72626837901771
+        latency_sec_mean: 0.3303586381468146
+        latency_sec_p50: 0.3281608261168003
+        latency_sec_p99: 0.36450436571612954
+        gate_max_abs_diff_worst: 0.0
+        gate_mean_abs_diff_worst: 0.0
+        gate_sample_indices:
+        - 0
+        - 2
+        - 11
+        - 15
+        - 20
+        - 26
+        - 29
+        - 31
+        - 32
+        - 34
+        - 39
+        - 46
+        - 52
+        - 53
+        - 55
+        - 60

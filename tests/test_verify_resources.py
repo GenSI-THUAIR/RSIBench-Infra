@@ -17,7 +17,7 @@ def fresh_bundle(monkeypatch):
 
 
 def test_payload_inventory_and_publication():
-    assert len(resources.PAYLOADS) == 17
+    assert len(resources.PAYLOADS) == 21
     bundle = resources.payload_dir()
     for name in resources.PAYLOADS:
         assert (bundle / name).read_bytes() == resources.source_file(name).read_bytes()

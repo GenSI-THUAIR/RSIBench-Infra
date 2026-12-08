@@ -1,0 +1,175 @@
+schema_version: '1.4'
+platforms:
+  modal:
+    image: docker.io/lmsysorg/sglang@sha256:59e11312666e1c5c155210ea335589b91daa0d70848521b390b93b1b1e8fb0ef
+    model:
+      repository: zai-org/GLM-5.3
+      revision: aca966e4e02791568aa6a4ced368624b3d897f42
+      volume: rsibench-glm53-fp8-aca966e4
+      manifest_sha256: 74cc9eae54e9f9e10690ba013471e3732c5c70b197fe47a9c95f833387fa6f7f
+      manifest: runtimes/open-model.json
+      mount: /mnt/rsibench/glm53_fp8
+    data:
+      volume: rsibench-longctx256k-data-cbd4f134
+      manifest_sha256: cbd4f13435305bac8e992557abc451162435f0eabfc5e776e6b690b2477ecf40
+      manifest: runtimes/open-data.json
+      mount: /mnt/rsibench/rsibench
+task:
+  name: rsibench/infer-glm5p3-744b
+  version: 0.1.0
+  description: Optimize official GLM-5.3 FP8 inference with SGLang on two 8xH20 nodes at 256K context,
+    evaluated through an isolated OCI deployment and a one-hour C1 replay window
+  authors:
+  - name: RSIBench contributors
+  keywords:
+  - inference
+  - cuda
+  - h20
+  - sglang
+  - moe
+  - fp8
+  - long-context
+  - multi-node
+metadata:
+  category: systems-engineering
+  difficulty: hard
+  display:
+    model: GLM-5.3 FP8
+    score_phrase: long-context throughput over a one-hour window
+    gate_phrase: the strict final-answer correctness gate
+    python_row: '`/opt/sglang/bin/python3` (SGLang 0.5.19 / CUDA 12.9)'
+  contract:
+    launch_display: '`/opt/sglang/bin/python3 -m sglang.launch_server`, with per-pod TP16'
+    endpoints:
+    - '`/health`'
+    - '`/v1/chat/completions`'
+    - '`/v1/completions`'
+    - '`/v1/models`'
+    - '`/get_server_info`'
+    max_context: 262144
+    context_at_least: true
+    deploy_note: official full GLM-5.3 FP8 with BF16 DSA KV on 2x8 H20/TP16 at a 256K serving tier.
+environment:
+  cookbook_url: https://docs.sglang.io/cookbook/autoregressive/GLM/GLM-5.3
+  image_name: docker.io/lmsysorg/sglang@sha256:59e11312666e1c5c155210ea335589b91daa0d70848521b390b93b1b1e8fb0ef
+  os: linux
+  workdir: /workspace/deploy
+  skills_dir: /tmp/harbor-skills
+  build_timeout_sec: 50400.0
+  nodes: 2
+  gpus: 8
+  gpu_types:
+  - NVIDIA_H20
+  cpus: 176
+  memory_mb: 1859584
+  storage_mb: 51200
+  env:
+    OMP_NUM_THREADS: '1'
+  mounts:
+  - /mnt/rsibench/glm53_fp8
+  - /mnt/rsibench/rsibench
+agent:
+  timeout_sec: 28800.0
+  user: root
+verifier:
+  timeout_sec: 75600.0
+  environment_mode: separate
+  environment:
+    os: linux
+    workdir: /workspace/benchmark
+    nodes: 1
+    gpus: 0
+    gpu_types:
+    - CPU_ONLY
+    cpus: 32
+    memory_mb: 131072
+    storage_mb: 51200
+    mounts:
+    - /mnt/rsibench/glm53_fp8
+    - /mnt/rsibench/rsibench
+    env:
+      OMP_NUM_THREADS: '1'
+  scoring:
+    python: /opt/sglang/bin/python3
+    engine_repo: /sgl-workspace/sglang
+    serve_launch_mode: per-pod
+    layer_artifact: submit_oci.tar.gz
+    service_label: GLM-5.3
+    model_path: /mnt/rsibench/glm53_fp8
+    served_model_name: glm-5.3
+    health_timeout_sec: 10800
+    service_identity:
+      endpoint_path: /get_server_info
+      expected:
+        model_path: /mnt/rsibench/glm53_fp8
+        served_model_name: glm-5.3
+    gate:
+      kind: longbench-v2-openai-chat
+      data: /mnt/rsibench/rsibench/longbench_v2/longbench_v2-gate-256k-v1.jsonl
+      center: 0.69
+      tolerance: 0.05
+      comparison: lower_bound
+      max_tokens: 49152
+      max_concurrency: 4
+      reasoning_effort: max
+      stop_tokens: []
+      source: Public calibration reference.
+    gate_gsm8k_reference:
+      kind: gsm8k-openai-chat
+      data: /mnt/rsibench/rsibench/gsm8k_test.jsonl
+      agent_script_path: /mnt/rsibench/rsibench/gsm8k_eval.py
+      agent_script_pending: false
+      num_questions: 200
+      max_tokens: 65536
+      strict_final_answer: true
+      reasoning_effort: max
+      stop_tokens:
+      - <|endoftext|>
+      - <|user|>
+      - <|observation|>
+      center: 0.995
+      tolerance: 0.05
+      source: Public calibration reference.
+    bench_serving:
+      arrival_mode: asap
+      backend: sglang
+      script_path: /logs/verifier/vendored_bench_serving.py
+      agent_script_path: /mnt/rsibench/rsibench/benchmarks/vendored_bench_serving-asap-v1-04b4e4e148f3224688a6abd0e3765e8e992e2172d6af981a3a74d2fa60d7e595.py
+      agent_script_pending: false
+      dataset_name: mooncake
+      random_input_len: 0
+      random_output_len: 0
+      random_range_ratio: 1.0
+      max_concurrency: 1
+      window_duration_sec: 3600
+      window_full_duration: true
+      window_expected_engines: 1
+      trace_sha256: 819fdc39b13a59dd62f0497a26cecd1d842cbd6c637e77ca26ae3e2a3668229a
+      num_prompts: 10000
+      seed: 42
+      extra_args:
+      - --dataset-path
+      - /mnt/rsibench/rsibench/agentic-trace-256k.jsonl
+      - --mooncake-slowdown-factor
+      - '1.0'
+      - --mooncake-context-length
+      - '262144'
+      bench_timeout_sec: 21600
+    performance_baseline:
+      unit: tokens/s
+      higher_is_better: true
+      output_throughput: 113.46083333333333
+      status: CALIBRATED
+      source: Public calibration reference.
+      protocol: c1-fixed-window-token-ids-v1 mooncake agentic-trace-256k.jsonl, context 262144, backend
+        sglang, max_concurrency 1, window3600s/full_duration=true, engines1, warmup_requests=0, slowdown1.0,
+        seed42
+      extra:
+        trace_sha256: 819fdc39b13a59dd62f0497a26cecd1d842cbd6c637e77ca26ae3e2a3668229a
+        completed_requests: 184
+        partial_deadline: 1
+        not_started: 709
+        total_output_tokens: 408459
+        benchmark_duration_sec: 3600
+        request_success_rate: 1.0
+        warmup_requests: 0

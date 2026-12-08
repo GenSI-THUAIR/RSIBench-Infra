@@ -1,0 +1,37 @@
+{
+  "repository": "lerobot/pi05_libero_base",
+  "revision": "a217bfd3b14673cf2ce597e69997ab21866438dd",
+  "files": [
+    {
+      "path": ".gitattributes",
+      "bytes": 1519,
+      "sha256": "11ad7efa24975ee4b0c3c3a38ed18737f0658a5f75a0a96787b576a78a023361"
+    },
+    {
+      "path": "README.md",
+      "bytes": 4255,
+      "sha256": "7a1fc74649adc4fa60c53abb20b59cb48405bf175a149b54389c29f35f415fec"
+    },
+    {
+      "path": "config.json",
+      "bytes": 1715,
+      "sha256": "4d59e79adda2b1467e00f4c76390d95bfe05e9f1eff5f4da08aa493d6fe08651"
+    },
+    {
+      "path": "model.safetensors",
+      "bytes": 14467165872,
+      "sha256": "21b8711787c4a75861b02cff6aa81675a3a943d32b435a68262ac4461e476ba4"
+    },
+    {
+      "path": "policy_postprocessor.json",
+      "bytes": 448,
+      "sha256": "eab7a5deb97c59e7224da9247b4a4fe07371bcb5a4f41818e3881461fbaf0872"
+    },
+    {
+      "path": "policy_preprocessor.json",
+      "bytes": 1034,
+      "sha256": "3b82ad181de39a25bab881b31d04f800c18ad629c894fcbe2f4d3699559a27db"
+    }
+  ],
+  "total_bytes": 14467174843
+}
