@@ -38,6 +38,20 @@ runs require the configured correctness and compliance checks.
 
 ## Quick start
 
+### Run directly from Harbor Hub
+
+The five single-GPU H200 tasks are published as a self-contained Harbor Hub dataset (`rsibench-infra/rsibench-infra-lite`) with bundled evaluation assets and automatic model weight download/verification:
+
+```bash
+# Evaluate an agent across all five tasks on Modal (H200)
+harbor run -d rsibench-infra/rsibench-infra-lite --env modal --agent codex --model openai/gpt-5
+
+# Run a single task with the Oracle baseline (add --ve RSIBENCH_SMOKE=1 for a quick smoke check)
+harbor run -d rsibench-infra/rsibench-infra-lite --include-task-name '*llada*' --env modal --agent oracle
+```
+
+### Run from source
+
 Prerequisites: Python 3.12 or 3.13, [uv](https://docs.astral.sh/uv/), Bash,
 and a Modal workspace with H200 access.
 
