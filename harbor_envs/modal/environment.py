@@ -8,6 +8,8 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+from pathlib import PurePosixPath
+import shlex
 import time
 
 import modal
@@ -16,12 +18,56 @@ from harbor.models.task.config import EnvironmentConfig
 from harbor_envs.abstract_mlplat.mlplatform_base import MLPlatformEnvironment
 
 
+def _paths_overlap(a: str, b: str) -> bool:
+    pa = PurePosixPath(a)
+    pb = PurePosixPath(b)
+    return pa == pb or pa in pb.parents or pb in pa.parents
+
+
+def _plan_agent_readonly_volumes(inputs: list[dict]) -> tuple[dict[str, str], list[tuple[str, str]]]:
+    """Build non-overlapping read-only Modal Volume mounts for an Agent sandbox.
+
+    Modal rejects nested Volume mount paths (such as /mnt/rsibench alongside
+    /mnt/rsibench/wan22-model). Model mounts always keep their exact target path;
+    a data mount that is an ancestor of an existing mount is staged under a sibling
+    read-only path and linked into the target directory after sandbox start.
+    """
+    volumes: dict[str, str] = {}
+    linked: list[tuple[str, str]] = []
+    for group in inputs:
+        if group.get('kind') != 'model':
+            continue
+        mount, name = group['mount'], group['volume']
+        if any(_paths_overlap(mount, existing) for existing in volumes):
+            raise ValueError(f'Overlapping Modal model mount path: {mount}')
+        volumes[mount] = name
+    for group in inputs:
+        if group.get('kind') != 'data':
+            continue
+        mount, name = group['mount'], group['volume']
+        if mount in volumes:
+            raise ValueError(f'Conflicting Modal data mount path: {mount}')
+        target = PurePosixPath(mount)
+        conflicts = [existing for existing in volumes if _paths_overlap(mount, existing)]
+        if not conflicts:
+            volumes[mount] = name
+            continue
+        if all(target in PurePosixPath(existing).parents for existing in conflicts):
+            stage = f'/mnt/.rsibench-readonly-data-{len(linked)}'
+            volumes[stage] = name
+            linked.append((mount, stage))
+            continue
+        raise ValueError(f'Unsupported nested Modal data mount {mount} conflicting with {conflicts}')
+    return volumes, linked
+
+
 class ModalEnvironment(MLPlatformEnvironment, HarborModalEnvironment):
     """Shared Modal adapter for Agent, Benchmark, and isolated Serve containers."""
 
     def __init__(self, *args, readonly_volumes=None, encrypted_ports=None,
                  lifecycle=None, local_mode=False, **kwargs):
         self._readonly_volumes = readonly_volumes or {}
+        self._linked_readonly_mounts: list[tuple[str, str]] = []
         self._encrypted_ports = encrypted_ports or []
         self.lifecycle = lifecycle
         self._force_build = False
@@ -30,6 +76,14 @@ class ModalEnvironment(MLPlatformEnvironment, HarborModalEnvironment):
         super().__init__(*args, **kwargs)
         if local_mode and self.task_env_config.gpus:
             raise ValueError('local-mode Agent/Benchmark must be CPU-only')
+        if (readonly_volumes is None and not self._encrypted_ports
+                and self.environment_dir.name == 'environment'):
+            runtime_path = self.environment_dir.parent / 'tests' / 'runtime.json'
+            if runtime_path.is_file():
+                runtime = json.loads(runtime_path.read_text())
+                inputs = runtime.get('inputs', [])
+                if inputs:
+                    self._readonly_volumes, self._linked_readonly_mounts = _plan_agent_readonly_volumes(inputs)
         self._session_tag = f'{self.session_id}:{os.getpid()}'
         if self._encrypted_ports and (self._compose_mode or self._dynamic_network
                                      or self._network_is_allowlist or self._network_disabled):
@@ -80,6 +134,27 @@ class ModalEnvironment(MLPlatformEnvironment, HarborModalEnvironment):
 
     async def _ensure_job(self):
         await HarborModalEnvironment.start(self, self._force_build)
+        if self._linked_readonly_mounts:
+            pairs_json = json.dumps(self._linked_readonly_mounts)
+            cmd = (
+                'python3 -c '
+                + shlex.quote(
+                    'import json, os, pathlib, sys; '
+                    'pairs = json.loads(sys.argv[1]); '
+                    '[(pathlib.Path(dst).mkdir(parents=True, exist_ok=True), '
+                    '[os.symlink(str(p), str(pathlib.Path(dst) / p.name)) '
+                    'for p in sorted(pathlib.Path(src).iterdir()) '
+                    'if p.name != ".rsibench-ready.json" and not (pathlib.Path(dst) / p.name).exists()]) '
+                    'for dst, src in pairs]'
+                )
+                + ' '
+                + shlex.quote(pairs_json)
+            )
+            result = await self.exec(cmd, cwd='/tmp', timeout_sec=120)
+            if result.return_code:
+                raise RuntimeError(
+                    f'Failed to link staged read-only data mounts: {result.stderr or result.stdout}'
+                )
 
     async def terminal_state_reason(self):
         if self._sandbox is None:

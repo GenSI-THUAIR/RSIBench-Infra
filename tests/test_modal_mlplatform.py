@@ -1,6 +1,7 @@
 """Modal 共用生命周期、创建取消与只读挂载的回归；不申请云资源。"""
 import asyncio
 import importlib.util
+import json
 from pathlib import Path
 import tempfile
 import unittest
@@ -148,6 +149,61 @@ class ModalLifecycleTest(unittest.IsolatedAsyncioTestCase):
             self.env._volumes={'/model':'writable-model'}
             with self.assertRaisesRegex(ValueError,'both writable and read-only'):
                 self.env._volumes_config()
+
+    def test_agent_environment_auto_mounts_readonly_runtime_inputs(self):
+        tests_dir = Path(self.temp.name) / 'tests'
+        tests_dir.mkdir()
+        (tests_dir / 'Dockerfile').write_text('FROM debian:bookworm-slim\n')
+        (tests_dir / 'runtime.json').write_text(json.dumps({
+            'inputs': [
+                {'kind': 'model', 'mount': '/mnt/rsibench/qwen3p8_27b_fp8', 'volume': 'vol-model'},
+                {'kind': 'data', 'mount': '/mnt/rsibench/rsibench', 'volume': 'vol-data'},
+            ],
+        }))
+        agent_env = ModalEnvironment(
+            environment_dir=Path(self.temp.name) / 'environment',
+            environment_name='test-agent', session_id='test-agent',
+            trial_paths=self.env.trial_paths,
+            task_env_config=EnvironmentConfig(workdir='/workspace/deploy', gpus=1, gpu_types=['H200']))
+        self.assertEqual(agent_env._readonly_volumes, {
+            '/mnt/rsibench/qwen3p8_27b_fp8': 'vol-model',
+            '/mnt/rsibench/rsibench': 'vol-data',
+        })
+        self.assertEqual(agent_env._linked_readonly_mounts, [])
+
+        benchmark_env = ModalEnvironment(
+            environment_dir=tests_dir,
+            environment_name='test-bench', session_id='test-bench',
+            trial_paths=self.env.trial_paths,
+            task_env_config=EnvironmentConfig(workdir='/workspace/benchmark'))
+        self.assertEqual(benchmark_env._readonly_volumes, {})
+
+    async def test_agent_environment_stages_nested_data_mount_and_links_entries(self):
+        tests_dir = Path(self.temp.name) / 'tests'
+        tests_dir.mkdir()
+        (tests_dir / 'runtime.json').write_text(json.dumps({
+            'inputs': [
+                {'kind': 'model', 'mount': '/mnt/rsibench/wan22-model', 'volume': 'vol-wan-model'},
+                {'kind': 'data', 'mount': '/mnt/rsibench', 'volume': 'vol-wan-data'},
+            ],
+        }))
+        agent_env = ModalEnvironment(
+            environment_dir=Path(self.temp.name) / 'environment',
+            environment_name='test-wan', session_id='test-wan',
+            trial_paths=self.env.trial_paths,
+            task_env_config=EnvironmentConfig(workdir='/workspace/deploy', gpus=1, gpu_types=['H200']))
+        self.assertEqual(agent_env._readonly_volumes, {
+            '/mnt/rsibench/wan22-model': 'vol-wan-model',
+            '/mnt/.rsibench-readonly-data-0': 'vol-wan-data',
+        })
+        self.assertEqual(agent_env._linked_readonly_mounts, [
+            ('/mnt/rsibench', '/mnt/.rsibench-readonly-data-0'),
+        ])
+        agent_env.exec = AsyncMock(return_value=SimpleNamespace(return_code=0, stdout='', stderr=''))
+        with patch('harbor.environments.modal.ModalEnvironment.start', new=AsyncMock()):
+            await agent_env._ensure_job()
+        agent_env.exec.assert_awaited_once()
+        self.assertIn('/mnt/.rsibench-readonly-data-0', agent_env.exec.await_args.args[0])
 
 
 if __name__=='__main__':
