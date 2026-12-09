@@ -1,0 +1,154 @@
+# Auditing speedup and SOL scores
+
+`scripts/analysis/audit_sol.py` recomputes `speedup`, `reward`, and `sol_score`
+from the repository contract and compares them with what a run recorded. It is
+the review tool for a leaderboard submission, a reproduction attempt, or a
+locally executed task.
+
+The tool reads only local files. It launches no cloud resources, downloads
+nothing, and never writes to task definitions or recorded results. Exit code `0`
+means every executed check passed; `1` means at least one check failed.
+
+## Two input modes
+
+Price one measured throughput against the frozen contract:
+
+```bash
+python scripts/analysis/audit_sol.py --task infer-qwen3p8-27b --hardware H200 \
+  --throughput 420.5 --gate-accuracy 0.7412
+```
+
+Re-derive the scores of a recorded run from its result directory:
+
+```bash
+# A complete Harbor job directory, a single trial, or one verifier directory.
+python scripts/analysis/audit_sol.py --result-dir jobs/my-score-job
+# A standalone verifier output directory.
+python scripts/analysis/audit_sol.py --result-dir ./verifier-output --json
+```
+
+A result directory is any path containing `reward.json`; every such directory
+below `--result-dir` is audited. The frozen `verifier-config.json` written
+beside it is required, because it carries the scoring contract and the
+denominator the run actually applied. `runtime.json`, `benchmark-summary.json`,
+and `eval-summary.json` are used when present. Pass `--task` when the path does
+not name a task and carries no Harbor `result.json`, and `--hardware` to audit
+against a different published preset than the run recorded.
+
+## What the report contains
+
+| Field | Meaning |
+| --- | --- |
+| `baseline` | Denominator the audited result applied, with the file that defines it |
+| `measured` | Measured throughput in the task's unit |
+| `speedup` | `measured / baseline` |
+| `correctness gate` | Gate kind, recorded accuracy, threshold, and the recomputed verdict |
+| `reward` | Speedup after the correctness, rollout, and request-success conditions |
+| `SOL estimate` | Analytical SOL throughput, its ratio to the denominator, protocol, and evidence status |
+| `sol_score` | SOL-normalized reward: Oracle = 0.5, analytical SOL = 1 |
+
+## Checks
+
+| Check | Fails when | Skipped when |
+| --- | --- | --- |
+| `sol_evidence_sha256` | The cited SOL evidence file no longer matches its recorded digest | The task has no published preset for the audited hardware |
+| `sol_reference_resolved` | A published preset exists but its integrity checks reject it | No preset exists for the hardware |
+| `baseline_denominator` | The run's denominator differs from the repository baseline | No recorded run (manual pricing) |
+| `baseline_unit` | The run's throughput unit differs from the task contract | No recorded run |
+| `baseline_direction` | A task contract baseline is not `higher_is_better` | A published preset supplies the baseline |
+| `correctness_gate` | The recomputed verdict contradicts the recorded `accuracy_within_tolerance` | No gate accuracy is available |
+| `rollout_gate` | The recorded rollout verdict contradicts the solved-episode counts | The task configures no agentic rollout |
+| `sol_reference_identity` | The run's frozen SOL reference differs from the current repository preset | The result carries no frozen reference |
+| `sol_reference_sha256` | The frozen reference disagrees with the digest in `runtime.json` | The result carries no runtime snapshot |
+| `sol_ratio_above_baseline` | The SOL estimate does not exceed the denominator, leaving normalization undefined | The ratio is above the baseline |
+| `performance_score_recomputed`, `reward_recomputed`, `sol_score_recomputed` | A recomputed value differs from the recorded one | The value is not recorded |
+| `formal_score_eligible` | The result is a smoke/calibration receipt, a deployment failure, an incomplete request set, or a compliance-gated run | No recorded run to classify |
+
+`sol_reference_identity` compares the published identity of the reference:
+hardware, GPU count, task, unit, SOL and baseline throughput, ratio, protocol,
+evidence status, limitations, the baseline file's SHA-256, and the cited evidence
+file. It deliberately ignores `baseline_source.path`, which compilation rewrites
+to the absolute location of the task snapshot it priced.
+
+`reward_recomputed` compares against `reward_before_grm_gate` when a compliance
+gate zeroed the published reward, so a vetoed run is still reproducible.
+
+When no gate accuracy is available, the tool reports `assumed pass` and prices
+the throughput as if the correctness gate had passed. That is a pricing
+convenience, not a verdict: a formal score requires the recorded gate outcome.
+
+## Hardware, denominators, and SOL references
+
+Hardware selects the denominator and the analytical reference. Without
+`--hardware`, the tool uses the GPU type that `task.yaml` declares for the model
+service, which is H20 for every task in this repository.
+
+- The five Lite tasks have published H20 and H200 presets. The H20 preset binds
+  the baseline in `task.yaml`; the H200 preset binds the calibrated Modal
+  baseline under `tasks/<task>/runtimes/`. Official Lite leaderboard results are
+  H200 runs, so audit them with `--hardware H200`.
+- The eight extended H20 tasks have no published SOL preset. They are audited
+  against the `performance_baseline` in `task.yaml`, and `sol_score` is reported
+  as unavailable rather than guessed.
+
+Compilation freezes the selected hardware, denominator, SOL reference, and
+hashes into each run's snapshot, and records the reference digest in
+`runtime.json`. A result that was scored against a different denominator or a
+different reference than the current repository publishes is reported as a
+failure, never silently repriced. `python -m schemas.sol_presets --json` prints
+the presets and the ratios derived from the current baseline files.
+
+## Per-task metrics and thresholds
+
+`task.yaml` is authoritative; the table below is the review summary. Gate
+thresholds are calibrated and frozen. A `lower_bound` gate passes at
+`accuracy >= center - tolerance`; a two-sided gate requires
+`|accuracy - center| <= tolerance`.
+
+| Task | Service hardware | Throughput unit | Correctness gate | Center | Tolerance | Comparison | SOL preset |
+| --- | --- | --- | --- | ---: | ---: | --- | --- |
+| `infer-qwen3p8-27b` | 1x H200 (Lite) / 1x H20 | tokens/s | LongBench v2 (256k) | 0.73 | 0.05 | lower bound | H20, H200 |
+| `infer-museglimmer-30b` | 1x H200 (Lite) / 1x H20 | tokens/s | LongBench v2 (128k) | 0.63 | 0.05 | lower bound | H20, H200 |
+| `infer-qwen3vl-32b` | 1x H200 (Lite) / 1x H20 | tokens/s | MMMU validation MCQ | 0.7273 | 0.05 | two sided | H20, H200 |
+| `infer-llada2p1mini-16b` | 1x H200 (Lite) / 1x H20 | tokens/s | LongBench v2 (24k) | 0.389 | 0.05 | lower bound | H20, H200 |
+| `infer-wan2p2ti2v-5b` | 1x H200 (Lite) / 1x H20 | videos/hour | Video reference (4 cases) | 1.0 | 0.0 | two sided | H20, H200 |
+| `infer-pi0p5libero-3p3b` | 1x H20 | action_chunks/s | Reference action (16 observations) | 1.0 | 0.0 | two sided | none |
+| `infer-qwen3ttsbase-1p7b` | 1x H20 | reference-audio-seconds/s | Chinese WER limit (202 cases) | 1 | 0 | two sided | none |
+| `infer-minimaxh3-64b` | 2x H20 | videos/hour | Reference text-to-video-audio | 1.0 | 0.0 | two sided | none |
+| `infer-lingbotworld2p0-14b` | 8x H20 | frames/s | Reference realtime session (16 chunks) | 1.0 | 0.0 | two sided | none |
+| `infer-inkling-975b` | 8x H20 | tokens/s | LongBench v2 (256k) | 0.64 | 0.05 | lower bound | none |
+| `infer-nemotron3ultra-550a55b` | 8x H20 | tokens/s | LongBench v2 (256k) | 0.66 | 0.05 | lower bound | none |
+| `infer-glm5p3-744b` | 2 nodes x 8 H20 | tokens/s | LongBench v2 (256k) | 0.69 | 0.05 | lower bound | none |
+| `infer-kimik3-2p8t` | 4 nodes x 8 H20 | tokens/s | LongBench v2 (256k) | 0.76 | 0.05 | lower bound | none |
+
+Reference gates (`video-reference`, `action-reference`,
+`realtime-video-reference`) report accuracy `1.0` only when every reference case
+passes, so their frozen center and zero tolerance admit no deviation. The TTS
+gate converts a WER limit into the same pass/fail accuracy.
+
+## Reviewing a submission
+
+1. Obtain the complete result directory: `config.json`, `result.json`, per-trial
+   `lock.json`, and the verifier's `reward.json`, `verifier-config.json`,
+   `runtime.json`, and `benchmark-summary.json`.
+2. Confirm the repository checkout matches the submitted commit, then run
+   `python -m schemas.build --check tasks/*/` so the generated task snapshots
+   agree with the authoritative `task.yaml`.
+3. Run `python scripts/analysis/audit_sol.py --result-dir <path>`. Investigate
+   every `failed` line; a `skipped` line states which evidence was absent.
+4. Confirm `formal_score_eligible` passes for each scored task. Smoke and
+   calibration receipts, deployment failures, incomplete request sets, and
+   compliance-gated runs cannot be submitted as formal scores.
+5. For the Lite tasks, confirm the audited hardware is H200 and that the
+   published `sol_score` matches `sol_score_recomputed`.
+6. Use `--json` to archive the full audit records alongside the submission.
+
+## Limitations
+
+The audit reproduces arithmetic and identities from recorded evidence. It does
+not re-execute a workload, re-measure throughput, re-run a correctness gate, or
+inspect an agent's submitted layer. It cannot detect a result whose recorded
+measurement never happened; that assurance comes from running the task in a
+verifier-owned environment. SOL values remain analytical references, as
+described in [SOL references](sol.md), and the scoring formulas are defined in
+the [evaluation guide](evaluation.md).

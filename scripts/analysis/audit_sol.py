@@ -1,0 +1,442 @@
+"""Recompute speedup and SOL scores offline and audit recorded evaluation results.
+
+Two input modes:
+  --task/--hardware/--throughput   price a measured throughput against the frozen contract
+  --result-dir                     re-derive scores from a Harbor job or standalone verifier directory
+
+Examples:
+  python scripts/analysis/audit_sol.py --task infer-qwen3p8-27b --hardware H200 --throughput 420.5
+  python scripts/analysis/audit_sol.py --result-dir jobs/score-job --json
+
+Reads only local files, launches no cloud resources, and never modifies task
+definitions or recorded results. See docs/sol-audit.md for the audit procedure.
+Exit code 1 means at least one check failed; 0 means every executed check passed.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import math
+from pathlib import Path
+import sys
+
+ROOT = Path(__file__).resolve().parents[2]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from schemas.build import load_yaml
+from schemas.sol_presets import sol_reference
+from verify.inference.infer_verifier import _accuracy_passes
+from verify.inference.sol_score import normalized_sol_score, reference_digest
+
+CATALOG = 'assets/sol-presets.json'
+TOLERANCE = 1e-9
+OK, FAILED, SKIPPED = 'ok', 'failed', 'skipped'
+# Published identity of a SOL reference. `baseline_source` is excluded on purpose:
+# compilation rewrites its path to the absolute location of the priced task snapshot,
+# so the baseline file's own SHA-256 is the path-independent identity.
+IDENTITY_FIELDS = ('hardware', 'gpu_count', 'task', 'unit', 'sol_throughput_estimate',
+                   'baseline_throughput', 'sol_baseline_ratio_estimate', 'evidence_status',
+                   'protocol', 'limitations', 'baseline_source_sha256', 'sol_evidence')
+
+
+def task_ids(root: Path = ROOT) -> list[str]:
+    """Return every task directory that carries an authoritative task.yaml."""
+    return sorted(path.parent.name for path in (root / 'tasks').glob('*/task.yaml'))
+
+
+def load_task_config(task_id: str, root: Path = ROOT) -> dict:
+    path = root / 'tasks' / task_id / 'task.yaml'
+    if not path.is_file():
+        raise ValueError(f'Unknown task {task_id!r}; choose {task_ids(root)}')
+    return load_yaml(path)
+
+
+def normalize_hardware(name: str) -> str:
+    """Map a Harbor/Modal GPU type such as NVIDIA_H20 to a SOL preset key."""
+    return str(name).removeprefix('NVIDIA_').strip()
+
+
+def default_hardware(cfg: dict) -> str:
+    """Return the hardware hosting the measured model service.
+
+    Compilation derives the Serve allocation from `environment`, not from the
+    trusted benchmark driver, which may be CPU-only for multi-node tasks.
+    """
+    types = (cfg['environment'].get('gpu_types')
+             or (cfg['verifier'].get('environment') or {}).get('gpu_types') or [])
+    if not types:
+        raise ValueError('Task contract declares no GPU type; pass --hardware')
+    return normalize_hardware(types[0])
+
+
+def gate_spec(scoring: dict) -> dict:
+    gate = scoring['gate']
+    return {'kind': gate['kind'], 'center': float(gate['center']),
+            'tolerance': float(gate['tolerance']),
+            'comparison': str(gate.get('comparison', 'two_sided'))}
+
+
+def preset_tasks(hardware: str, root: Path = ROOT) -> set[str]:
+    catalog = json.loads((root / CATALOG).read_text())
+    preset = catalog['presets'].get(hardware)
+    return set(preset['tasks']) if preset else set()
+
+
+def repository_reference(task_id: str, hardware: str, root: Path = ROOT) -> tuple[dict | None, str]:
+    """Resolve the published SOL reference, separating "no preset" from an integrity failure."""
+    if task_id not in preset_tasks(hardware, root):
+        return None, f'no published {hardware} SOL reference for {task_id}'
+    try:
+        return sol_reference(task_id, hardware, root=root), 'resolved'
+    except (ValueError, KeyError, OSError) as error:
+        return None, f'SOL reference rejected: {error}'
+
+
+def _check(name: str, status: str, detail: str) -> dict:
+    return {'name': name, 'status': status, 'detail': detail}
+
+
+def _close(left, right) -> bool:
+    if left is None or right is None:
+        return left is right
+    return math.isclose(float(left), float(right), rel_tol=1e-9, abs_tol=TOLERANCE)
+
+
+def _number(value, label: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        raise ValueError(f'{label} must be a finite number, got {value!r}')
+    return float(value)
+
+
+def audit(task_id: str, throughput: float, *, hardware: str | None = None, root: Path = ROOT,
+          accuracy: float | None = None, scoring: dict | None = None,
+          rewards: dict | None = None, runtime: dict | None = None,
+          mode: str = 'manual', source: str = 'measured throughput') -> dict:
+    """Price one measurement and audit it against the repository contract.
+
+    `scoring`, `rewards`, and `runtime` carry a recorded run's frozen verifier
+    configuration and emitted rewards; they are omitted when a reviewer prices a
+    throughput by hand. Recorded values are reproduced, never trusted.
+    """
+    cfg = load_task_config(task_id, root)
+    contract = cfg['verifier']['scoring']
+    frozen = scoring if scoring is not None else contract
+    hardware = normalize_hardware(hardware) if hardware else default_hardware(cfg)
+    reference, reference_status = repository_reference(task_id, hardware, root)
+    checks = []
+
+    measured = _number(throughput, 'measured throughput')
+    if measured < 0:
+        raise ValueError('measured throughput must be nonnegative')
+    unit = frozen['performance_baseline']['unit']
+    if reference is not None:
+        repository_baseline = _number(reference['baseline_throughput'], 'baseline throughput')
+        baseline_origin = f"{reference['baseline_source']['path']} (sha256 {reference['baseline_source_sha256'][:12]})"
+        checks.append(_check('sol_evidence_sha256', OK,
+                             f"{reference['sol_evidence']['path']} matches its recorded SHA-256"))
+    else:
+        baseline = contract['performance_baseline']
+        repository_baseline = _number(baseline['output_throughput'], 'baseline throughput')
+        baseline_origin = f'tasks/{task_id}/task.yaml'
+        checks.append(_check('sol_evidence_sha256', SKIPPED, reference_status))
+        if baseline.get('higher_is_better') is not True:
+            checks.append(_check('baseline_direction', FAILED,
+                                 'task contract baseline is not higher_is_better'))
+    if reference is None and task_id in preset_tasks(hardware, root):
+        checks.append(_check('sol_reference_resolved', FAILED, reference_status))
+
+    if scoring is None:
+        # Hardware selects the denominator: the H200 presets bind the calibrated Modal
+        # baseline, while H20 prices against the task contract's own baseline.
+        scored_baseline = repository_baseline
+        checks.append(_check('baseline_denominator', SKIPPED,
+                             'no recorded run; the repository baseline is the denominator'))
+    else:
+        scored_baseline = _number(frozen['performance_baseline']['output_throughput'],
+                                  'scored baseline')
+        checks.append(_check(
+            'baseline_denominator', OK if _close(scored_baseline, repository_baseline) else FAILED,
+            f'run denominator {scored_baseline:.6f} vs repository {repository_baseline:.6f} {unit}'))
+        checks.append(_check(
+            'baseline_unit', OK if unit == contract['performance_baseline']['unit'] else FAILED,
+            f"run unit {unit!r} vs contract {contract['performance_baseline']['unit']!r}"))
+    if scored_baseline <= 0:
+        raise ValueError('scored baseline must be positive')
+
+    gate = gate_spec(frozen)
+    recorded = rewards or {}
+    if accuracy is None:
+        accuracy = recorded.get('gate_accuracy')
+    gate_passed = None
+    if accuracy is not None:
+        gate_passed = _accuracy_passes(_number(accuracy, 'gate accuracy'), gate['center'],
+                                       gate['tolerance'], gate['comparison'])
+    threshold = (f"{gate['kind']} center {gate['center']} tolerance {gate['tolerance']} "
+                 f"({gate['comparison']})")
+    if accuracy is None:
+        checks.append(_check('correctness_gate', SKIPPED,
+                             f'no gate accuracy supplied; assuming a passing {threshold}'))
+    elif 'accuracy_within_tolerance' not in recorded:
+        checks.append(_check('correctness_gate', OK,
+                             f"accuracy {accuracy} vs {threshold} -> "
+                             f"{'pass' if gate_passed else 'fail'}"))
+    else:
+        agrees = int(bool(gate_passed)) == int(recorded['accuracy_within_tolerance'])
+        checks.append(_check('correctness_gate', OK if agrees else FAILED,
+                             f"recomputed {'pass' if gate_passed else 'fail'} vs recorded "
+                             f"accuracy_within_tolerance={recorded['accuracy_within_tolerance']} "
+                             f'for {threshold}'))
+
+    # Tasks that configure an agentic rollout also zero the reward when too few
+    # episodes are solved; recompute that verdict from the recorded episode counts.
+    rollout_passed = None
+    if {'rollout_solved', 'rollout_min_solved'} <= set(recorded):
+        rollout_passed = int(recorded['rollout_solved']) >= int(recorded['rollout_min_solved'])
+        expected_rollout = recorded.get('rollout_gate_passed')
+        agrees = expected_rollout is None or int(rollout_passed) == int(expected_rollout)
+        checks.append(_check('rollout_gate', OK if agrees else FAILED,
+                             f"{recorded['rollout_solved']} of "
+                             f"{recorded.get('rollout_n_tasks', 'unknown')} episodes solved vs "
+                             f"minimum {recorded['rollout_min_solved']} -> "
+                             f"{'pass' if rollout_passed else 'fail'}"))
+    elif 'rollout_gate_passed' in recorded:
+        rollout_passed = bool(recorded['rollout_gate_passed'])
+
+    speedup = measured / scored_baseline
+    performance_ok = measured > 0 and _close(recorded.get('request_success_rate', 1.0), 1.0)
+    performance_score = speedup if performance_ok else 0.0
+    reward = (performance_score if gate_passed is not False and rollout_passed is not False
+              else 0.0)
+
+    run_reference = recorded.get('sol_reference') or (frozen.get('sol_reference') if scoring else None)
+    applied = run_reference or reference
+    ratio = sol_score = None
+    if applied is not None:
+        sol_estimate = _number(applied['sol_throughput_estimate'], 'SOL throughput estimate')
+        ratio = sol_estimate / scored_baseline
+        if ratio > 1:
+            sol_score = normalized_sol_score(reward, ratio)
+        else:
+            # Normalization is only defined above the baseline; never fold this into a score.
+            checks.append(_check('sol_ratio_above_baseline', FAILED,
+                                 f'SOL estimate {sol_estimate:.6f} does not exceed the '
+                                 f'denominator {scored_baseline:.6f} {unit}'))
+    if run_reference is None:
+        checks.append(_check('sol_reference_identity', SKIPPED,
+                             'no frozen SOL reference recorded with this result'))
+    elif reference is None:
+        checks.append(_check('sol_reference_identity', FAILED,
+                             f'result carries a frozen SOL reference but {reference_status}'))
+    else:
+        differing = sorted(field for field in IDENTITY_FIELDS
+                           if run_reference.get(field) != reference.get(field))
+        checks.append(_check('sol_reference_identity', OK if not differing else FAILED,
+                             'frozen SOL reference matches the repository preset' if not differing
+                             else 'frozen SOL reference differs from the current repository '
+                                  f"preset in {', '.join(differing)}"))
+    recorded_digest = (runtime or {}).get('sol_reference_sha256')
+    if run_reference is None or recorded_digest is None:
+        checks.append(_check('sol_reference_sha256', SKIPPED,
+                             'no runtime snapshot digest recorded with this result'))
+    else:
+        matches = reference_digest(run_reference) == recorded_digest
+        checks.append(_check('sol_reference_sha256', OK if matches else FAILED,
+                             f'frozen SOL reference digest vs runtime.json {recorded_digest[:12]}'))
+
+    for name, recomputed in (('performance_score', performance_score), ('reward', reward)):
+        expected = recorded.get('reward_before_grm_gate') if name == 'reward' else None
+        expected = recorded.get(name) if expected is None else expected
+        if expected is None:
+            checks.append(_check(f'{name}_recomputed', SKIPPED, 'not recorded'))
+        else:
+            checks.append(_check(f'{name}_recomputed',
+                                 OK if _close(recomputed, expected) else FAILED,
+                                 f'recomputed {recomputed:.6f} vs recorded {float(expected):.6f}'))
+    if 'sol_score' not in recorded:
+        checks.append(_check('sol_score_recomputed', SKIPPED, 'not recorded'))
+    else:
+        checks.append(_check('sol_score_recomputed',
+                             OK if _close(sol_score, recorded['sol_score']) else FAILED,
+                             f'recomputed {sol_score} vs recorded {recorded["sol_score"]}'))
+
+    if not rewards:
+        checks.append(_check('formal_score_eligible', SKIPPED, 'no recorded run to classify'))
+    else:
+        reasons = []
+        if mode != 'score':
+            reasons.append(f'mode={mode}')
+        for key in ('smoke_complete', 'calibrate_complete'):
+            if key in recorded:
+                reasons.append(f'{key} receipt present')
+        if recorded.get('deploy_success') != 1:
+            reasons.append(f"deploy_success={recorded.get('deploy_success')}")
+        # Rollout scoring reports served episodes instead of a success rate; treat an
+        # absent rate the same way the reward recomputation above does.
+        success_rate = recorded.get('request_success_rate', 1.0)
+        if not _close(success_rate, 1.0):
+            reasons.append(f'request_success_rate={success_rate}')
+        if 'grm_gate_failed' in recorded:
+            reasons.append(f"compliance gate {recorded['grm_gate_failed']} failed")
+        checks.append(_check('formal_score_eligible', OK if not reasons else FAILED,
+                             'complete scoring run' if not reasons else '; '.join(reasons)))
+
+    return {
+        'task': task_id, 'hardware': hardware, 'mode': mode, 'source': source, 'unit': unit,
+        'repository_baseline': repository_baseline, 'scored_baseline': scored_baseline,
+        'baseline_origin': baseline_origin, 'measured_throughput': measured,
+        'gate': {**gate, 'accuracy': accuracy, 'passed': gate_passed},
+        'speedup': speedup, 'performance_score': performance_score, 'reward': reward,
+        'sol_reference_status': reference_status,
+        'sol_throughput_estimate': applied['sol_throughput_estimate'] if applied else None,
+        'sol_baseline_ratio': ratio, 'sol_score': sol_score,
+        'sol_evidence_status': applied.get('evidence_status') if applied else None,
+        'sol_protocol': applied.get('protocol') if applied else None,
+        'recorded': {key: value for key, value in recorded.items()
+                     if isinstance(value, (int, float, str)) and not isinstance(value, bool)},
+        'checks': checks,
+    }
+
+
+def _read_json(path: Path):
+    return json.loads(path.read_text()) if path.is_file() else None
+
+
+def _resolve_task(directory: Path, known: set[str]) -> str | None:
+    """Identify the task from a Harbor trial result or an enclosing task directory name."""
+    for parent in [directory, *directory.parents]:
+        if parent.name in known:
+            return parent.name
+        result = _read_json(parent / 'result.json')
+        if isinstance(result, dict):
+            name = str(result.get('task_name', '')).split('/')[-1]
+            if name in known:
+                return name
+    return None
+
+
+def collect_results(path: Path, *, root: Path = ROOT, task_id: str | None = None,
+                    hardware: str | None = None) -> list[dict]:
+    """Audit every verifier result directory found under a Harbor job or standalone output path."""
+    path = Path(path)
+    if path.is_file():
+        directories = [path.parent]
+    elif path.is_dir():
+        directories = sorted({found.parent for found in path.rglob('reward.json')})
+    else:
+        raise FileNotFoundError(f'No such result path: {path}')
+    if not directories:
+        raise ValueError(f'No reward.json found under {path}')
+    known = set(task_ids(root))
+    records = []
+    for directory in directories:
+        document = _read_json(directory / 'eval-summary.json') or {}
+        rewards = document.get('rewards') or _read_json(directory / 'reward.json')
+        if not isinstance(rewards, dict):
+            raise ValueError(f'{directory}: reward.json must contain a JSON object')
+        scoring = _read_json(directory / 'verifier-config.json')
+        if not isinstance(scoring, dict):
+            raise ValueError(f'{directory}: missing or malformed verifier-config.json; the '
+                             'frozen scoring contract is required to audit a result')
+        runtime = _read_json(directory / 'runtime.json') or {}
+        summary = document.get('summary') or _read_json(directory / 'benchmark-summary.json') or {}
+        resolved = task_id or _resolve_task(directory, known)
+        if resolved is None:
+            raise ValueError(f'{directory}: cannot identify the task; pass --task')
+        performance = summary.get('performance', {})
+        measured = rewards.get('output_throughput')
+        if measured is None:
+            measured = performance.get('output_throughput')
+        if measured is None:
+            if rewards.get('deploy_success') == 0:
+                measured = 0.0
+            else:
+                raise ValueError(f'{directory}: no measured output_throughput recorded')
+        mode = document.get('mode') or (
+            'smoke' if 'smoke_complete' in rewards else
+            'calibrate' if 'calibrate_complete' in rewards else 'score')
+        # Standalone runs record no runtime.json; their frozen SOL reference still
+        # names the hardware the result was scored against.
+        frozen_reference = rewards.get('sol_reference') or scoring.get('sol_reference')
+        frozen_hardware = (frozen_reference.get('hardware')
+                           if isinstance(frozen_reference, dict) else None)
+        records.append(audit(
+            resolved, measured,
+            hardware=hardware or runtime.get('gpu') or frozen_hardware,
+            root=root,
+            accuracy=rewards.get('gate_accuracy', summary.get('gate', {}).get('accuracy')),
+            scoring=scoring, rewards=rewards, runtime=runtime, mode=mode,
+            source=str(directory)))
+    return records
+
+
+def tally(records: list[dict]) -> dict[str, int]:
+    counts = {OK: 0, FAILED: 0, SKIPPED: 0}
+    for record in records:
+        for item in record['checks']:
+            counts[item['status']] += 1
+    return counts
+
+
+def format_report(records: list[dict]) -> str:
+    """Render a reviewable per-result report; values are shown exactly as audited."""
+    lines = []
+    for record in records:
+        gate = record['gate']
+        verdict = ('assumed pass' if gate['passed'] is None else
+                   'pass' if gate['passed'] else 'fail')
+        lines.append(f"== {record['task']} ({record['hardware']}, mode={record['mode']}) ==")
+        lines.append(f"  source             {record['source']}")
+        lines.append(f"  baseline           {record['scored_baseline']:.6f} {record['unit']}"
+                     f"  [{record['baseline_origin']}]")
+        lines.append(f"  measured           {record['measured_throughput']:.6f} {record['unit']}")
+        lines.append(f"  speedup            {record['speedup']:.6f}")
+        lines.append(f"  correctness gate   {gate['kind']} accuracy={gate['accuracy']} "
+                     f"center={gate['center']} tolerance={gate['tolerance']} -> {verdict}")
+        lines.append(f"  reward             {record['reward']:.6f}")
+        if record['sol_throughput_estimate'] is None:
+            lines.append(f"  sol_score          unavailable ({record['sol_reference_status']})")
+        else:
+            lines.append(f"  SOL estimate       {record['sol_throughput_estimate']:.6f} "
+                         f"{record['unit']} (ratio {record['sol_baseline_ratio']:.6f}, "
+                         f"{record['sol_protocol']}, {record['sol_evidence_status']})")
+            lines.append(f"  sol_score          {record['sol_score']}")
+        for item in record['checks']:
+            lines.append(f"  [{item['status']:<7}] {item['name']}: {item['detail']}")
+    counts = tally(records)
+    lines.append(f"{'FAIL' if counts[FAILED] else 'PASS'}: {len(records)} result(s), "
+                 f"{counts[OK]} checks passed, {counts[FAILED]} failed, {counts[SKIPPED]} skipped")
+    return '\n'.join(lines)
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__,
+                                     formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument('--result-dir', type=Path,
+                        help='Harbor job directory, verifier directory, or standalone output directory')
+    parser.add_argument('--task', help='Task ID; required when a result path does not identify one')
+    parser.add_argument('--hardware', help='SOL preset hardware, for example H20 or H200')
+    parser.add_argument('--throughput', type=float,
+                        help='Measured throughput in the task unit (manual pricing mode)')
+    parser.add_argument('--gate-accuracy', type=float,
+                        help='Measured correctness-gate accuracy to re-check against the threshold')
+    parser.add_argument('--root', type=Path, default=ROOT, help='Repository root to audit against')
+    parser.add_argument('--json', action='store_true', help='Emit the full audit records as JSON')
+    args = parser.parse_args(argv)
+
+    if args.result_dir is not None:
+        if args.throughput is not None:
+            parser.error('--throughput prices a single measurement; omit it with --result-dir')
+        records = collect_results(args.result_dir, root=args.root, task_id=args.task,
+                                  hardware=args.hardware)
+    elif args.task is not None and args.throughput is not None:
+        records = [audit(args.task, args.throughput, hardware=args.hardware, root=args.root,
+                         accuracy=args.gate_accuracy)]
+    else:
+        parser.error('pass --result-dir, or both --task and --throughput')
+    print(json.dumps(records, indent=2) if args.json else format_report(records))
+    return 1 if tally(records)[FAILED] else 0
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

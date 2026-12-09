@@ -15,8 +15,9 @@ on [Modal](https://modal.com/docs) or standalone Docker/Kubernetes GPU clusters.
 
 [Project page](https://rsibench-infra.github.io/) ·
 [Run the benchmark](docs/running.md) · [Evaluation](docs/evaluation.md) ·
-[SOL references](docs/sol.md) · [Provenance](PROVENANCE.md) ·
-[Contributing](CONTRIBUTING.md) · [Development](docs/development.md)
+[SOL references](docs/sol.md) · [Audit results](docs/sol-audit.md) ·
+[Provenance](PROVENANCE.md) · [Contributing](CONTRIBUTING.md) ·
+[Development](docs/development.md)
 
 ## Tasks and reference results
 
@@ -161,6 +162,16 @@ A successful deployment alone does not establish a valid score. Smoke and
 calibration runs do not produce formal score pairs. See the
 [evaluation guide](docs/evaluation.md) for formulas and result interpretation.
 
+Recompute the scores of any recorded run offline, including the frozen baseline
+and SOL reference identities:
+
+```bash
+python scripts/analysis/audit_sol.py --result-dir jobs/MY_SCORE_JOB
+```
+
+The [audit guide](docs/sol-audit.md) documents every check, the per-task units
+and correctness thresholds, and the submission review procedure.
+
 ## Repository
 
 | Directory | Contents |
@@ -178,7 +189,7 @@ See [Development](docs/development.md) for validation and source export, [PROVEN
 
 ## Submitting to the leaderboard
 
-To submit official results to the RSIBench-Infra leaderboard, open a GitHub issue with the prefix `[Leaderboard Submission]` following the checklist in [CONTRIBUTING.md](CONTRIBUTING.md), including the task commit or Harbor Hub dataset version, complete Harbor trial logs, compliance verdicts, and per-task throughput/SOL scores.
+To submit official results to the RSIBench-Infra leaderboard, open a GitHub issue with the prefix `[Leaderboard Submission]` following the checklist in [CONTRIBUTING.md](CONTRIBUTING.md), including the task commit or Harbor Hub dataset version, complete Harbor trial logs, compliance verdicts, and per-task throughput/SOL scores. Run the [offline audit](docs/sol-audit.md) over the result directory first; reviewers run the same checks.
 
 ## Citation
 

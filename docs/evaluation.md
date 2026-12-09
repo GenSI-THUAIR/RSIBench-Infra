@@ -43,6 +43,10 @@ Compilation freezes the selected hardware, baseline, SOL reference, and hashes
 in each run's task snapshot. Resumed runs use that snapshot. Smoke and
 calibration runs do not emit formal score pairs.
 
+To recompute these values from a recorded result and compare them with the
+frozen contract, run `scripts/analysis/audit_sol.py` as described in the
+[audit guide](sol-audit.md).
+
 ## Baselines
 
 The supplied H200 baselines are arithmetic means of three complete Oracle

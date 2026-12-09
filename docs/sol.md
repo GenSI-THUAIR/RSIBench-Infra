@@ -22,6 +22,9 @@ python -m schemas.sol_presets
 python -m schemas.sol_presets --hardware H200 --task infer-llada2p1mini-16b --json
 ```
 
+To check a recorded run's `sol_score` against these presets, or to price a
+measured throughput by hand, see the [audit guide](sol-audit.md).
+
 ## Method
 
 AISimulate operator-level costs use
