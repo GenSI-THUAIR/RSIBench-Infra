@@ -18,6 +18,24 @@ Contributions should preserve workload identity, model precision, correctness
 thresholds, and baseline provenance. Changes to bound inputs require updated
 hashes and validation of the affected task compilation and scoring paths.
 
+## Directory guides
+
+Each top-level directory with its own contract carries a short guide. Read the guide of the
+directory you are about to change before changing it:
+
+| Guide | Owns |
+| --- | --- |
+| [tasks/README.md](../tasks/README.md) | Task contracts, the per-task directory layout, and the rules a task must keep |
+| [configs/README.md](../configs/README.md) | Harbor run configurations and what a run may override |
+| [schemas/README.md](../schemas/README.md) | Compilation from `task.yaml` into the generated task artifacts |
+| [scripts/README.md](../scripts/README.md) | Run, preparation, calibration, analysis, and release entry points |
+| [verify/README.md](../verify/README.md) | The trusted verifier: deployment, gates, measurement, and grading |
+| [harbor_envs/README.md](../harbor_envs/README.md) | Modal execution, lifecycle, and trajectory collection |
+
+`tests/test_directory_readmes.py` keeps the guides honest: it fails when a documented module,
+script, or run configuration is missing from its guide, or when a guide lists one that no longer
+exists.
+
 ## Repository health check
 
 `scripts/release/check_repo_health.py` is an offline audit of the things that silently rot when a

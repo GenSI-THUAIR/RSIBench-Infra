@@ -178,14 +178,16 @@ and correctness thresholds, and the submission review procedure.
 
 ## Repository
 
+Each directory below carries a guide describing what it owns and where its contract boundaries are.
+
 | Directory | Contents |
 | --- | --- |
-| `tasks/` | Task contracts, launch scripts, reference solutions, and input manifests |
-| `configs/` | Modal execution presets |
-| `schemas/` | Task and run-configuration compilation |
-| `harbor_envs/` | Modal execution and lifecycle helpers |
-| `verify/` | Trusted deployment, quality checks, measurement, and grading |
-| `scripts/` | Execution, preparation, calibration, analysis, and release tools |
+| [`tasks/`](tasks/README.md) | Task contracts, launch scripts, reference solutions, and input manifests |
+| [`configs/`](configs/README.md) | Modal execution presets |
+| [`schemas/`](schemas/README.md) | Task and run-configuration compilation |
+| [`harbor_envs/`](harbor_envs/README.md) | Modal execution and lifecycle helpers |
+| [`verify/`](verify/README.md) | Trusted deployment, quality checks, measurement, and grading |
+| [`scripts/`](scripts/README.md) | Execution, preparation, calibration, analysis, and release tools |
 | `docs/evidence/sol/` | Numerical SOL results and reproducible calculation inputs |
 | `tests/` | Protocol, execution, scoring, and release checks |
 

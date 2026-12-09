@@ -10,6 +10,7 @@ Contributions that add tasks, improve verification reliability, or submit verifi
 | Propose a new inference-optimization task | [New task proposal form](https://github.com/GenSI-THUAIR/RSIBench-Infra/issues/new?template=new-task.yml) |
 | Submit an evaluation for the leaderboard | [Leaderboard submission form](https://github.com/GenSI-THUAIR/RSIBench-Infra/issues/new?template=leaderboard-submission.yml) |
 | Report a sandbox escape, verifier trust issue, or leaked credential | [Private vulnerability report](https://github.com/GenSI-THUAIR/RSIBench-Infra/security/advisories/new), see [SECURITY.md](SECURITY.md) |
+| Learn what a directory owns before changing it | [Directory guides](docs/development.md#directory-guides) |
 | Open a pull request | Run the checklist below; the [pull request template](.github/PULL_REQUEST_TEMPLATE.md) is applied automatically |
 
 ## Local Validation Checklist
