@@ -1,0 +1,118 @@
+name: Leaderboard submission
+description: Submit a verified model or agent evaluation for the RSIBench-Infra leaderboard.
+title: "[Leaderboard Submission] "
+labels:
+  - leaderboard
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Reviewers rerun the offline audit on the result directory you link, so audit it yourself
+        first and resolve every reported failure. See
+        [docs/sol-audit.md](https://github.com/GenSI-THUAIR/RSIBench-Infra/blob/main/docs/sol-audit.md)
+        and the submission checklist in
+        [CONTRIBUTING.md](https://github.com/GenSI-THUAIR/RSIBench-Infra/blob/main/CONTRIBUTING.md).
+
+        Smoke and calibration runs (`RSIBENCH_SMOKE=1` or `configs/harbor-modal-smoke.yaml`) are
+        wiring checks and cannot be submitted as formal scores.
+  - type: input
+    id: model
+    attributes:
+      label: Model
+      description: Model name and version exactly as it should appear on the leaderboard.
+      placeholder: Example-Model 1.0 (provider/example-model-1.0)
+    validations:
+      required: true
+  - type: input
+    id: agent
+    attributes:
+      label: Coding agent and version
+      placeholder: codex 0.5.0
+    validations:
+      required: true
+  - type: dropdown
+    id: track
+    attributes:
+      label: Track
+      options:
+        - RSIBench-Infra Lite (5 single-GPU tasks)
+        - Extended open-source H20 tasks
+        - Other subset (describe below)
+    validations:
+      required: true
+  - type: dropdown
+    id: hardware
+    attributes:
+      label: Model-service hardware SKU
+      description: >-
+        The GPU that hosted the measured model service. Lite results are priced against H200;
+        the extended open-source tasks declare H20.
+      options:
+        - NVIDIA H200
+        - NVIDIA H20
+        - Other (describe below)
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Task commit or Harbor Hub dataset version
+      description: Repository commit of the task definitions, or the Harbor Hub dataset version you ran.
+      placeholder: "rsibench-infra/rsibench-infra-lite @ <version>"
+    validations:
+      required: true
+  - type: textarea
+    id: results
+    attributes:
+      label: Per-task results
+      description: One row per task with the measured throughput, speedup, reward, and `sol_score`.
+      value: |
+        | Task | Measured throughput | Unit | Speedup | Correctness gate | reward | sol_score |
+        | --- | ---: | --- | ---: | --- | ---: | ---: |
+        |  |  |  |  |  |  |  |
+    validations:
+      required: true
+  - type: textarea
+    id: audit
+    attributes:
+      label: Offline audit output
+      description: >-
+        Output of `python scripts/analysis/audit_sol.py --result-dir <job directory>` over the
+        submitted run. Pass `--hardware H200` for Lite results so the published H200 denominator
+        and SOL preset are applied. Every check must pass (exit code 0).
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: evidence
+    attributes:
+      label: Evidence location
+      description: >-
+        Harbor Hub job link or a downloadable archive of the complete job directory, including
+        `config.json`, `result.json`, per-trial `lock.json`, `verifier/reward.json`,
+        `verifier/verifier-config.json`, `verifier/runtime.json`, `verifier/benchmark-summary.json`,
+        `artifacts/submit_oci.tar.gz`, and the agent trajectories.
+    validations:
+      required: true
+  - type: textarea
+    id: notes
+    attributes:
+      label: Notes
+      description: >-
+        Partial coverage, provider refusals, retried trials, seed count, or any deviation a
+        reviewer should know about.
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Submission requirements
+      options:
+        - label: Full evaluation workloads ran with correctness gates enabled; no smoke or calibration configuration was used.
+          required: true
+        - label: Model precision, workload definition, and calibrated thresholds were preserved; only the inference deployment was modified.
+          required: true
+        - label: The complete Harbor job directory is retained and reachable from the evidence link.
+          required: true
+        - label: "`python scripts/analysis/audit_sol.py --result-dir <job directory>` exits 0 on this run."
+          required: true
+        - label: The attached logs, trajectories, and archives contain no credentials, tokens, or private endpoints.
+          required: true

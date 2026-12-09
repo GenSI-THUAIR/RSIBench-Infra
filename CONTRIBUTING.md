@@ -2,6 +2,16 @@
 
 Contributions that add tasks, improve verification reliability, or submit verified leaderboard runs are welcome.
 
+## Where to Start
+
+| Intent | Entry point |
+| --- | --- |
+| Report a defect in the harness, verifier, scripts, or docs | [Bug report form](https://github.com/GenSI-THUAIR/RSIBench-Infra/issues/new?template=bug-report.yml) |
+| Propose a new inference-optimization task | [New task proposal form](https://github.com/GenSI-THUAIR/RSIBench-Infra/issues/new?template=new-task.yml) |
+| Submit an evaluation for the leaderboard | [Leaderboard submission form](https://github.com/GenSI-THUAIR/RSIBench-Infra/issues/new?template=leaderboard-submission.yml) |
+| Report a sandbox escape, verifier trust issue, or leaked credential | [Private vulnerability report](https://github.com/GenSI-THUAIR/RSIBench-Infra/security/advisories/new), see [SECURITY.md](SECURITY.md) |
+| Open a pull request | Run the checklist below; the [pull request template](.github/PULL_REQUEST_TEMPLATE.md) is applied automatically |
+
 ## Local Validation Checklist
 
 Before opening a pull request, run the offline verification suite from the repository root:
@@ -29,4 +39,9 @@ Official leaderboard results and interactive trajectories are published at [rsib
 1. Run all five tasks using the published Harbor Hub dataset (`harbor run -d rsibench-infra/rsibench-infra-lite --env modal --agent <agent> --model <model>`) or the source runner (`configs/harbor-modal.yaml`) with full workloads and correctness gates enabled.
 2. Retain the complete Harbor job directory (`config.json`, `result.json`, per-trial `lock.json`, `verifier/reward.json`, `verifier/verifier-config.json`, `verifier/runtime.json`, `verifier/benchmark-summary.json`, `artifacts/submit_oci.tar.gz`, and ATIF agent trajectories).
 3. Audit the recorded scores offline with `python scripts/analysis/audit_sol.py --result-dir <job directory>` and resolve every reported failure. Reviewers run the same checks; see [docs/sol-audit.md](docs/sol-audit.md).
-4. Open a GitHub Issue on `GenSI-THUAIR/RSIBench-Infra` using the `[Leaderboard Submission]` prefix with the model/agent version, hardware SKU, per-task speedup and SOL scores, and a Harbor Hub job link or downloadable archive for verification.
+4. Open a GitHub Issue on `GenSI-THUAIR/RSIBench-Infra` with the [leaderboard submission form](https://github.com/GenSI-THUAIR/RSIBench-Infra/issues/new?template=leaderboard-submission.yml), which keeps the `[Leaderboard Submission]` prefix and collects the model/agent version, hardware SKU, per-task speedup and SOL scores, the audit output, and a Harbor Hub job link or downloadable archive for verification.
+
+## Citing RSIBench-Infra
+
+Cite the benchmark with the metadata in [CITATION.cff](CITATION.cff), which GitHub renders as a
+ready-to-copy citation, or with the BibTeX entry in [README.md](README.md#citation).

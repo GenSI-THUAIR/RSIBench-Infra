@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Leaderboard and trajectories
+    url: https://rsibench-infra.github.io/
+    about: Published results, per-task scores, and interactive agent trajectories.
+  - name: Documentation
+    url: https://github.com/GenSI-THUAIR/RSIBench-Infra/tree/main/docs
+    about: Running the benchmark, self-hosted GPUs, evaluation formulas, SOL references, and result auditing.
+  - name: Report a security vulnerability
+    url: https://github.com/GenSI-THUAIR/RSIBench-Infra/security/advisories/new
+    about: Report sandbox escapes, verifier trust issues, or leaked credentials privately.

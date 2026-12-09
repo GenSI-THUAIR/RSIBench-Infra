@@ -1,0 +1,104 @@
+name: New task proposal
+description: Propose a new inference-optimization task for RSIBench-Infra.
+title: "[New Task] "
+labels:
+  - new-task
+body:
+  - type: markdown
+    attributes:
+      value: |
+        A task is accepted only if an independent party can reproduce it: public model weights at
+        a pinned revision, a public container image at a pinned digest, a fixed workload, a
+        calibrated correctness gate, and an Oracle baseline. Read
+        [CONTRIBUTING.md](https://github.com/GenSI-THUAIR/RSIBench-Infra/blob/main/CONTRIBUTING.md)
+        and [docs/development.md](https://github.com/GenSI-THUAIR/RSIBench-Infra/blob/main/docs/development.md)
+        before filing. Open the proposal before the pull request so the contract can be reviewed early.
+  - type: input
+    id: task_id
+    attributes:
+      label: Proposed task ID
+      description: Lowercase `infer-<model>-<size>` matching the existing naming.
+      placeholder: infer-example-7b
+    validations:
+      required: true
+  - type: textarea
+    id: motivation
+    attributes:
+      label: Motivation
+      description: >-
+        What optimization problem this task exposes, and why existing tasks do not already cover it.
+    validations:
+      required: true
+  - type: input
+    id: model
+    attributes:
+      label: Model repository and pinned revision
+      description: Public model repository with a 40-character revision, plus its license.
+      placeholder: "org/Example-Model-7B @ <40-char commit> (Apache-2.0)"
+    validations:
+      required: true
+  - type: input
+    id: engine
+    attributes:
+      label: Inference engine and image digest
+      description: Engine, version, and the public container image pinned by digest.
+      placeholder: "SGLang v0.5.19 (docker.io/lmsysorg/sglang@sha256:...)"
+    validations:
+      required: true
+  - type: input
+    id: hardware
+    attributes:
+      label: Hardware topology
+      description: GPU SKU and the model-service GPU count, including multi-node layout if any.
+      placeholder: 8x NVIDIA H20, single node
+    validations:
+      required: true
+  - type: textarea
+    id: workload
+    attributes:
+      label: Performance workload
+      description: >-
+        Request trace or case set, concurrency, measurement window, throughput unit, and the
+        frozen input manifest with SHA-256 identities.
+    validations:
+      required: true
+  - type: textarea
+    id: gate
+    attributes:
+      label: Correctness gate
+      description: >-
+        Gate kind, dataset or reference artifacts, threshold, and how the threshold was
+        calibrated so an unmodified deployment passes and a precision-breaking change fails.
+    validations:
+      required: true
+  - type: textarea
+    id: baseline
+    attributes:
+      label: Baseline plan or measurement
+      description: >-
+        How the Oracle baseline is produced: three complete measurements with passing
+        correctness gates, their mean, and the calibration receipts you will contribute.
+    validations:
+      required: true
+  - type: textarea
+    id: headroom
+    attributes:
+      label: Expected optimization headroom
+      description: >-
+        Known legitimate optimizations and, if available, the analytical SOL reference and its
+        inputs. State any ceiling you measured.
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Task contract requirements
+      options:
+        - label: Model weights, container image, and evaluation inputs are publicly obtainable and pinned (revision, digest, SHA-256 manifest).
+          required: true
+        - label: The task has no dependency on proprietary or internal infrastructure, and its licenses permit benchmark use.
+          required: true
+        - label: The contract lives in `task.yaml`; no generated `task.toml`, `instruction.md`, or `tests/verifier-config.json` will be hand-edited.
+          required: true
+        - label: The task is scoreable without Modal through `python scripts/release/build_standalone_bundle.py tasks/<task>`.
+          required: true
+        - label: I will add the model, license, image digest, and workload row to `PROVENANCE.md`.
+          required: true

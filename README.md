@@ -17,7 +17,8 @@ on [Modal](https://modal.com/docs) or standalone Docker/Kubernetes GPU clusters.
 [Run the benchmark](docs/running.md) · [Run on your own GPUs](docs/standalone.md) ·
 [Evaluation](docs/evaluation.md) · [SOL references](docs/sol.md) ·
 [Audit results](docs/sol-audit.md) · [Provenance](PROVENANCE.md) ·
-[Contributing](CONTRIBUTING.md) · [Development](docs/development.md)
+[Contributing](CONTRIBUTING.md) · [Development](docs/development.md) ·
+[Security](SECURITY.md)
 
 ## Tasks and reference results
 
@@ -192,9 +193,22 @@ See [Development](docs/development.md) for validation and source export, [PROVEN
 
 ## Submitting to the leaderboard
 
-To submit official results to the RSIBench-Infra leaderboard, open a GitHub issue with the prefix `[Leaderboard Submission]` following the checklist in [CONTRIBUTING.md](CONTRIBUTING.md), including the task commit or Harbor Hub dataset version, complete Harbor trial logs, compliance verdicts, and per-task throughput/SOL scores. Run the [offline audit](docs/sol-audit.md) over the result directory first; reviewers run the same checks.
+To submit official results to the RSIBench-Infra leaderboard, open a GitHub issue with the [leaderboard submission form](https://github.com/GenSI-THUAIR/RSIBench-Infra/issues/new?template=leaderboard-submission.yml) following the checklist in [CONTRIBUTING.md](CONTRIBUTING.md), including the task commit or Harbor Hub dataset version, complete Harbor trial logs, compliance verdicts, and per-task throughput/SOL scores. Run the [offline audit](docs/sol-audit.md) over the result directory first; reviewers run the same checks.
+
+## Community
+
+| Intent | Entry point |
+| --- | --- |
+| Report a defect | [Bug report](https://github.com/GenSI-THUAIR/RSIBench-Infra/issues/new?template=bug-report.yml) |
+| Propose a task | [New task proposal](https://github.com/GenSI-THUAIR/RSIBench-Infra/issues/new?template=new-task.yml) |
+| Submit results | [Leaderboard submission](https://github.com/GenSI-THUAIR/RSIBench-Infra/issues/new?template=leaderboard-submission.yml) |
+| Report a vulnerability | [Private advisory](https://github.com/GenSI-THUAIR/RSIBench-Infra/security/advisories/new), scope in [SECURITY.md](SECURITY.md) |
+| Change code or docs | [CONTRIBUTING.md](CONTRIBUTING.md) and the [pull request checklist](.github/PULL_REQUEST_TEMPLATE.md) |
 
 ## Citation
+
+Machine-readable citation metadata lives in [CITATION.cff](CITATION.cff); GitHub renders it as a
+ready-to-copy citation in the sidebar. BibTeX:
 
 ```bibtex
 @misc{wu2026rsibenchinfra,

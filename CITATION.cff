@@ -1,0 +1,39 @@
+cff-version: 1.2.0
+message: If you use RSIBench-Infra, please cite it as below.
+title: "RSIBench-Infra: Evaluating AI Agents on Real, Production-Scale Infrastructure Optimization"
+abstract: >-
+  RSIBench-Infra is a benchmark for evaluating coding agents on inference
+  optimization. Agents modify SGLang, vLLM, vLLM-Omni, or TensorRT-LLM
+  deployments and submit an OCI filesystem layer, which a trusted verifier
+  scores on fixed workloads while preserving model precision and calibrated
+  correctness gates.
+type: software
+version: 0.1.0
+license: MIT
+url: https://rsibench-infra.github.io/
+repository-code: https://github.com/GenSI-THUAIR/RSIBench-Infra
+keywords:
+  - benchmark
+  - coding-agents
+  - inference-optimization
+  - llm-serving
+  - gpu-performance
+authors:
+  - given-names: Hanlin
+    family-names: Wu
+  - given-names: Yifei
+    family-names: Wang
+  - given-names: Zhicheng
+    family-names: Cai
+  - given-names: Huan-ang
+    family-names: Gao
+  - given-names: Wei-Ying
+    family-names: Ma
+  - given-names: Ya-Qin
+    family-names: Zhang
+  - given-names: Jingjing
+    family-names: Liu
+  - given-names: Mingxuan
+    family-names: Wang
+  - given-names: Hao
+    family-names: Zhou

@@ -1,0 +1,108 @@
+name: Bug report
+description: Report a defect in the harness, a verifier, an evaluator, a script, or the documentation.
+title: "[Bug] "
+labels:
+  - bug
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Please reproduce against current `main` first. Redact credentials, tokens, and private
+        endpoints from every log you paste. For a suspected security issue, use
+        [private vulnerability reporting](https://github.com/GenSI-THUAIR/RSIBench-Infra/security/advisories/new)
+        instead of this form.
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened
+      description: The failure, the component you believe is responsible, and its impact.
+      placeholder: |
+        `verify/standalone/run_eval.py` exits before collecting rank-0 logs when ...
+    validations:
+      required: true
+  - type: dropdown
+    id: task
+    attributes:
+      label: Affected task
+      description: The task the failure occurs on, if it is task-specific.
+      options:
+        - Not task-specific
+        - infer-glm5p3-744b
+        - infer-inkling-975b
+        - infer-kimik3-2p8t
+        - infer-lingbotworld2p0-14b
+        - infer-llada2p1mini-16b
+        - infer-minimaxh3-64b
+        - infer-museglimmer-30b
+        - infer-nemotron3ultra-550a55b
+        - infer-pi0p5libero-3p3b
+        - infer-qwen3p8-27b
+        - infer-qwen3ttsbase-1p7b
+        - infer-qwen3vl-32b
+        - infer-wan2p2ti2v-5b
+    validations:
+      required: true
+  - type: dropdown
+    id: environment
+    attributes:
+      label: Execution environment
+      options:
+        - Offline only (tests / task compilation / scripts)
+        - Modal
+        - Standalone Docker
+        - Standalone Kubernetes
+        - Standalone Slurm
+        - Harbor Hub dataset
+        - Other
+    validations:
+      required: true
+  - type: input
+    id: commit
+    attributes:
+      label: Commit or dataset version
+      description: Repository commit you tested, or the Harbor Hub dataset version.
+      placeholder: "main @ <commit sha>"
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Reproduction
+      description: Exact commands, with the smallest reproduction you found.
+      render: shell
+      placeholder: |
+        python -m schemas.build --check tasks/infer-qwen3p8-27b
+        python -m pytest tests/test_standalone_bundle.py -q
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behaviour
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs and artifacts
+      description: >-
+        Relevant output, redacted. For a scored run, the useful files are `result.json`,
+        `verifier/reward.json`, `verifier/verifier-config.json`, `verifier/runtime.json`, and
+        the service or benchmark logs.
+      render: text
+  - type: input
+    id: platform
+    attributes:
+      label: Platform and Python version
+      placeholder: Linux x86_64, Python 3.12, uv 0.9
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Before submitting
+      options:
+        - label: I reproduced the problem on current `main` or named the commit I tested.
+          required: true
+        - label: I ran the offline checks relevant to the failure (`python -m schemas.build --check tasks/*/`, `python -m pytest tests -q`).
+          required: true
+        - label: The logs I attached contain no credentials, tokens, or private endpoints.
+          required: true
