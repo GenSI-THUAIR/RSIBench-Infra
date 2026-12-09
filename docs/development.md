@@ -38,6 +38,20 @@ local workspace paths out of published documentation and evidence metadata.
 Numerical inputs, model specifications, hardware assumptions, and SHA-256
 identities support reproducibility without exposing those details.
 
+## Standalone bundles
+
+`scripts/release/build_standalone_bundle.py` materializes the verifier `/tests` layout of one task
+from its `task.yaml`, so the task can be scored on your own Docker, Kubernetes, or Slurm GPUs:
+
+```bash
+python scripts/release/build_standalone_bundle.py tasks/infer-glm5p3-744b
+```
+
+The builder reads only `task.yaml`, the frozen manifests it pins, and repository evaluator sources;
+it rejects manifest drift and records a `bundle_sha256` over every bundled file. Changes to the
+standalone evaluator or the delivery payloads therefore reach standalone users through a rebuild.
+See [Run on your own GPUs](standalone.md) for the operator-facing procedure.
+
 ## Analysis
 
 [SOL references](sol.md) documents the analytical inputs and calculation tools.

@@ -184,3 +184,18 @@ from source, pass `--prebuilt-images-json <manifest.json>` to
 `scripts/release/build_harbor_dataset.py` to layer thin task contexts directly onto those base
 images.
 
+## Execution without Modal
+
+Every task, including the eight extended H20 tasks and the two multi-node ones, can also be scored
+on your own GPUs. `scripts/release/build_standalone_bundle.py` materializes a self-contained
+verifier bundle from `task.yaml`, which you then run inside the task's pinned image on a Docker
+host, a Kubernetes Job, or a Slurm step:
+
+```bash
+python scripts/release/build_standalone_bundle.py "tasks/$TASK" \
+  --data-source /path/to/frozen-data/$TASK --copy-data
+```
+
+[Run on your own GPUs](standalone.md) covers asset staging, submission generation, the per-node
+multi-node contract, the full environment-variable reference, and troubleshooting.
+

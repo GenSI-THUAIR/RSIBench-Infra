@@ -20,6 +20,7 @@ python scripts/release/export_source.py
 - Pin upstream model revisions (40-character Git commits), container image digests (`@sha256:...`), and evaluation input SHA-256 manifests.
 - Preserve model numerical precision, full evaluation workloads, and calibrated correctness thresholds. Smoke configurations (`RSIBENCH_SMOKE=1` or `harbor-modal-smoke.yaml`) are strictly for wiring checks and cannot be submitted as formal scores.
 - Keep all new code, comments, error messages, and documentation in English and free of private paths, credentials, or internal endpoints.
+- A task must stay scoreable without Modal. After changing a task contract, the standalone evaluator, or a trusted payload, rebuild the task bundle with `python scripts/release/build_standalone_bundle.py tasks/<task>` and keep [docs/standalone.md](docs/standalone.md) accurate.
 
 ## Submitting Leaderboard Results
 
