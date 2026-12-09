@@ -18,6 +18,31 @@ Contributions should preserve workload identity, model precision, correctness
 thresholds, and baseline provenance. Changes to bound inputs require updated
 hashes and validation of the affected task compilation and scoring paths.
 
+## Repository health check
+
+`scripts/release/check_repo_health.py` is an offline audit of the things that silently rot when a
+file is renamed: documentation links and task contracts. It reads the Git index and the working
+tree only, so it needs no credentials, no GPU, and no network access:
+
+```bash
+python -m schemas.build tasks/*/          # compiled artifacts are inputs to the tasks group
+python scripts/release/check_repo_health.py
+python scripts/release/check_repo_health.py --only links
+```
+
+| Group | What it verifies |
+| --- | --- |
+| `links` | Every relative link in tracked `*.md` files resolves to a tracked file or directory, and every `#anchor` matches a heading of the linked document. |
+| `paths` | Every repository path quoted in documentation — runner scripts, configs, evaluators, task artifacts — is tracked, at the root or inside `tasks/<task>/`. |
+| `tasks` | Every task keeps the public contract: compiled artifacts present, digest-pinned public image, 40-character model revision, manifest digests matching `runtimes/`, mounts under `/mnt/rsibench`, a positive baseline denominator, and an executable oracle solution that packs the layer artifact. |
+| `configs` | Every `configs/harbor-*.yaml` points at tracked task directories, tracked environment and verifier modules, and a relative jobs directory. |
+| `canary` | The contamination canary stays in `README.md`, `PROVENANCE.md`, the instruction template, and all 13 compiled instructions. |
+
+Problems are printed as `<path>[:<line>]: <description>` and the exit code is 1 when any group
+reports one, so the check runs in CI next to the release scan. It complements rather than replaces
+`python -m schemas.build --check tasks/*/` (which compiles contracts) and
+`python scripts/release/export_source.py` (which scans for credentials and private paths).
+
 ## Source release
 
 Stage the intended public files, scan them, and export a source snapshot:

@@ -189,7 +189,14 @@ and correctness thresholds, and the submission review procedure.
 | `docs/evidence/sol/` | Numerical SOL results and reproducible calculation inputs |
 | `tests/` | Protocol, execution, scoring, and release checks |
 
-See [Development](docs/development.md) for validation and source export, [PROVENANCE.md](PROVENANCE.md) for pinned model/dataset/engine licenses and revisions, and [CONTRIBUTING.md](CONTRIBUTING.md) for submitting tasks or leaderboard results.
+Audit a checkout offline — documentation links, quoted paths, task contracts, run configurations,
+and the contamination canary — without cloud credentials or a GPU:
+
+```bash
+python scripts/release/check_repo_health.py
+```
+
+See [Development](docs/development.md) for validation and source export, the [repository health check](docs/development.md#repository-health-check) for its check groups, [PROVENANCE.md](PROVENANCE.md) for pinned model/dataset/engine licenses and revisions, and [CONTRIBUTING.md](CONTRIBUTING.md) for submitting tasks or leaderboard results.
 
 ## Submitting to the leaderboard
 

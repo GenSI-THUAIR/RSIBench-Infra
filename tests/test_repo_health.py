@@ -1,0 +1,462 @@
+"""Offline checks for the repository health tool: markdown links, documented paths, task contracts."""
+from __future__ import annotations
+
+from copy import deepcopy
+import hashlib
+import json
+from pathlib import Path
+
+import pytest
+import yaml
+
+from scripts.release.check_repo_health import (
+    CANARY,
+    CHECKS,
+    EXECUTABLE_MODE,
+    Repo,
+    anchor_slug,
+    check_canary,
+    check_documented_paths,
+    check_links,
+    check_run_configs,
+    check_task,
+    check_tasks,
+    heading_anchors,
+    main,
+    relative_link_targets,
+    resolve_link,
+    run_checks,
+)
+
+ROOT = Path(__file__).resolve().parents[1]
+REGULAR_MODE = 0o100644
+TASK_ID = "infer-demo-1b"
+MODEL_MANIFEST = {"files": [{"path": "config.json", "bytes": 5, "sha256": "a" * 64}], "total_bytes": 5}
+DATA_MANIFEST = {"files": [{"path": "prompts.jsonl", "bytes": 7, "sha256": "b" * 64}], "total_bytes": 7}
+SOLVE_SCRIPT = """#!/usr/bin/env bash
+# Oracle baseline for the synthetic task used by the health check tests.
+set -euo pipefail
+tar -czf /workspace/submit_oci.tar.gz oci
+"""
+LAUNCH_SCRIPT = """#!/usr/bin/env bash
+# Published baseline launch command of the synthetic task.
+exec python3 -m engine.launch_server --model /mnt/rsibench/demo
+"""
+SETUP_SCRIPT = """#!/usr/bin/env bash
+# Image build step of the synthetic task.
+set -euo pipefail
+pip install --no-deps demo-engine
+"""
+
+
+def digest(payload: dict) -> str:
+    return hashlib.sha256(json.dumps(payload, indent=2).encode()).hexdigest()
+
+
+def task_config() -> dict:
+    """Return a synthetic task contract that satisfies every public task invariant."""
+    return {
+        "schema_version": "1.4",
+        "task": {"name": f"rsibench/{TASK_ID}", "version": "0.1.0", "description": "Synthetic demo task"},
+        "environment": {
+            "os": "linux", "nodes": 1, "gpus": 1, "gpu_types": ["NVIDIA_H20"],
+            "mounts": ["/mnt/rsibench/demo", "/mnt/rsibench/rsibench"],
+        },
+        "verifier": {
+            "environment_mode": "separate",
+            "environment": {"os": "linux", "nodes": 1, "gpus": 0, "gpu_types": ["CPU_ONLY"],
+                            "mounts": ["/mnt/rsibench/demo"]},
+            "scoring": {
+                "layer_artifact": "submit_oci.tar.gz",
+                "performance_baseline": {"unit": "tokens/s", "higher_is_better": True,
+                                         "output_throughput": 101.5, "source": "Public calibration reference.",
+                                         "protocol": "demo fixed window"},
+            },
+        },
+        "platforms": {
+            "modal": {
+                "image": f"docker.io/demo/engine@sha256:{'c' * 64}",
+                "setup": "runtimes/open-setup.sh",
+                "baseline": "runtimes/modal-baseline.json",
+                "model": {"repository": "Demo/Model-FP8", "revision": "d" * 40, "volume": "demo-model",
+                          "mount": "/mnt/rsibench/demo", "manifest": "runtimes/open-model.json",
+                          "manifest_sha256": digest(MODEL_MANIFEST)},
+                "data": {"volume": "demo-data", "mount": "/mnt/rsibench/rsibench",
+                         "manifest": "runtimes/open-data.json", "manifest_sha256": digest(DATA_MANIFEST)},
+            }
+        },
+    }
+
+
+def task_files(config: dict | None = None) -> dict[str, tuple[str, int | None]]:
+    """Return the file layout of the synthetic task; a None mode marks an untracked compiled artifact."""
+    config = task_config() if config is None else config
+    task = f"tasks/{TASK_ID}"
+    return {
+        f"{task}/task.yaml": (yaml.safe_dump(config, sort_keys=False), REGULAR_MODE),
+        f"{task}/environment/launch.sh": (LAUNCH_SCRIPT, EXECUTABLE_MODE),
+        f"{task}/solution/solve.sh": (SOLVE_SCRIPT, EXECUTABLE_MODE),
+        f"{task}/runtimes/open-model.json": (json.dumps(MODEL_MANIFEST, indent=2), REGULAR_MODE),
+        f"{task}/runtimes/open-data.json": (json.dumps(DATA_MANIFEST, indent=2), REGULAR_MODE),
+        f"{task}/runtimes/open-setup.sh": (SETUP_SCRIPT, REGULAR_MODE),
+        f"{task}/runtimes/modal-baseline.json": (
+            json.dumps({"performance_baseline": {"unit": "tokens/s", "output_throughput": 99.0,
+                                                 "source": "Public calibration reference."}}), REGULAR_MODE),
+        f"{task}/task.toml": ("name = 'rsibench/infer-demo-1b'\n", None),
+        f"{task}/instruction.md": (f"# Demo\n\nContamination canary: {CANARY}\n", None),
+        f"{task}/tests/verifier-config.json": (json.dumps({"serve_gpus_per_node": 1}), None),
+    }
+
+
+def fake_repo(root: Path, files: dict[str, tuple[str, int | None]]) -> Repo:
+    """Materialize a synthetic checkout; files with a None mode exist on disk but stay untracked."""
+    tracked = {}
+    for name, (text, mode) in files.items():
+        path = root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+        if mode is not None:
+            tracked[name] = mode
+    return Repo(root, tracked)
+
+
+def docs_repo(root: Path, documents: dict[str, str], extra: dict[str, int] | None = None) -> Repo:
+    files = {name: (text, REGULAR_MODE) for name, text in documents.items()}
+    repo = fake_repo(root, files)
+    repo.tracked.update(extra or {})
+    return Repo(root, repo.tracked)
+
+
+# --- Anchors and link resolution -------------------------------------------------------------
+
+
+@pytest.mark.parametrize("title, slug", [
+    ("Local Validation Checklist", "local-validation-checklist"),
+    ("SOL (Speed-of-Light) Scores", "sol-speed-of-light-scores"),
+    ("Run `schemas.build` first", "run-schemasbuild-first"),
+    ("Citing RSIBench-Infra", "citing-rsibench-infra"),
+    ("[Standalone](docs/standalone.md) evaluation", "standalone-evaluation"),
+    ("GPU_TYPES and env", "gpu_types-and-env"),
+])
+def test_anchor_slug_matches_github_rules(title, slug):
+    assert anchor_slug(title) == slug
+
+
+def test_heading_anchors_skips_fenced_code_and_numbers_repeats():
+    text = ("# Title\n\n```bash\n# Not A Heading\n```\n\n"
+            "## Section\n\n## Section\n\n<a name=\"legacy-anchor\"></a>\n")
+    assert heading_anchors(text) == {"title", "section", "section-1", "legacy-anchor"}
+
+
+@pytest.mark.parametrize("name, target, resolved", [
+    ("README.md", "docs/sol.md", "docs/sol.md"),
+    ("docs/sol.md", "../README.md", "README.md"),
+    ("docs/sol.md", "evidence/sol", "docs/evidence/sol"),
+    ("docs/sol.md", "/README.md", "README.md"),
+    ("README.md", "../outside.md", None),
+    ("docs/sol.md", "../../outside.md", None),
+])
+def test_resolve_link_rejects_targets_outside_the_repository(name, target, resolved):
+    assert resolve_link(name, target) == resolved
+
+
+def test_relative_link_targets_skips_external_links_and_anchors():
+    text = ("[a](docs/sol.md) [b](https://example.com) [c](mailto:x@example.com) "
+            "[d](#section) [e](docs/sol.md#scoring) [f]()")
+    assert relative_link_targets(text) == ["docs/sol.md", "docs/sol.md"]
+
+
+# --- Link and documented-path checks ---------------------------------------------------------
+
+
+def test_check_links_accepts_tracked_targets_directories_and_anchors(tmp_path):
+    repo = docs_repo(tmp_path, {
+        "README.md": ("# Title\n\n[docs](docs/sol.md) [dir](docs) [anchor](#title)\n"
+                      "[deep](docs/sol.md#scoring-rules) [external](https://example.com/a.md)\n"),
+        "docs/sol.md": "# Scoring Rules\n\n[back](../README.md#title)\n",
+    })
+    assert check_links(repo) == []
+
+
+@pytest.mark.parametrize("document, fragment", [
+    ("[gone](docs/missing.md)", "link target is not tracked by Git"),
+    ("[anchor](docs/sol.md#absent)", "link anchor has no matching heading"),
+    ("[outside](../elsewhere.md)", "link escapes the repository"),
+    ("[empty]()", "empty link target"),
+])
+def test_check_links_reports_each_broken_link_kind(tmp_path, document, fragment):
+    repo = docs_repo(tmp_path, {"README.md": f"# Title\n\n{document}\n",
+                                "docs/sol.md": "# Scoring Rules\n"})
+    problems = check_links(repo)
+    assert len(problems) == 1 and fragment in problems[0]
+    assert problems[0].startswith("README.md:3:")
+
+
+def test_check_links_reports_untracked_target_that_exists_on_disk(tmp_path):
+    repo = docs_repo(tmp_path, {"README.md": "# Title\n\n[local](notes.md)\n"})
+    (tmp_path / "notes.md").write_text("# Local notes\n")
+    assert check_links(repo) == ["README.md:3: link target is not tracked by Git: notes.md"]
+
+
+def test_check_documented_paths_accepts_tracked_and_compiled_task_artifacts(tmp_path):
+    repo = fake_repo(tmp_path, task_files() | {
+        "README.md": ("Run `scripts/release/check_repo_health.py` and inspect\n"
+                      "`tests/verifier-config.json` plus `tasks/infer-demo-1b/instruction.md`;\n"
+                      "never hand-edit `tasks/<task>/task.toml` or `tasks/*/task.yaml`.\n", REGULAR_MODE),
+        "scripts/release/check_repo_health.py": ("print('demo')\n", REGULAR_MODE),
+    })
+    assert check_documented_paths(repo) == []
+
+
+def test_check_documented_paths_reports_renamed_scripts_and_configs(tmp_path):
+    repo = fake_repo(tmp_path, task_files() | {
+        "docs/running.md": ("Run `scripts/run/removed_runner.py` with `configs/harbor-gone.yaml`.\n",
+                            REGULAR_MODE),
+    })
+    problems = check_documented_paths(repo)
+    assert len(problems) == 2
+    assert all(problem.startswith("docs/running.md:1: documented path is not tracked") for problem in problems)
+    assert "scripts/run/removed_runner.py" in problems[0] and "configs/harbor-gone.yaml" in problems[1]
+
+
+# --- Task contract checks --------------------------------------------------------------------
+
+
+def task_problems(root: Path, *, config: dict | None = None,
+                  files: dict[str, tuple[str, int | None]] | None = None) -> list[str]:
+    layout = task_files(config) if files is None else files
+    return check_tasks(fake_repo(root, layout))
+
+
+def test_check_tasks_accepts_the_synthetic_public_contract(tmp_path):
+    assert task_problems(tmp_path) == []
+
+
+def test_check_tasks_requires_at_least_one_task(tmp_path):
+    repo = fake_repo(tmp_path, {"README.md": ("# Title\n", REGULAR_MODE)})
+    assert check_tasks(repo) == ["tasks/: no tracked task.yaml found"]
+
+
+@pytest.mark.parametrize("mutate, fragment", [
+    (lambda c: c["task"].__setitem__("name", "rsibench/other"), "task.name must be rsibench/infer-demo-1b"),
+    (lambda c: c["task"].__setitem__("version", " "), "task.version must not be empty"),
+    (lambda c: c.__setitem__("schema_version", ""), "schema_version must not be empty"),
+    (lambda c: c["environment"].__setitem__("gpu_types", ["NVIDIA_H200"]),
+     "environment.gpu_types must declare exactly [NVIDIA_H20]"),
+    (lambda c: c["environment"].__setitem__("gpus", 0),
+     "environment.gpus disagrees with environment.gpu_types"),
+    (lambda c: c["environment"].__setitem__("nodes", 0), "environment.nodes must be a positive integer"),
+    (lambda c: c["verifier"]["environment"].__setitem__("gpus", 2),
+     "verifier.environment.gpus disagrees with verifier.environment.gpu_types"),
+    (lambda c: c["verifier"]["environment"].__setitem__("mounts", ["/scratch/private"]),
+     "verifier.environment mount is outside /mnt/rsibench"),
+    (lambda c: c["environment"].__setitem__("mounts", ["/mnt/rsibenchmark/demo"]),
+     "environment mount is outside /mnt/rsibench"),
+    (lambda c: c["verifier"].__setitem__("environment_mode", "shared"),
+     "verifier.environment_mode must stay 'separate'"),
+    (lambda c: c["platforms"]["modal"].__setitem__("image", "docker.io/demo/engine:latest"),
+     "platforms.modal.image must pin a public registry digest"),
+    (lambda c: c["platforms"]["modal"].__setitem__("image", f"registry.internal/demo@sha256:{'c' * 64}"),
+     "platforms.modal.image must pin a public registry digest"),
+    (lambda c: c["platforms"]["modal"]["model"].__setitem__("revision", "main"),
+     "platforms.modal.model.revision must pin a 40-character commit"),
+    (lambda c: c["platforms"]["modal"]["model"].__setitem__("repository", "Model-FP8"),
+     "platforms.modal.model.repository must be an upstream '<org>/<name>' path"),
+    (lambda c: c["platforms"]["modal"]["model"].__setitem__("manifest_sha256", "e" * 64),
+     "platforms.modal.model manifest_sha256 does not match the manifest content"),
+    (lambda c: c["platforms"]["modal"]["data"].__setitem__("manifest", "runtimes/absent.json"),
+     "platforms.modal.data manifest is missing or untracked"),
+    (lambda c: c["platforms"]["modal"]["data"].__setitem__("mount", "/mnt/other/data"),
+     "platforms.modal.data mount is outside /mnt/rsibench"),
+    (lambda c: c["platforms"]["modal"]["data"].__setitem__("volume", ""),
+     "platforms.modal.data has no volume name"),
+    (lambda c: c["verifier"]["scoring"]["performance_baseline"].__setitem__("output_throughput", 0),
+     "performance_baseline.output_throughput must be a positive baseline denominator"),
+    (lambda c: c["verifier"]["scoring"]["performance_baseline"].__setitem__("unit", ""),
+     "verifier.scoring.performance_baseline.unit must not be empty"),
+    (lambda c: c["verifier"]["scoring"].__setitem__("layer_artifact", "layer.tar.gz"),
+     "oracle solution must produce layer.tar.gz"),
+    (lambda c: c["platforms"]["modal"].__setitem__("setup", "runtimes/absent-setup.sh"),
+     "image setup script is missing or untracked"),
+    (lambda c: c["platforms"]["modal"].__setitem__("baseline", "runtimes/absent-baseline.json"),
+     "recorded platform baseline is missing or untracked"),
+])
+def test_check_tasks_reports_contract_regressions(tmp_path, mutate, fragment):
+    config = task_config()
+    mutate(config)
+    problems = task_problems(tmp_path, config=config)
+    assert any(fragment in problem for problem in problems), problems
+
+
+@pytest.mark.parametrize("name, replacement, mode, fragment", [
+    ("solution/solve.sh", SOLVE_SCRIPT, REGULAR_MODE, "must be tracked as executable (mode 100755)"),
+    ("solution/solve.sh", SOLVE_SCRIPT.replace("set -euo pipefail\n", ""), EXECUTABLE_MODE,
+     "must enable 'set -euo pipefail'"),
+    ("solution/solve.sh", SOLVE_SCRIPT.replace("#!/usr/bin/env bash", "#!/bin/sh"), EXECUTABLE_MODE,
+     "must start with a bash shebang"),
+    ("solution/solve.sh", SOLVE_SCRIPT.replace("submit_oci.tar.gz", "layer.tar.gz"), EXECUTABLE_MODE,
+     "oracle solution must produce submit_oci.tar.gz"),
+    ("environment/launch.sh", LAUNCH_SCRIPT, REGULAR_MODE, "must be tracked as executable (mode 100755)"),
+    ("runtimes/open-setup.sh", SETUP_SCRIPT.replace("set -euo pipefail\n", ""), REGULAR_MODE,
+     "must enable 'set -euo pipefail'"),
+    ("runtimes/open-model.json", "{not json", REGULAR_MODE, "runtime artifact is not valid JSON"),
+])
+def test_check_tasks_reports_script_and_artifact_regressions(tmp_path, name, replacement, mode, fragment):
+    files = task_files()
+    files[f"tasks/{TASK_ID}/{name}"] = (replacement, mode)
+    problems = task_problems(tmp_path, files=files)
+    assert any(fragment in problem for problem in problems), problems
+
+
+def test_check_tasks_reports_invalid_frozen_manifest(tmp_path):
+    files = task_files()
+    broken = deepcopy(MODEL_MANIFEST)
+    broken["total_bytes"] = 4096
+    config = task_config()
+    config["platforms"]["modal"]["model"]["manifest_sha256"] = digest(broken)
+    files[f"tasks/{TASK_ID}/task.yaml"] = (yaml.safe_dump(config, sort_keys=False), REGULAR_MODE)
+    files[f"tasks/{TASK_ID}/runtimes/open-model.json"] = (json.dumps(broken, indent=2), REGULAR_MODE)
+    problems = task_problems(tmp_path, files=files)
+    assert problems == [f"tasks/{TASK_ID}/runtimes/open-model.json: platforms.modal.model manifest is not a "
+                        "valid frozen asset manifest: Asset total_bytes does not match the file list"]
+
+
+@pytest.mark.parametrize("removed", ["task.toml", "instruction.md", "tests/verifier-config.json"])
+def test_check_tasks_reports_missing_compiled_artifacts_with_build_hint(tmp_path, removed):
+    files = {name: value for name, value in task_files().items()
+             if name != f"tasks/{TASK_ID}/{removed}"}
+    problems = task_problems(tmp_path, files=files)
+    assert problems == [f"tasks/{TASK_ID}/{removed}: compiled task artifact is absent; "
+                        "run 'python -m schemas.build tasks/*/' to compile it"]
+
+
+def test_check_task_reports_untracked_contract_without_reading_it(tmp_path):
+    files = task_files()
+    files[f"tasks/{TASK_ID}/task.yaml"] = ("not: [valid", None)
+    # A task whose contract is untracked is reported rather than parsed, so no YAML error escapes.
+    assert check_task(fake_repo(tmp_path, files), TASK_ID) == [
+        f"tasks/{TASK_ID}/task.yaml: authoritative task contract is missing or untracked"]
+
+
+@pytest.mark.parametrize("content", ["task: [unterminated", "- a sequence, not a mapping"])
+def test_check_tasks_reports_a_contract_that_does_not_parse(tmp_path, content):
+    files = task_files()
+    files[f"tasks/{TASK_ID}/task.yaml"] = (content, REGULAR_MODE)
+    assert task_problems(tmp_path, files=files) == [
+        f"tasks/{TASK_ID}/task.yaml: file does not load as a strict YAML mapping"]
+
+
+def test_check_tasks_reports_a_platform_baseline_that_does_not_parse(tmp_path):
+    name = f"tasks/{TASK_ID}/runtimes/modal-baseline.json"
+    files = task_files()
+    files[name] = ("{truncated", REGULAR_MODE)
+    problems = task_problems(tmp_path, files=files)
+    assert [problem.split(":")[1].strip() for problem in problems] == [
+        "recorded platform baseline is not valid JSON", "runtime artifact is not valid JSON"]
+    assert all(problem.startswith(f"{name}: ") for problem in problems)
+
+
+# --- Canary and run configuration checks -----------------------------------------------------
+
+
+def canary_repo(tmp_path, *, instruction: str | None = None) -> Repo:
+    files = task_files()
+    if instruction is not None:
+        files[f"tasks/{TASK_ID}/instruction.md"] = (instruction, None)
+    documents = {name: (f"# Doc\n\nCanary {CANARY}\n", REGULAR_MODE)
+                 for name in ("README.md", "PROVENANCE.md", "schemas/templates/instruction.md.tmpl")}
+    return fake_repo(tmp_path, files | documents)
+
+
+def test_check_canary_accepts_documents_and_compiled_instructions(tmp_path):
+    assert check_canary(canary_repo(tmp_path)) == []
+
+
+def test_check_canary_reports_stripped_instruction_canary(tmp_path):
+    repo = canary_repo(tmp_path, instruction="# Demo\n\nNo canary here.\n")
+    assert check_canary(repo) == [f"tasks/{TASK_ID}/instruction.md: contamination canary is absent "
+                                  "from the compiled instruction"]
+
+
+def test_check_canary_reports_stripped_document_canary(tmp_path):
+    repo = canary_repo(tmp_path)
+    (tmp_path / "PROVENANCE.md").write_text("# Provenance\n\nNo canary.\n")
+    assert check_canary(repo) == ["PROVENANCE.md: contamination canary is absent"]
+
+
+def run_config(**overrides) -> dict:
+    config = {
+        "jobs_dir": "jobs",
+        "environment": {"import_path": "harbor_envs.demo:DemoEnvironment"},
+        "verifier": {"import_path": "verify.demo_verifier:DemoVerifier"},
+        "tasks": [{"path": f"tasks/{TASK_ID}"}],
+    }
+    config.update(overrides)
+    return config
+
+
+def config_repo(tmp_path, config: dict) -> Repo:
+    return fake_repo(tmp_path, task_files() | {
+        "configs/harbor-modal.yaml": (yaml.safe_dump(config, sort_keys=False), REGULAR_MODE),
+        "harbor_envs/demo/__init__.py": ("class DemoEnvironment:\n    pass\n", REGULAR_MODE),
+        "verify/demo_verifier.py": ("class DemoVerifier:\n    pass\n", REGULAR_MODE),
+    })
+
+
+def test_check_run_configs_accepts_tracked_tasks_and_modules(tmp_path):
+    assert check_run_configs(config_repo(tmp_path, run_config())) == []
+
+
+def test_check_run_configs_requires_a_tracked_configuration(tmp_path):
+    repo = fake_repo(tmp_path, task_files())
+    assert check_run_configs(repo) == ["configs/: no tracked Harbor run configuration found"]
+
+
+@pytest.mark.parametrize("overrides, fragment", [
+    ({"tasks": [{"path": "tasks/infer-removed-1b"}]}, "task path has no tracked task.yaml: tasks/infer-removed-1b"),
+    ({"jobs_dir": "/var/tmp/jobs"}, "jobs_dir must be a relative path inside the checkout"),
+    ({"environment": {"import_path": "harbor_envs.demo"}},
+     "environment.import_path must use the 'module:attribute' form"),
+    ({"environment": {"import_path": "harbor_envs.removed:DemoEnvironment"}},
+     "environment.import_path module is not tracked: harbor_envs.removed"),
+    ({"verifier": {"import_path": "verify.demo_verifier:RenamedVerifier"}},
+     "verifier.import_path attribute RenamedVerifier is absent from verify/demo_verifier.py"),
+])
+def test_check_run_configs_reports_dangling_references(tmp_path, overrides, fragment):
+    problems = check_run_configs(config_repo(tmp_path, run_config(**overrides)))
+    assert len(problems) == 1 and fragment in problems[0]
+
+
+def test_check_run_configs_reports_a_configuration_that_does_not_parse(tmp_path):
+    repo = config_repo(tmp_path, run_config())
+    (tmp_path / "configs/harbor-modal.yaml").write_text("tasks: [unterminated\n")
+    assert check_run_configs(repo) == [
+        "configs/harbor-modal.yaml: file does not load as a strict YAML mapping"]
+
+
+# --- Repository integration and command line ---------------------------------------------------
+
+
+def test_from_git_reports_index_modes_of_the_real_repository():
+    repo = Repo.from_git(ROOT)
+    assert repo.mode("README.md") == REGULAR_MODE
+    assert repo.mode(f"tasks/{sorted(repo.task_ids())[0]}/solution/solve.sh") == EXECUTABLE_MODE
+    assert repo.has_directory("scripts/release") and not repo.has_file("scripts/release")
+    assert len(repo.task_ids()) == 13 and repo.run_configs()
+
+
+@pytest.mark.parametrize("group", sorted(CHECKS))
+def test_repository_passes_every_health_check_group(group):
+    assert run_checks(Repo.from_git(ROOT), group) == {group: []}
+
+
+def test_command_line_reports_a_clean_repository(capsys):
+    assert main([]) == 0
+    captured = capsys.readouterr().out
+    assert captured.count("PASS") == len(CHECKS) + 1
+    assert "FAIL" not in captured
+
+
+def test_command_line_rejects_an_unknown_group():
+    with pytest.raises(SystemExit):
+        main(["--only", "unknown"])

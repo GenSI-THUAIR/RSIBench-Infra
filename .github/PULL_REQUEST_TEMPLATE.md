@@ -21,12 +21,15 @@ Paste the outcome of each command you ran from the repository root
 python -m schemas.build --check tasks/*/
 python -m pytest tests -q
 python scripts/release/export_source.py
+python scripts/release/check_repo_health.py
 ```
 
 - [ ] `python -m schemas.build --check tasks/*/` passes (after `python -m schemas.build tasks/*/`
       if `task.yaml` or a template changed).
 - [ ] `python -m pytest tests -q` passes, and new or changed executable logic has targeted tests.
 - [ ] `python scripts/release/export_source.py` reports no release blockers.
+- [ ] `python scripts/release/check_repo_health.py` reports no problems (documentation links,
+      quoted paths, task contracts, run configurations, contamination canary).
 
 ## Contract and release checklist
 

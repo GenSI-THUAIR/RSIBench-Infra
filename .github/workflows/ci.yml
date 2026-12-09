@@ -26,6 +26,8 @@ jobs:
         run: uv run python -m pytest tests -q
       - name: Run public release scan
         run: uv run python scripts/release/export_source.py
+      - name: Run repository health check
+        run: uv run python scripts/release/check_repo_health.py
       - name: Verify contamination canary presence
         run: |
           grep -q '9e4c7f1a-3b8d-4e20-9a61-5c0f8d2b4e73' README.md

@@ -7,6 +7,7 @@ import re
 import pytest
 import yaml
 
+from scripts.release.check_repo_health import relative_link_targets
 from scripts.release.export_source import findings
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -17,7 +18,6 @@ REPO_URL = 'https://github.com/GenSI-THUAIR/RSIBench-Infra'
 COMMUNITY_DOCS = ('README.md', 'CONTRIBUTING.md', 'SECURITY.md', '.github/PULL_REQUEST_TEMPLATE.md')
 FORM_TOP_LEVEL = {'name', 'description', 'title', 'labels', 'assignees', 'projects', 'type', 'body'}
 BODY_TYPES = {'markdown', 'input', 'textarea', 'dropdown', 'checkboxes'}
-LINK_PATTERN = re.compile(r'\]\(([^)\s]+)\)')
 
 
 def forms() -> dict[str, dict]:
@@ -39,12 +39,7 @@ def bibtex_field(name: str) -> str:
 
 def relative_links(name: str) -> list[str]:
     """Return repository-relative link targets of one markdown file, without anchors."""
-    targets = []
-    for target in LINK_PATTERN.findall((ROOT / name).read_text()):
-        if target.startswith(('http://', 'https://', 'mailto:', '#')):
-            continue
-        targets.append(target.split('#', 1)[0])
-    return [target for target in targets if target]
+    return relative_link_targets((ROOT / name).read_text())
 
 
 def test_citation_file_declares_required_cff_metadata():

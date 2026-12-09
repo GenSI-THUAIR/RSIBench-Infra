@@ -22,7 +22,13 @@ source .venv/bin/activate
 python -m schemas.build --check tasks/*/
 python -m pytest tests -q
 python scripts/release/export_source.py
+python scripts/release/check_repo_health.py
 ```
+
+The health check is the fastest way to catch documentation and contract rot: it resolves every
+relative documentation link, anchor, and quoted repository path, and re-reads each task contract for
+pinned digests, public mount prefixes, a positive baseline denominator, and an intact contamination
+canary. See [docs/development.md](docs/development.md#repository-health-check) for the check groups.
 
 ## Task Contract Rules
 
