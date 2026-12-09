@@ -11,7 +11,7 @@ import tempfile
 import shlex
 
 from schemas.build import _materialize, emit_task_toml, load_yaml
-from schemas.modal_recipe import cpu_image_recipe, sha
+from schemas.modal_recipe import cpu_image_recipe, input_mounts, sha
 from schemas.instruction_template import render_from_config
 from schemas.sol_presets import sol_reference
 from harbor_envs.modal.network import modal_driver_env, modal_network_env
@@ -129,8 +129,8 @@ def modal_files(source: Path, cfg: dict, overrides: dict, mode: str,
     if serve.get('gpus', 0) < 1 or len(serve['gpu_types']) != 1:
         raise ValueError('Modal inference Serve requires one GPU type and at least one GPU')
     inputs = []
-    for kind, mount in [('model', platform['model'].get('mount', scoring['model_path'])),
-                        ('data', platform['data'].get('mount', '/mnt/rsibench/rsibench'))]:
+    mounts = input_mounts(platform, scoring)
+    for kind, mount in [('model', mounts['model']), ('data', mounts['data'])]:
         descriptor = platform[kind]
         raw = (source/descriptor['manifest']).read_bytes()
         if sha(raw) != descriptor['manifest_sha256']:

@@ -174,6 +174,10 @@ preparation:
 harbor run -d rsibench-infra/rsibench-infra-lite --env modal --agent oracle
 ```
 
+The published selection, how each number in the dataset is derived, and how a Hub package differs
+from a source Modal run are documented in the
+[Lite release guide](../datasets/rsibench-open-lite/README.md).
+
 ### Environment variables for standalone verifier runs
 
 Pass verifier flags using Harbor's `--ve KEY=VALUE` option:

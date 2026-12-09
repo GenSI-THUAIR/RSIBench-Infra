@@ -1,10 +1,28 @@
-"""Deterministic Dockerfile generator for Modal container builds, invoked by schemas.run_config."""
+"""Deterministic container recipe for Modal task assets: image Dockerfile and input mount targets.
+
+Invoked by schemas.run_config at compile time and by the release packagers in scripts/release.
+"""
 import hashlib
 import json
 import shlex
 
+DEFAULT_DATA_MOUNT = '/mnt/rsibench/rsibench'
+
+
 def sha(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
+
+
+def input_mounts(platform: dict, scoring: dict) -> dict[str, str]:
+    """Resolve where the model weights and the evaluation data of one task are mounted.
+
+    platforms.modal may pin an explicit mount per input group; otherwise the weights land on the
+    service model path and the evaluation data on DEFAULT_DATA_MOUNT. Modal runs, standalone
+    bundles, and the Harbor Hub package must agree here, because the verifier contract and the
+    rendered instruction address every input by absolute path.
+    """
+    return {'model': str(platform['model'].get('mount') or scoring['model_path']),
+            'data': str(platform['data'].get('mount') or DEFAULT_DATA_MOUNT)}
 
 
 def cpu_image_recipe(image: str, repo: str, has_setup: bool, entrypoint=None) -> str:

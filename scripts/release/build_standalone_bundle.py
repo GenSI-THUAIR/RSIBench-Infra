@@ -35,6 +35,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from schemas.build import _materialize, emit_verifier_config, load_yaml
+from schemas.modal_recipe import input_mounts
 from schemas.sol_presets import sol_reference
 from verify.inference.sol_score import validate_reference
 from verify.resources import PAYLOADS, source_file
@@ -426,8 +427,8 @@ def build_bundle(
         setup_script = "runtime-setup.sh"
         shutil.copy2(task_dir / str(platform["setup"]), output_dir / setup_script)
 
-    data_mount = str(platform["data"].get("mount", "/mnt/rsibench/rsibench"))
-    model_mount = str(platform["model"].get("mount") or scoring["model_path"])
+    declared_mounts = input_mounts(platform, scoring)
+    data_mount, model_mount = declared_mounts["data"], declared_mounts["model"]
     # environment.mounts covers the cloud volumes of a platform run; the standalone run also needs
     # every asset path the evaluator writes to, so report the union instead of either source alone.
     mounts = sorted(

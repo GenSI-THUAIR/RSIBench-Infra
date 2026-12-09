@@ -19,7 +19,7 @@ python -m schemas.sol_presets --hardware H200 --json
 | `schemas/performance_baseline.py` | Validates the baseline metric key, unit, and optimization direction for each gate kind |
 | `schemas/sol_presets.py` | Reads analytical SOL references from `assets/sol-presets.json` and derives the SOL/baseline ratio from the current denominator |
 | `schemas/run_config.py` | Compiles a run configuration plus `task.yaml` into an isolated per-run task snapshot at launch time |
-| `schemas/modal_recipe.py` | Deterministic Dockerfile recipe for the CPU sandbox image used by that snapshot |
+| `schemas/modal_recipe.py` | Deterministic Dockerfile recipe for the CPU sandbox image used by that snapshot, and the shared model and data mount targets every packager must agree on |
 
 ## Contract boundaries
 
