@@ -324,6 +324,13 @@ def _codex_lines(index: int, *, usage: dict | None = None) -> list[dict]:
     return lines
 
 
+def transfer_target(command: str) -> str | None:
+    """Return the remote path a chunked transfer command reads, or None for other commands."""
+    if not command.startswith("dd if="):
+        return None
+    return shlex.split(command)[1].removeprefix("if=")
+
+
 class LocalSyncEnvironment(TrajectorySyncMixin):
     """只在临时目录执行真实 shell discovery/hash/base64，不连接远端或 live artifact。"""
 
@@ -349,10 +356,7 @@ class LocalSyncEnvironment(TrajectorySyncMixin):
     async def _exec_cmd_platform(self, command: str, **kwargs: object) -> ExecResult:
         """映射绝对路径后运行本地短命令；产物绝不离开临时目录。"""
         self.commands.append(command)
-        if (
-            command.startswith("base64 -w0 ")
-            and shlex.split(command)[2] in self.fail_transfers
-        ):
+        if transfer_target(command) in self.fail_transfers:
             return ExecResult(return_code=1, stderr="injected transfer failure")
         mapped = command.replace("/tmp/codex-home", str(self.pod / "tmp/codex-home"))
         mapped = mapped.replace("/logs/agent", str(self.pod / "logs/agent"))
@@ -456,14 +460,16 @@ class FullTrajectoryHistoryTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(len(provenance["source_keys"]), 1)
             self.assertIn(provenance["native_step_id"], [1, 2])
         downloads = sum(
-            command.startswith("base64 -w0") for command in self.environment.commands
+            transfer_target(command) is not None
+            for command in self.environment.commands
         )
+        self.assertEqual(downloads, 5)
         await self.environment.finalize_trajectory_sync(strict=True)
         self.assertEqual(self.environment.trajectory(), first)
         self.assertEqual(len(self.environment.manifest()["sources"]), 5)
         self.assertEqual(
             sum(
-                command.startswith("base64 -w0")
+                transfer_target(command) is not None
                 for command in self.environment.commands
             ),
             downloads,
@@ -756,7 +762,7 @@ class FullTrajectoryHistoryTest(unittest.IsolatedAsyncioTestCase):
         original = self.environment._exec_cmd_platform
 
         async def truncated(command: str, **kwargs: object) -> ExecResult:
-            if command.startswith("base64 -w0 "):
+            if transfer_target(command) is not None:
                 return ExecResult(
                     stdout=base64.b64encode(raw[:80]).decode(), return_code=0
                 )

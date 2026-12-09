@@ -10,10 +10,12 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import contextlib
 import hashlib
 import json
 import logging
 import os
+import re
 import shlex
 import subprocess
 import tempfile
@@ -33,6 +35,12 @@ if TYPE_CHECKING:
 
 _TRAJECTORY_SYNC_INTERVAL_SEC = 10
 _RAW_DIR = "trajectory-raw"
+# One whole-file base64 command stops fitting the exec channel payload once an agent log grows
+# past a few megabytes, so every transfer is split into bounded, resumable chunks.
+_TRANSFER_CHUNK_BYTES = 256 * 1024
+_TRANSFER_TIMEOUT_SEC = 60
+_BASE64_PATTERN = re.compile(r"[A-Za-z0-9+/=]+")
+_HEX_DIGEST_PATTERN = re.compile(r"[0-9a-f]{64}")
 _LOGGER = logging.getLogger(__name__)
 _USAGE_FIELDS = (
     "total_prompt_tokens",
@@ -58,6 +66,11 @@ def _atomic_write(path: Path, content: bytes) -> None:
         os.replace(temporary, path)
     finally:
         temporary.unlink(missing_ok=True)
+
+
+def _source_key(family: str, relative: str) -> str:
+    """Build the archive ledger key that identifies one raw source across its origins."""
+    return f"{family}:{relative}"
 
 
 class _RawArchive:
@@ -99,7 +112,7 @@ class _RawArchive:
         if relative_path.is_absolute() or ".." in relative_path.parts:
             raise ValueError(f"Unsafe trajectory source path: {relative}")
         self._refresh()
-        key = f"{family}:{relative}"
+        key = _source_key(family, relative)
         digest = hashlib.sha256(raw).hexdigest()
         entry = self.data["sources"].get(key)
         path = self.root / family / relative
@@ -890,6 +903,64 @@ def reconcile_trial_trajectory(
     return trajectory
 
 
+def _remote_status_command(remote: str) -> str:
+    """Build a command reporting a remote file's byte length and the SHA-256 of exactly those bytes.
+
+    Hashing the measured prefix instead of the whole file keeps the signature comparable with a
+    transfer bounded by the same length while the agent keeps appending to the log.
+    """
+    quoted = shlex.quote(remote)
+    return (
+        f'size=$(wc -c < {quoted}) && printf "%s\\n" "$size" && '
+        f'head -c "$size" {quoted} | sha256sum'
+    )
+
+
+def _parse_remote_status(remote: str, stdout: str) -> tuple[str, int]:
+    """Parse ``(sha256, size)`` from a status response without being confused by transport noise."""
+    digest, size = "", -1
+    for line in stdout.splitlines():
+        fields = line.split()
+        if len(fields) == 1 and fields[0].isdigit():
+            size = int(fields[0])
+        elif len(fields) == 2 and _HEX_DIGEST_PATTERN.fullmatch(fields[0]):
+            digest = fields[0]
+    if not digest or size < 0:
+        raise RuntimeError(f"Invalid trajectory status response for {remote}")
+    return digest, size
+
+
+def _chunk_transfer_command(remote: str, index: int) -> str:
+    """Build a command emitting base64 for a single bounded chunk of a remote file."""
+    return (
+        f"dd if={shlex.quote(remote)} bs={_TRANSFER_CHUNK_BYTES} skip={index} "
+        "count=1 2>/dev/null | base64 -w0"
+    )
+
+
+def _decode_chunk(remote: str, index: int, stdout: str) -> bytes:
+    """Decode one chunk payload, tolerating channel banners and the trailing transport newline."""
+    payloads = [
+        stripped
+        for line in stdout.splitlines()
+        if (stripped := line.strip()) and _BASE64_PATTERN.fullmatch(stripped)
+    ]
+    if not payloads:
+        raise RuntimeError(
+            f"Trajectory transfer returned no payload for {remote} chunk {index}"
+        )
+    return base64.b64decode(max(payloads, key=len), validate=True)
+
+
+def _archived_origin_bytes(archive: _RawArchive, key: str, origin: str) -> bytes:
+    """Return the bytes *origin* last contributed to *key*, which an append-only log extends."""
+    entry = archive.data["sources"].get(key)
+    if entry is None or entry["origins"].get(origin) != entry.get("sha256"):
+        return b""
+    raw = (archive.root / entry["raw_path"]).read_bytes()
+    return raw if hashlib.sha256(raw).hexdigest() == entry["sha256"] else b""
+
+
 class TrajectorySyncMixin:
     """Multi-source trajectory syncing over exec-only environments with a strict final barrier."""
 
@@ -899,6 +970,7 @@ class TrajectorySyncMixin:
         trial_paths: TrialPaths
         _trajectory_sync_task: asyncio.Task[None] | None
         _trajectory_remote_signatures: dict[str, str]
+        _trajectory_partial_reads: dict[str, bytes]
         _exec_cmd_platform: Callable[..., Awaitable[ExecResult]]
 
     def _trajectory_collectors(self) -> Sequence[TrajectoryCollector]:
@@ -941,6 +1013,58 @@ class TrajectorySyncMixin:
             )
         return sorted(paths)
 
+    async def _remote_file_status(self, remote: str) -> tuple[str, int]:
+        """Measure a remote source: the SHA-256 and byte length of the prefix a transfer reproduces."""
+        result = await self._exec_cmd_platform(
+            _remote_status_command(remote), timeout_sec=30
+        )
+        if result.return_code != 0:
+            raise RuntimeError(
+                f"Trajectory signature failed for {remote}: {result.stderr}"
+            )
+        return _parse_remote_status(remote, result.stdout or "")
+
+    async def _read_remote_file(
+        self, remote: str, size: int, prefix: bytes = b""
+    ) -> bytes:
+        """Reassemble the first *size* bytes of a remote file in bounded chunks, reusing *prefix*.
+
+        Reading resumes on a chunk boundary, so an append-only log costs one request per chunk it
+        grew into. A partial read is cached per remote path, which keeps a failed chunk from
+        restarting a multi-megabyte transfer at the first chunk on the next poll.
+        """
+        if not hasattr(self, "_trajectory_partial_reads"):
+            self._trajectory_partial_reads = {}
+        total = (size + _TRANSFER_CHUNK_BYTES - 1) // _TRANSFER_CHUNK_BYTES
+        start = min(len(prefix), size) // _TRANSFER_CHUNK_BYTES
+        data = bytearray(prefix[: start * _TRANSFER_CHUNK_BYTES])
+        if total - start > 1:
+            self.logger.info(
+                "Transferring trajectory source %s: chunks %d-%d of %d bytes",
+                remote,
+                start,
+                total - 1,
+                size,
+            )
+        try:
+            for index in range(start, total):
+                result = await self._exec_cmd_platform(
+                    _chunk_transfer_command(remote, index),
+                    timeout_sec=_TRANSFER_TIMEOUT_SEC,
+                )
+                if result.return_code != 0:
+                    raise RuntimeError(
+                        f"Trajectory transfer failed for {remote} chunk {index}: {result.stderr}"
+                    )
+                data += _decode_chunk(remote, index, result.stdout or "")
+        except BaseException:
+            # Keep the verified prefix so the next poll resumes instead of re-reading from zero.
+            self._trajectory_partial_reads[remote] = bytes(data)
+            raise
+        self._trajectory_partial_reads.pop(remote, None)
+        # A log that grew during the read can overshoot the measured length; keep the prefix.
+        return bytes(data[:size])
+
     async def _sync_collector_once(
         self, collector: TrajectoryCollector
     ) -> list[Exception]:
@@ -962,41 +1086,29 @@ class TrajectorySyncMixin:
                 continue
             for remote in remotes:
                 try:
-                    quoted = shlex.quote(remote)
-                    signature_result = await self._exec_cmd_platform(
-                        f"sha256sum {quoted}", timeout_sec=30
-                    )
-                    if signature_result.return_code != 0:
-                        raise RuntimeError(
-                            f"Trajectory signature failed for {remote}: {signature_result.stderr}"
-                        )
-                    signature_parts = (signature_result.stdout or "").split()
-                    if not signature_parts or len(signature_parts[0]) != 64:
-                        raise RuntimeError(f"Invalid trajectory signature for {remote}")
-                    signature = signature_parts[0]
+                    signature, size = await self._remote_file_status(remote)
                     # Cache signatures by concrete remote path; archive normalizes live/final identity.
                     if signature == self._trajectory_remote_signatures.get(remote):
                         archive.collection_error(remote, None)
                         continue
-                    encoded = await self._exec_cmd_platform(
-                        f"base64 -w0 {quoted}", timeout_sec=30
+                    key = _source_key(
+                        collector.family, collector.relative_path(remote)
                     )
-                    if encoded.return_code != 0:
-                        raise RuntimeError(
-                            f"Trajectory transfer failed for {remote}: {encoded.stderr}"
-                        )
-                    raw = base64.b64decode(
-                        (encoded.stdout or "").strip(), validate=True
-                    )
+                    prefix = getattr(self, "_trajectory_partial_reads", {}).get(
+                        remote
+                    ) or _archived_origin_bytes(archive, key, remote)
+                    raw = await self._read_remote_file(remote, size, prefix)
                     digest = hashlib.sha256(raw).hexdigest()
+                    if digest != signature and prefix:
+                        # The source was rewritten rather than appended: ignore the reused prefix.
+                        raw = await self._read_remote_file(remote, size)
+                        digest = hashlib.sha256(raw).hexdigest()
                     if digest != signature:
-                        # Re-hash once to tolerate benign appends between signature check and read.
-                        after = await self._exec_cmd_platform(
-                            f"sha256sum {quoted}", timeout_sec=30
-                        )
-                        if after.return_code != 0 or (after.stdout or "").split()[
-                            :1
-                        ] != [digest]:
+                        # Re-measure once to accept a read that matches the current remote state.
+                        current: tuple[str, int] | None = None
+                        with contextlib.suppress(RuntimeError):
+                            current = await self._remote_file_status(remote)
+                        if current != (digest, len(raw)):
                             retained = f"unstable/{hashlib.sha256(remote.encode()).hexdigest()}/{digest}"
                             _atomic_write(archive.root / retained, raw)
                             raise RuntimeError(

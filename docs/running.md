@@ -110,6 +110,18 @@ bash scripts/run/run_task.sh \
 The launcher forwards Harbor's agent and model options. Use `harbor run --help` for supported CLI
 options, or edit a copy of a run configuration for repeated experiments.
 
+### Agent trajectory collection
+
+While an agent runs, its native session logs are polled over the sandbox exec channel and archived
+under `<trial>/agent/trajectory-raw/`, then projected into the canonical ATIF `trajectory.json`.
+Each source is transferred in bounded chunks and resumes on a chunk boundary, so a log that grows
+to tens of megabytes keeps syncing and a dropped chunk only costs one poll interval. Transport and
+conversion problems are recorded per source in `trajectory-raw/manifest.json`
+(`collection_errors`, `projection_issues`, `pending_sources`) and in the `collection_issues` field
+of the projected trajectory; a source that never transfers cleanly leaves the trajectory marked
+`collection_incomplete` instead of silently truncating it. Trajectory collection does not affect
+task scoring, which is produced by the verifier from the submitted artifacts.
+
 ### Choose a run mode
 
 | Configuration | Purpose |
