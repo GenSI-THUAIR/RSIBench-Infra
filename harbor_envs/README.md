@@ -6,6 +6,16 @@ and resource cleanup. `abstract_mlplat/` contains shared lifecycle, trajectory, 
 
 There is one supported runtime provider. Authenticate with your own Modal workspace. Model services use IPv4, private sandbox namespaces, and authenticated Modal management.
 
+`abstract_mlplat/mlplatform_base.py` holds the lifecycle every evaluation walks before an agent
+starts: it waits for the exec channel, waits for the accelerator topology the task declared, claims
+the pod workdir, empties the trial-scoped directories, and moves files in and out of the pod through
+the exec channel in checksum-verified chunks. The workdir claim is what keeps two runs that share a
+job from deleting each other's files, and its owner tag is `<session-id>:<launcher-pid>`, so both
+the claim and the release compare whole lines (`grep -qxF`): a substring comparison would hand the
+lock to a stranger whose pid merely extends ours, and would let a finishing run delete that
+stranger's lock. A lock is reclaimed only when it is older than the stale window or when its
+recorded pid is provably gone from this host.
+
 `abstract_mlplat/trajectory.py` collects agent session logs over the exec channel only: it measures
 each remote source (length plus the SHA-256 of exactly that many bytes), transfers it in bounded
 chunks that resume on a chunk boundary, verifies the reassembled digest, and archives raw bytes

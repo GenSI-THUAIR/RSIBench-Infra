@@ -485,7 +485,9 @@ class MLPlatformEnvironment(TrajectorySyncMixin, BaseEnvironment):
             logger=self.logger,
         )
         # Treat our own session tag as already acquired if a previous reply was lost.
-        if self._session_tag in out:
+        # Compare whole lines: a tag ends in the launcher's pid, so a substring
+        # test would mistake the owner "<session>:1234" for our own ":123".
+        if any(line.strip() == self._session_tag for line in out.splitlines()):
             out = "ACQUIRED"
         if "ACQUIRED" not in out:
             owner = out.splitlines()[-1] if out else "?"
@@ -518,9 +520,12 @@ class MLPlatformEnvironment(TrajectorySyncMixin, BaseEnvironment):
         """Release the workdir lock, but only if it is still ours."""
         lock_path = self._workdir_lock_path(workdir)
         try:
+            # -x anchors the match to a whole line: the tag ends in the launcher's
+            # pid, and a substring match would let this run delete the lock of a
+            # concurrent launcher whose pid merely extends ours (":123" in ":1234").
             await self._exec_cmd_platform(
                 f"if [ -f {shlex.quote(lock_path)} ] && "
-                f"grep -qF {shlex.quote(self._session_tag)} {shlex.quote(lock_path)}; "
+                f"grep -qxF {shlex.quote(self._session_tag)} {shlex.quote(lock_path)}; "
                 f"then rm -f {shlex.quote(lock_path)}; fi; true",
                 timeout_sec=20,
             )
@@ -835,9 +840,14 @@ class MLPlatformEnvironment(TrajectorySyncMixin, BaseEnvironment):
                     timeout_sec=15,
                     pod_name=pod_name,
                 )
-            except subprocess.TimeoutExpired:
+            except (OSError, RuntimeError, subprocess.SubprocessError, TimeoutError) as exc:
+                # This runs in a finally block, so raising here would either fail an
+                # upload the checksum already verified or replace the real upload
+                # error with a cleanup error. Only a timeout was tolerated before,
+                # and a pod that disappears raises something else entirely.
                 self.logger.warning(
-                    "Upload staging cleanup timed out, skipping best-effort removal: %s", target_path
+                    "Upload staging cleanup failed, skipping best-effort removal of %s: %s",
+                    target_path, exc,
                 )
 
     async def download_file(self, source_path: str, target_path: Path | str) -> None:
