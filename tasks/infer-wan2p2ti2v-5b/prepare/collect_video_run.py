@@ -1,8 +1,13 @@
 #!/usr/bin/env python3
-"""按冻结计划录制Wan reference或收集基线/已知良好/行为负控的完整原始视频指标。
+"""Record the Wan reference pool, or collect the full raw video metrics of one run family.
 
-参数：运行计划JSON、独有输出目录。示例：python collect_video_run.py run-plan.json /path/to/output
-所有请求参数来自task.yaml生成的plan；本脚本不选择阈值、不产reward、不把负控标签当指标。
+The run families are the reference pool, the baselines, the known-good control, and the behavioural
+negative controls, all executed exactly as the frozen plan declares them.
+
+Arguments: the run plan JSON and an output directory that must not exist yet.
+Example: python collect_video_run.py run-plan.json /path/to/output
+Every request parameter comes from the plan generated out of task.yaml; this script never selects a
+threshold, never produces a reward, and never treats a negative-control label as a metric.
 """
 import json
 import os
@@ -25,7 +30,10 @@ FAMILIES = {"reference", "baseline", "known-good", "static-repeat", "frame-paddi
 
 
 def measurement_identity(benchmark: dict) -> dict:
-    """返回不依赖尚未标定阈值的实际输入/媒体/软件协议，供后续证书绑定原始数据。"""
+    """Return the input, media, and software protocol actually executed, free of thresholds that are not calibrated yet.
+
+    Later stages bind the raw measurements to this identity.
+    """
     return {"identity": benchmark["identity"], "request": benchmark["request"], "warmup": benchmark["warmup"],
             "case_ids": benchmark["case_ids"], "warmup_num_inference_steps": benchmark["warmup_num_inference_steps"],
             "endpoint_path": benchmark["endpoint_path"], "timeout_sec": benchmark["timeout_sec"],
@@ -34,7 +42,7 @@ def measurement_identity(benchmark: dict) -> dict:
 
 
 def write_video(frames, path: Path, fps: int) -> None:
-    """把真实解码/变换后的负控RGB帧编码为H264 MP4，不改变帧率或丢帧。"""
+    """Encode the decoded and transformed negative-control RGB frames as H.264 MP4, keeping the frame rate and every frame."""
     import av
 
     container = av.open(str(path), mode="w")
@@ -52,34 +60,34 @@ def write_video(frames, path: Path, fps: int) -> None:
 
 
 def collect(plan_path: Path, output: Path) -> None:
-    """运行完整四case工作集；先计全部生成/返回，再解码与评分，保存每例证据。"""
+    """Run the full four-case workset: time all generations first, then decode and score, saving per-case evidence."""
     plan = json.loads(plan_path.read_text())
     family = plan["family"]
     if family not in FAMILIES:
-        raise ValueError(f"未知family：{family}")
+        raise ValueError(f"unknown family: {family}")
     benchmark, cases = plan["video_benchmark"], plan["cases"]
     common, quality = benchmark["request"], benchmark["quality"]
     if [case["id"] for case in cases] != benchmark["case_ids"] or len(cases) != 4:
-        raise ValueError("必须执行原冻结四请求及其顺序")
+        raise ValueError("the frozen four requests must run in their frozen order")
     if (benchmark["warmup"]["prompt"], benchmark["warmup"]["seed"]) in {(c["prompt"], c["seed"]) for c in cases}:
-        raise ValueError("warmup与计时输入不能重复")
+        raise ValueError("the warmup input must differ from every timed input")
     if common["num_inference_steps"] != 50 or common["num_frames"] != 121 or common["width"] != 1280 or common["height"] != 704:
-        raise ValueError("不能把smoke工作量用于本题正式标定")
+        raise ValueError("the smoke workload cannot be used for the official calibration of this task")
     for key in ("model_revision", "weights_manifest_sha256", "engine_commit", "image_digest", "metric_identity"):
         if not benchmark["identity"][key]:
-            raise ValueError(f"实际身份尚未冻结：{key}")
+            raise ValueError(f"the executed identity is not frozen yet: {key}")
     references = {}
     if family != "reference":
         manifest_path = Path(plan["reference_manifest"])
         if _sha256(manifest_path) != plan["reference_manifest_sha256"]:
-            raise ValueError("reference manifest hash不匹配")
+            raise ValueError("reference manifest hash mismatch")
         manifest = json.loads(manifest_path.read_text())
         if manifest["identity"] != benchmark["identity"] or manifest["request"] != common:
-            raise ValueError("reference身份/输入不符")
+            raise ValueError("reference identity or input does not match the plan")
         references = {case["id"]: (manifest_path.parent / case["reference"], case["sha256"]) for case in manifest["cases"]}
         for path, digest in references.values():
             if _sha256(path) != digest:
-                raise ValueError("reference视频内容漂移")
+                raise ValueError("reference video content drifted")
     output.mkdir(parents=True, exist_ok=False)
     endpoint = plan.get("endpoint") or f"http://[::1]:{int(os.environ['PORT0'])}"
     timeout, endpoint_path = int(benchmark["timeout_sec"]), benchmark["endpoint_path"]
@@ -134,7 +142,7 @@ def collect(plan_path: Path, output: Path) -> None:
         nominal = {**common, "prompt": case["prompt"], "seed": case["seed"]}
         contract = _video_only_contract(path, nominal, quality)
         if family == "reference" and not contract["passed"]:
-            raise ValueError(f"原始reference媒体合约失败：{case['id']}")
+            raise ValueError(f"the raw reference fails the media contract: {case['id']}")
         metrics = _video_metrics(references[case["id"]][0], path, temporal=True) if references and contract["passed"] else {}
         record = {"id": case["id"], "request": nominal, "actual_generation_request": request if generating else None,
                   "file": path.name, "sha256": _sha256(path), "bytes": path.stat().st_size,

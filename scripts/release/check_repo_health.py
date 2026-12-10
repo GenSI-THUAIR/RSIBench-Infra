@@ -77,9 +77,6 @@ NON_ENGLISH_EXEMPTIONS = {
     "tasks/*/runtimes/*.json": "recorded calibration evidence with frozen digests",
     "tasks/*/runtimes/baseline-history/*.json": "recorded calibration evidence with frozen digests",
     "tasks/infer-museglimmer-30b/task.yaml": "published task statement compiled into instruction.md",
-    "tasks/*/prepare/*.py": "offline preparation tooling, translation pending",
-    "tasks/*/prepare/images/*/install.sh": "offline image recipes, translation pending",
-    "tasks/*/profile/*.py": "profiling asset mirrored on the public data volume, translation pending",
 }
 
 

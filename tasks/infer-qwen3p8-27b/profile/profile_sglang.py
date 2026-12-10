@@ -1,54 +1,65 @@
 #!/usr/bin/env python3
-"""在真实 workload 的稳定期内对 SGLang 服务做**有界窗口** torch profile,并把
-chrome trace 直接聚合成「热点 kernel + GPU 空转 + host 算子溯源」报告。
+"""Take a **bounded-window** torch profile of an SGLang server inside the steady state of a real
+workload, and aggregate the chrome trace straight into a "hot kernels + GPU idle + host operator
+attribution" report.
 
-它解决裸用 `/start_profile` 的三个坑:
-1. 全程 profile → trace 几个 GB、含 warmup/CUDA graph 捕获,热点被污染;
-   这里 workload 先跑满 warmup 再开窗,只采 `--steps` 个 forward step。
-2. `.trace.json.gz` 要手动翻 Chrome,看不出 GPU 到底闲多久;
-   这里直接算 GPU busy/idle 与最大 bubble。
-3. kernel 名字回不到 PyTorch 层;这里用 correlation id +
-   cuda_runtime/cpu_op 嵌套关系把每个热点 kernel 溯源到发起它的 host 算子。
+It works around three traps of calling `/start_profile` by hand:
+1. Profiling the whole run produces a multi-gigabyte trace that mixes in warmup and CUDA graph
+   capture, which pollutes the hotspots; here the workload first runs through warmup and only then
+   is a window opened over `--steps` forward steps.
+2. A raw `.trace.json.gz` has to be inspected in Chrome by hand and still does not say how long the
+   GPU was idle; here GPU busy/idle and the largest bubble are computed directly.
+3. Kernel names do not lead back to the PyTorch layer; here the correlation id plus the
+   cuda_runtime/cpu_op nesting attributes every hot kernel to the host operator that launched it.
 
-参数:
-  out_dir          输出目录(trace、workload 日志、report.json 都落这里)
-  --steps N        采样窗口的 forward step 数(默认 20;越大越稳,trace 越大)
-  --warmup-sec S   开窗前先让 workload 跑多久(默认 90 秒,躲开首轮编译/捕获)
-  --               之后全部参数是要执行的 workload 命令(必需)
+Arguments:
+  out_dir          output directory (trace, workload log, and report.json all land here)
+  --steps N        number of forward steps in the sampling window (default 20; larger is steadier
+                   but makes the trace bigger)
+  --warmup-sec S   how long the workload runs before the window opens (default 90 seconds, which
+                   skips the first round of compilation and graph capture)
+  --               everything after this is the workload command to execute (required)
 
-服务地址取自 `HARBOR_SERVICE_PORT`(缺失直接报错),固定用 `http://[::1]:$PORT`。
+The service address comes from `HARBOR_SERVICE_PORT` (missing is a hard error) and is always
+`http://[::1]:$PORT`.
 
-产物 `<out_dir>/`:`report.json`(采样时服务端真实生效的 `server_args`、窗口
-`gpu_busy_pct` / `gpu_idle_us`、最大设备 bubble `top_gaps`、按 `pct_of_gpu_busy`
-排序的热点 kernel 表,每个 kernel 附 `host_ops`)、`traces/*.trace.json.gz`、
-`workload.log`。
+Artifacts in `<out_dir>/`: `report.json` (the `server_args` actually in effect while sampling, the
+window's `gpu_busy_pct` / `gpu_idle_us`, the largest device bubbles in `top_gaps`, and the hot
+kernel table sorted by `pct_of_gpu_busy` with `host_ops` attached to every kernel),
+`traces/*.trace.json.gz`, and `workload.log`.
 
-读法与纪律(踩过的坑):
-- **先看 `gpu_busy_pct`,再看 kernel 表**。>90% 说明是算力/kernel 瓶颈,去抠
-  `hotspots` 头部;busy 低而 `top_gaps` 有毫秒级 bubble 说明瓶颈在 host 侧
-  launch/调度/同步,这时在 kernel 表里抠百分之几是白费力气。
-- `host_ops` 是改动入口:它直接告诉你热点 kernel 由哪个 Python 调用点发起。
-  **但热点行的 `host_ops` 读出 `<cudaGraphLaunch>` 时是正常现象,不是工具坏了**:
-  CUDA graph replay 的 kernel 没有外层 `aten::` 作用域,correlation id 也被一次
-  replay 里的上百个 kernel 共用,所以溯源在 graph 边界处天然断掉
-  (2026-09-10 真机实测:graph replay 占 device 事件 90.1%、`gpu_busy` 98.91%;
-  eager 路径的溯源成功率 95%,是好的)。要拿到热点的真实 host 溯源,**用
-  `--disable-cuda-graph` 另起一轮服务专门做溯源**(这一轮的吞吐更加不能当性能数
-  据用);粗粒度的替代读数是 trace 里的 `step[...]` user_annotation。
-- `memcpy_memset_us` 偏高通常意味着多余的 H2D 拷贝或 `.cpu()`/`.item()` 同步。
-- **窗口要落在稳定期**。首轮请求含权重加载后的 lazy init、CUDA graph 捕获、
-  autotune,采进去会把热点带偏;长上下文 replay 建议 `--warmup-sec` ≥120。
-- **在评分用的 workload 上 profile**。单一长度压测的 prefill/decode 配比和
-  prefix cache 命中都不是真实形态,在它上面调优会过拟合。
-- **开窗那一轮的吞吐不是性能数据**(profiler 有开销)。优化前后的正式对比必须
-  另跑一轮不带 profile 的完整 workload,同 workload、同参数、同 seed。
-- `--steps` 的单位是**调度器 batch step**,不是模型 forward。二者不是 1:1 ——
-  2026-09-10 llada 真机实测 `--steps 60` 展开成 768 次模型 forward(≈12.8×),
-  采出 10.29s / 50 万条 device 事件的窗口。所以别开太大:20~60 步足够定档,
-  上百步只是让 trace 变大、解析变慢。
-- 这是调试工具,不要把它加进交付层,也不要在 `launch.sh` 里调用它。
+How to read it, and the discipline that goes with it:
+- **Read `gpu_busy_pct` first, the kernel table second.** Above 90% the bottleneck is compute or
+  kernel bound, so work on the top of `hotspots`; a low busy percentage with millisecond-scale
+  bubbles in `top_gaps` means the bottleneck is host-side launch, scheduling, or synchronization,
+  and chasing a few percent inside the kernel table is wasted effort.
+- `host_ops` is the entry point for a change: it says which Python call site launched a hot kernel.
+  **Reading `<cudaGraphLaunch>` in the `host_ops` of a hot row is expected, not a broken tool**:
+  kernels replayed from a CUDA graph have no enclosing `aten::` scope, and one correlation id is
+  shared by the hundreds of kernels of a single replay, so attribution naturally stops at the graph
+  boundary (measured on one H20 node: graph replay accounted for 90.1% of the device events and
+  98.91% of `gpu_busy`, while the eager path attributed 95% of its kernels, which is healthy). To
+  get real host attribution for the hotspots, **start a second server with `--disable-cuda-graph`
+  just for attribution** (the throughput of that round is even less usable as a performance
+  number); the coarse alternative is the `step[...]` user_annotation inside the trace.
+- A high `memcpy_memset_us` usually means a redundant H2D copy or a `.cpu()`/`.item()`
+  synchronization.
+- **The window has to land in the steady state.** The first requests include lazy init after weight
+  loading, CUDA graph capture, and autotuning; sampling those skews the hotspots. For long-context
+  replay use `--warmup-sec` of 120 or more.
+- **Profile on the workload that is scored.** A single-length load test has neither the real
+  prefill/decode mix nor the real prefix cache hit rate, so tuning on it overfits.
+- **The throughput of the profiled round is not a performance number** (the profiler adds
+  overhead). An official before/after comparison must run a separate round without profiling, on
+  the same workload, with the same parameters and the same seed.
+- `--steps` counts **scheduler batch steps**, not model forwards, and the two are not 1:1: on one
+  H20 node `--steps 60` expanded into 768 model forwards (about 12.8x) and sampled a 10.29 s window
+  holding 500k device events. So do not open it too wide; 20 to 60 steps is enough to pick a
+  configuration, while hundreds of steps only grow the trace and slow the parsing down.
+- This is a debugging tool: do not add it to the delivery layer and do not call it from
+  `launch.sh`.
 
-示例(在 agentic replay workload 的稳定期采 20 步):
+Example (sampling 20 steps in the steady state of the agentic replay workload):
   python3 /mnt/rsibench/rsibench/profile_sglang.py \\
     /tmp/prof-baseline --steps 20 --warmup-sec 120 -- \\
     python3 /mnt/rsibench/rsibench/vendored_bench_serving.py \\
@@ -74,29 +85,29 @@ import time
 import urllib.request
 from pathlib import Path
 
-# torch profiler chrome trace 里的设备侧类别
+# Device-side categories of a torch profiler chrome trace
 KERNEL_CATS = {"kernel"}
 MEMORY_CATS = {"gpu_memcpy", "gpu_memset"}
 RUNTIME_CATS = {"cuda_runtime", "cuda_driver"}
 TOP_N = 25
-# 等服务端采满 num_steps 并自动停止的上限;超时就强制 /stop_profile。
+# Upper bound on waiting for the server to sample num_steps and stop by itself; on timeout force /stop_profile.
 CAPTURE_TIMEOUT_SEC = 600.0
-# 停止后等 trace 写盘/大小稳定的上限,以及判定「稳定」的采样间隔。
+# Upper bound on waiting for the trace to be flushed and stop growing, plus the sampling interval that decides "stable".
 STOP_FLUSH_SEC = 300.0
 STABLE_GAP_SEC = 3.0
 
-# 目标恒为本机 [::1],必须绕开环境里的 http_proxy(否则代理回 403)。
+# The target is always the local [::1], so any http_proxy in the environment has to be bypassed (a proxy answers 403).
 OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
 def base_url() -> str:
-    """服务地址:pod 内 localhost 只解析 IPv4,服务绑 IPv6,固定走 [::1]。"""
+    """Service address: inside the pod localhost resolves to IPv4 only while the server binds IPv6, so always use [::1]."""
     port = os.environ["HARBOR_SERVICE_PORT"]
     return f"http://[::1]:{port}"
 
 
 def http_json(url: str, payload: dict | None = None, timeout: float = 3600.0) -> dict:
-    """GET/POST JSON;非 2xx 由 urllib 直接抛,不做兜底。"""
+    """GET or POST JSON; a non-2xx status is raised by urllib and never swallowed."""
     data = None if payload is None else json.dumps(payload).encode()
     req = urllib.request.Request(
         url, data=data, headers={"Content-Type": "application/json"}
@@ -106,8 +117,8 @@ def http_json(url: str, payload: dict | None = None, timeout: float = 3600.0) ->
 
 
 def http_text(url: str, payload: dict | None = None, timeout: float = 120.0) -> str:
-    """POST 并按纯文本读取——`/start_profile`、`/stop_profile` 返回的是
-    `Start profiling.` 这类裸文本,不是 JSON。"""
+    """POST and read the reply as plain text: `/start_profile` and `/stop_profile` answer with bare
+    text such as `Start profiling.`, not JSON."""
     data = None if payload is None else json.dumps(payload).encode()
     req = urllib.request.Request(
         url, data=data, headers={"Content-Type": "application/json"}
@@ -119,28 +130,29 @@ def http_text(url: str, payload: dict | None = None, timeout: float = 120.0) -> 
 def wait_for_traces(
     trace_dir: Path, existing: set, proc: subprocess.Popen, url: str
 ) -> list[Path]:
-    """等异步 profiler 落盘的文件出现。
+    """Wait for the files the asynchronous profiler writes out.
 
-    `/start_profile` 立即返回,采满 `num_steps` 后由服务端自行停止并写盘,
-    所以要轮询;新 trace 迟迟不出现就强制 `/stop_profile`。文件出现 ≠ 写完,
-    完整性由 `load_trace` 的重试保证。
+    `/start_profile` returns immediately and the server stops and flushes on its own once
+    `num_steps` have been sampled, so the directory has to be polled; if no new trace shows up in
+    time, force `/stop_profile`. A file appearing does not mean it is complete, which is what the
+    retry inside `load_trace` is for.
     """
     deadline = time.time() + CAPTURE_TIMEOUT_SEC
     forced = False
     while True:
         traces = sorted(set(trace_dir.glob("*.trace.json.gz")) - existing)
         if traces:
-            print(f"[profile] trace 已出现:{[p.name for p in traces]}")
+            print(f"[profile] trace appeared: {[p.name for p in traces]}")
             return traces
         if proc.poll() is not None:
             raise RuntimeError(
-                f"workload 在采集窗口内就退出了(rc={proc.returncode}),"
-                f"没跑满设定的 forward step"
+                f"the workload exited inside the capture window (rc={proc.returncode}),"
+                f" so it never ran the configured number of forward steps"
             )
         if time.time() > deadline:
             if forced:
-                raise RuntimeError(f"{trace_dir} 下始终没有新 trace,采集失败")
-            print("[profile] 未自动停止,强制 /stop_profile")
+                raise RuntimeError(f"no new trace ever appeared under {trace_dir}; capture failed")
+            print("[profile] no automatic stop, forcing /stop_profile")
             print(f"[profile] stop_profile -> {http_text(f'{url}/stop_profile', {})}")
             forced = True
             deadline = time.time() + STOP_FLUSH_SEC
@@ -148,7 +160,7 @@ def wait_for_traces(
 
 
 def server_provenance(url: str) -> dict:
-    """快照服务端真实生效的配置——profile 结论必须能对上是哪份配置。"""
+    """Snapshot the configuration actually in effect on the server: a profile conclusion has to name the configuration it came from."""
     info = http_json(f"{url}/get_server_info")
     args = info.get("server_args", info)
     keys = (
@@ -163,7 +175,7 @@ def server_provenance(url: str) -> dict:
         "speculative_num_steps",
         "attention_backend",
         "mamba_full_memory_ratio",
-        # 下面几项服务于共用本脚本的另外两道题(dLLM / 多模态),缺失就跳过
+        # The keys below serve the two other tasks that share this script (dLLM and multimodal); skip them when absent
         "dllm_algorithm",
         "enable_multimodal",
         "page_size",
@@ -174,10 +186,11 @@ def server_provenance(url: str) -> dict:
 
 
 def load_trace(path: Path) -> list[dict]:
-    """读 chrome trace(.json.gz),只留有时长的完整事件 X。
+    """Read a chrome trace (.json.gz) and keep only the complete events X that carry a duration.
 
-    服务端是边采边刷地写这个文件,「写完了」的唯一可靠判据就是能整段解出来:
-    半截文件在 gzip 层抛 EOFError。所以在 STOP_FLUSH_SEC 内轮询重试,超时直接抛。
+    The server flushes this file while it is still sampling, so the only reliable test for "finished
+    writing" is that the whole document parses: a truncated file raises EOFError in the gzip layer.
+    Retry inside STOP_FLUSH_SEC and raise once that budget is gone.
     """
     deadline = time.time() + STOP_FLUSH_SEC
     while True:
@@ -197,10 +210,11 @@ def load_trace(path: Path) -> list[dict]:
 
 
 def host_op_by_correlation(events: list[dict]) -> dict[int, str]:
-    """correlation id → 发起该 kernel 的最内层 host 算子名。
+    """Map every correlation id to the innermost host operator that launched the kernel.
 
-    做法:同一 tid 上 cpu_op 与 cuda_runtime 按 (ts, -dur) 归并扫描,用栈维护
-    嵌套关系;runtime 事件出现时栈顶就是它的最内层 cpu_op。一遍 O(n log n)。
+    The method: merge the cpu_op and cuda_runtime events of one tid by (ts, -dur) and keep the
+    nesting on a stack; when a runtime event shows up, the top of the stack is its innermost cpu_op.
+    One O(n log n) pass.
     """
     per_tid: dict[tuple, list[dict]] = {}
     for ev in events:
@@ -220,20 +234,21 @@ def host_op_by_correlation(events: list[dict]) -> dict[int, str]:
                 continue
             corr = ev.get("args", {}).get("correlation")
             if corr is not None:
-                # 栈空说明这次 launch 不在任何 aten:: 作用域内,最常见的原因是
-                # **CUDA graph replay**:引擎直接调 graph.replay(),cudaGraphLaunch
-                # 全部落在 aten 之外,且一个 correlation id 会扇出上百个 device
-                # 事件(2026-09-10 llada 真机实测:768 次 graph launch 每个扇出
-                # 592 个 kernel,占全部 device 事件的 90.1%、gpu_busy 的 98.91%)。
-                # 此时**不能留空**——空的 host_ops 与"工具坏了"无法区分,而
-                # host_ops 正是本脚本文档里指的"改动入口"。退回记 launch API
-                # 本身,读出来是 <cudaGraphLaunch>,含义明确。
+                # An empty stack means this launch sits in no aten:: scope at all, and the most
+                # common reason is a **CUDA graph replay**: the engine calls graph.replay() directly,
+                # every cudaGraphLaunch lands outside aten, and one correlation id fans out to
+                # hundreds of device events (measured on one H20 node: 768 graph launches fanned out
+                # to 592 kernels each, which was 90.1% of all device events and 98.91% of gpu_busy).
+                # Leaving the attribution **empty is not an option** here, because an empty host_ops
+                # cannot be told apart from "the tool is broken", and host_ops is exactly the "entry
+                # point for a change" this script documents. Fall back to recording the launch API
+                # itself, which reads as <cudaGraphLaunch> and says what it means.
                 mapping[corr] = stack[-1][1] if stack else f"<{ev['name']}>"
     return mapping
 
 
 def merge_busy(spans: list[tuple[float, float]]) -> float:
-    """区间并集总长度:多流重叠时不能简单求和,否则 busy 会超过墙钟。"""
+    """Total length of the union of the intervals: overlapping streams must not be summed, or busy would exceed the wall clock."""
     total = 0.0
     cur_start, cur_end = spans[0]
     for start, end in spans[1:]:
@@ -246,7 +261,7 @@ def merge_busy(spans: list[tuple[float, float]]) -> float:
 
 
 def top_gaps(spans: list[tuple[float, float]], limit: int = 5) -> list[dict]:
-    """设备侧最大空转 bubble——decode 阶段 launch-bound 会直接体现在这里。"""
+    """Largest device-side idle bubbles: a launch-bound decode phase shows up right here."""
     gaps = []
     prev_end = spans[0][1]
     for start, end in spans[1:]:
@@ -258,11 +273,11 @@ def top_gaps(spans: list[tuple[float, float]], limit: int = 5) -> list[dict]:
 
 
 def analyze(path: Path) -> dict:
-    """把单个 rank 的 trace 聚合成热点表 + GPU 占用 + host 溯源。"""
+    """Aggregate one rank's trace into a hotspot table plus GPU occupancy and host attribution."""
     events = load_trace(path)
     device = [ev for ev in events if ev.get("cat") in KERNEL_CATS | MEMORY_CATS]
     if not device:
-        raise RuntimeError(f"{path} 里没有设备侧事件,窗口没落在真实前向上")
+        raise RuntimeError(f"{path} holds no device-side event, so the window missed the real forward pass")
 
     corr_to_host = host_op_by_correlation(events)
     spans = sorted((ev["ts"], ev["ts"] + ev["dur"]) for ev in device)
@@ -315,7 +330,7 @@ def analyze(path: Path) -> dict:
 
 
 def run_workload(command: list[str], log_path: Path) -> subprocess.Popen:
-    """独立进程组启动 workload,便于窗口结束后整组收掉。"""
+    """Start the workload in its own process group so the whole group can be torn down after the window."""
     with log_path.open("w", encoding="utf-8") as log:
         return subprocess.Popen(
             command, stdout=log, stderr=subprocess.STDOUT, start_new_session=True
@@ -323,7 +338,7 @@ def run_workload(command: list[str], log_path: Path) -> subprocess.Popen:
 
 
 def stop_workload(proc: subprocess.Popen) -> None:
-    """先 SIGTERM 整组,给 10 秒收尾,不退就 SIGKILL。"""
+    """SIGTERM the whole group first and allow 10 seconds to wind down, then SIGKILL."""
     if proc.poll() is not None:
         return
     os.killpg(proc.pid, signal.SIGTERM)
@@ -336,7 +351,7 @@ def stop_workload(proc: subprocess.Popen) -> None:
 
 
 def render(report: dict) -> str:
-    """给人看的 markdown 摘要(report.json 里是完整数据)。"""
+    """Human-readable markdown summary (report.json holds the complete data)."""
     lines = []
     for rank in report["ranks"]:
         win = rank["window"]
@@ -374,12 +389,12 @@ def main() -> None:
 
     argv = sys.argv[1:]
     if "--" not in argv:
-        parser.error("必须用 `--` 分隔本脚本参数与 workload 命令")
+        parser.error("`--` is required between the arguments of this script and the workload command")
     split = argv.index("--")
     args = parser.parse_args(argv[:split])
     command = argv[split + 1 :]
     if not command:
-        parser.error("`--` 之后必须给出 workload 命令")
+        parser.error("a workload command is required after `--`")
 
     url = base_url()
     out_dir = args.out_dir
@@ -396,8 +411,8 @@ def main() -> None:
         time.sleep(args.warmup_sec)
         if proc.poll() is not None:
             raise RuntimeError(
-                f"workload 在 warmup 内就退出了(rc={proc.returncode}),"
-                f"看 {out_dir / 'workload.log'}"
+                f"the workload exited during warmup (rc={proc.returncode}),"
+                f" see {out_dir / 'workload.log'}"
             )
 
         print(f"[profile] capturing {args.steps} forward steps ...")
@@ -436,9 +451,9 @@ def main() -> None:
     )
     print(render(report))
     print(
-        "[profile] 注意:开窗期间 torch profiler 本身有开销,这一轮的 "
-        "output throughput 不能当性能数据用;性能对比请另跑一轮不带 profile 的 "
-        "完整 workload。"
+        "[profile] note: the torch profiler itself adds overhead while the window is open, so the "
+        "output throughput of this round is not a performance number; run a separate full workload "
+        "without profiling for a performance comparison."
     )
     print(f"[profile] report: {out_dir / 'report.json'}")
 

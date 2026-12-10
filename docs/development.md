@@ -60,12 +60,13 @@ python scripts/release/check_repo_health.py --only links
 The `language` group enforces the English-only rule of [CONTRIBUTING.md](../CONTRIBUTING.md#task-contract-rules)
 without touching the published protocol. `NON_ENGLISH_EXEMPTIONS` in the script maps a path glob to the
 reason it is exempt: the byte-frozen `environment/launch.sh`, `solution/solve.sh`, and `runtimes/*.json`
-files of the Lite protocol, the published MuseGlimmer task statement, and the preparation and profiling
-tooling that is still queued for translation. An exemption that no longer covers any file is reported as a
-problem too, so the list shrinks as translations land. A single line that must keep a non-English literal —
-such as the frozen delivery-block header asserted by `tests/test_solve_oci_packing.py` — carries an inline
-`non-english-ok: <reason>` comment instead of a new exemption. Latin-1 punctuation, accented names, and
-symbols such as `×` or `≈` stay allowed everywhere.
+files of the Lite protocol, plus the published MuseGlimmer task statement that is compiled into its
+`instruction.md`. Everything else, including the per-task preparation and profiling tooling under
+`tasks/<task>/prepare/` and `tasks/<task>/profile/`, is English. An exemption that no longer covers any
+file is reported as a problem too, so the list shrinks as translations land. A single line that must keep
+a non-English literal — such as the frozen delivery-block header asserted by
+`tests/test_solve_oci_packing.py` — carries an inline `non-english-ok: <reason>` comment instead of a new
+exemption. Latin-1 punctuation, accented names, and symbols such as `×` or `≈` stay allowed everywhere.
 
 Problems are printed as `<path>[:<line>]: <description>` and the exit code is 1 when any group
 reports one, so the check runs in CI next to the release scan. It complements rather than replaces
