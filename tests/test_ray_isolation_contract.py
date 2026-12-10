@@ -9,6 +9,9 @@ it with real kernel state instead of a cloud job:
 * the frozen Ray 2.56 port contract is pinned value by value, and `_assert_port_available` is
   answered by real IPv4 and IPv6-only listeners, so the second bind that an IPv4-only check would
   skip is observed rather than assumed;
+* the ports handed to the probe are reserved from the gaps around the kernel's ephemeral window
+  instead of being recycled from a `bind(0)` the check just closed, so a busy host cannot hand the
+  same port to an unrelated process between the reservation and the assertion that depends on it;
 * `allocated_port` reads a hermetic platform environment, so the numeric `PORT<n>` ordering, the
   fail-closed reaction to a malformed allocation, the ports the contract excludes, and the
   "step to the next allocation, never scan the system" rule are decided by the module under test;
@@ -33,6 +36,7 @@ import errno
 import io
 import json
 import os
+import random
 import select
 import shlex
 import signal
@@ -71,15 +75,61 @@ RAY_PROCESS_HELPER = (
 LAUNCH_SCRIPT = "#!/bin/bash\nexec sleep 30\n"
 
 
+# A port read back from `bind(0)` is free only until the kernel hands the same ephemeral port to an
+# unrelated process, so a check that closes the socket and then expects the port to still be its own
+# flakes on a busy host. Reservations therefore come from the gaps around the ephemeral window, which
+# `bind(0)` never draws from, and nothing takes them unless it binds that exact port on purpose.
+EPHEMERAL_RANGE_PATH = Path("/proc/sys/net/ipv4/ip_local_port_range")
+# The pool starts above the worker range the Ray contract reserves, so every candidate is eligible.
+RESERVATION_FLOOR = 20000
+# Ports already handed out in this session, so two reservations never name the same port.
+RESERVED_PORTS: set[int] = set()
+# A per-process walk order, so two concurrent runs of this module rarely try the same port first.
+POOL_ORDER = random.Random(os.getpid())
+
+
+def ephemeral_port_range() -> tuple[int, int]:
+    """Read the window the kernel draws from for `bind(0)`, so a reservation can stay outside it."""
+    low, high = (int(field) for field in EPHEMERAL_RANGE_PATH.read_text().split())
+    return low, high
+
+
+def reservable_ports(api_port: int = 0) -> list[int]:
+    """List unreserved, contract-compatible ports that the kernel never assigns on its own."""
+    low, high = ephemeral_port_range()
+    pool = [port for port in (*range(RESERVATION_FLOOR, low), *range(high + 1, 65536))
+            if port not in RESERVED_PORTS and guard.compatible_ray_port(port, api_port)]
+    POOL_ORDER.shuffle(pool)
+    return pool
+
+
+def port_is_free(port: int) -> bool:
+    """Decide availability with the probe's dual-stack bind, kept independent of the module.
+
+    Only an address conflict means taken; any other error, such as a host without an IPv6 stack,
+    is raised instead of silently emptying the pool and blaming an exhausted reservation.
+    """
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as ipv4:
+            ipv4.bind(("0.0.0.0", port))
+            with socket.socket(socket.AF_INET6, socket.SOCK_STREAM) as ipv6:
+                ipv6.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
+                ipv6.bind(("::", port))
+    except OSError as exc:
+        if exc.errno != errno.EADDRINUSE:
+            raise
+        return False
+    return True
+
+
 def platform_port(api_port: int = 0) -> int:
-    """Return a port the kernel just released, filtered to satisfy the frozen Ray port contract."""
-    for _ in range(50):
-        with socket.socket() as sock:
-            sock.bind(("127.0.0.1", 0))
-            port = sock.getsockname()[1]
-        if guard.compatible_ray_port(port, api_port):
+    """Reserve a free port that satisfies the frozen Ray port contract for the rest of the run."""
+    for port in reservable_ports(api_port):
+        if port_is_free(port):
+            RESERVED_PORTS.add(port)
             return port
-    raise AssertionError("the kernel never offered a contract-compatible ephemeral port")
+    raise AssertionError("no free contract-compatible port outside the ephemeral window "
+                         f"{ephemeral_port_range()} is left to reserve")
 
 
 def reaped_pid() -> str:
@@ -186,6 +236,77 @@ class LaunchFixture:
         finally:
             kill_tree(child.pid)
             child.wait(timeout=10)
+
+
+class PortReservationTest(unittest.TestCase):
+    """The ports these checks hand to the probe must stay theirs for the length of the check."""
+
+    def test_a_reservation_is_outside_the_window_the_kernel_assigns_from(self):
+        """Nothing receives this port from `bind(0)`, so only an explicit bind can take it."""
+        low, high = ephemeral_port_range()
+        self.assertLess(low, high)
+        reservations = [platform_port(), platform_port(), platform_port()]
+        self.assertEqual(len(set(reservations)), len(reservations))
+        for port in reservations:
+            with self.subTest(port=port):
+                self.assertFalse(low <= port <= high)
+                self.assertGreaterEqual(port, RESERVATION_FLOOR)
+                self.assertTrue(guard.compatible_ray_port(port, 30000))
+                self.assertIsNone(guard._assert_port_available(port))
+
+    def test_a_reservation_survives_the_ephemeral_churn_that_made_these_checks_flake(self):
+        """The kernel keeps assigning ports to other sockets without ever offering this one."""
+        port = platform_port()
+        with contextlib.ExitStack() as churn:
+            assigned = set()
+            for _ in range(64):
+                sock = churn.enter_context(socket.socket())
+                sock.bind(("127.0.0.1", 0))
+                assigned.add(sock.getsockname()[1])
+            self.assertNotIn(port, assigned)
+            self.assertIsNone(guard._assert_port_available(port))
+
+    def test_a_busy_candidate_is_stepped_over_and_only_a_free_port_is_reserved(self):
+        """A pool entry something already holds is skipped, so a reservation is never shared."""
+        with held_listener() as sock:
+            busy = sock.getsockname()[1]
+            self.assertFalse(port_is_free(busy))
+            spare = platform_port()
+            RESERVED_PORTS.discard(spare)
+            with patch.object(sys.modules[__name__], "reservable_ports",
+                              return_value=[busy, spare]):
+                self.assertEqual(platform_port(), spare)
+        self.assertIn(spare, RESERVED_PORTS)
+        self.assertTrue(port_is_free(spare))
+
+    def test_an_exhausted_pool_says_so_instead_of_recycling_an_ephemeral_port(self):
+        """The remaining failure mode names the window, so it reads as a host limit, not a flake."""
+        with patch.object(sys.modules[__name__], "reservable_ports", return_value=[]):
+            with self.assertRaisesRegex(AssertionError, "outside the ephemeral window"):
+                platform_port()
+
+    def test_the_pool_excludes_reserved_ports_and_everything_the_contract_rejects(self):
+        """An offered candidate is always usable: unreserved, allowed, and not the API port."""
+        platform_port()  # One reservation exists, so the reserved filter has something to exclude.
+        api_port = reservable_ports()[0]  # A pool port, so only the API filter can remove it.
+        pool = reservable_ports(api_port)
+        self.assertTrue(pool)
+        self.assertNotIn(api_port, pool)
+        self.assertFalse(set(pool) & RESERVED_PORTS)
+        self.assertFalse(set(pool) & guard.RAY_FIXED_PORTS)
+        low, high = guard.RAY_WORKER_PORT_RANGE
+        self.assertFalse([port for port in pool if low <= port <= high])
+        self.assertFalse([port for port in pool if port < RESERVATION_FLOOR])
+
+    def test_a_bind_failure_other_than_a_conflict_is_raised_rather_than_counted_as_busy(self):
+        """A host that cannot answer the question fails loudly instead of exhausting the pool."""
+        for number in (errno.EACCES, errno.EAFNOSUPPORT):
+            with self.subTest(errno=errno.errorcode[number]):
+                failure = OSError(number, os.strerror(number))
+                with patch.object(socket, "socket", side_effect=failure):
+                    with self.assertRaises(OSError) as caught:
+                        port_is_free(20001)
+                self.assertEqual(caught.exception.errno, number)
 
 
 class PortContractTest(unittest.TestCase):

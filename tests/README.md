@@ -91,6 +91,11 @@ import below except PyAV.
 - Workload identity, model precision, calibrated thresholds, and baseline denominators are asserted,
   not relaxed. A check that needs a cheaper workload builds its own fixture instead of weakening a
   task contract.
+- A check that must keep a TCP port to itself either holds the socket for as long as it needs the
+  port, or reserves one outside the window `/proc/sys/net/ipv4/ip_local_port_range` names. A port
+  read back from a `bind(0)` that was then closed is not reserved: on a busy host the kernel hands
+  it to an unrelated process moments later, which makes the check fail for a reason the change under
+  review did not cause. `tests/test_ray_isolation_contract.py` reserves ports this way.
 - Everything here is English, including comments and skip reasons; the `language` group of
   `scripts/release/check_repo_health.py` enforces it.
 
