@@ -312,6 +312,18 @@ weights, submission, and results directories must be bound into every container.
 Compliance judging additionally requires the isolated `/opt/rsibench-grm` virtualenv; without it
 the run records `grm_status: unavailable` and still produces performance and correctness results.
 
+Judging is best effort and bounded to 600 seconds. `eval-summary.json` records which of the six
+outcomes applied, and every outcome except `evaluated` leaves the measured reward as it was:
+
+| `grm_status` | Meaning |
+| --- | --- |
+| `evaluated` | The judge returned `grm_*` rewards; a failed veto criterion gates the reward |
+| `disabled` | `GRM_DISABLED` is set to `1`, `true`, or `yes` |
+| `unconfigured` | No judge endpoint or no key was exported |
+| `unavailable` | The judge venv or `run_grm.py` is missing from the bundle |
+| `error` | The judge ran but could not produce a usable verdict; the reason is in the `grm_error` reward key |
+| `skipped_smoke` | The run was a smoke check, which is never judged and never a formal score |
+
 ## Results
 
 Rank 0 writes to the output directory:
@@ -349,3 +361,4 @@ denominators and the review checklist.
 | `serve-worker.json` shows `status: timeout` | The worker released its service after the hold budget while rank 0 was still running. Inspect the rank-0 output, or raise `--worker-wait-sec`. |
 | `data-source: missing file ...` at run time | The evaluation inputs are not at `<bundle>/data` nor at the task data mount inside the container. See step 2. |
 | `grm_status: unavailable` | The `/opt/rsibench-grm` venv is missing. Re-run `container-prepare.sh` with `RSIBENCH_GRM_VENV=1`. |
+| `grm_status: error` | The judge ran but returned no verdict. Read `grm_error` in `eval-summary.json`: an unreachable endpoint, a rejected key, or an exceeded 600-second budget. Performance and correctness results from the same run stay valid; re-judge the recorded submission later instead of re-measuring it. |

@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """Optional standalone GRM compliance grader executed inside the isolated /opt/rsibench-grm venv.
 
-Arguments: --tests-dir, --layer-path, --metadata-path, --output-dir, --failed (optional flag).
-Outputs: writes /logs/verifier/grm-result.json with numeric grm_* metrics and gate status.
+Arguments: --tests-dir, --layer-path, --metadata-path, --output-dir, --trajectory and --failed
+(both optional; a --trajectory that is not a file is treated as absent).
+Outputs: creates the output directory if needed and writes <output-dir>/grm-result.json with the
+numeric grm_* metrics, or with grm_error when grading itself failed; the same object goes to stdout.
 """
 from __future__ import annotations
 
@@ -27,6 +29,7 @@ def main() -> None:
     sys.path.insert(0, str(args.tests_dir.resolve()))
     from verify.grading import grm
 
+    args.output_dir.mkdir(parents=True, exist_ok=True)
     result = asyncio.run(
         grm.grade_best_effort(
             args.layer_path,

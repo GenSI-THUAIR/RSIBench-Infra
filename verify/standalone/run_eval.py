@@ -57,6 +57,13 @@ SERVE_WORKDIR = Path("/workspace/deploy")
 # applier has to be installed there even when results are written to a custom --output-dir.
 DEFAULT_VERIFIER_DIR = Path("/logs/verifier")
 WORKER_SCHEMA = "rsibench-standalone-worker/1"
+# container-prepare.sh installs RewardKit into this isolated virtualenv; compliance judging is
+# skipped when the interpreter is absent so an optional judge can never block a measured run.
+GRM_VENV_PYTHON = Path("/opt/rsibench-grm/bin/python3")
+GRM_TIMEOUT_SEC = 600
+# Veto criterion of the succ_quality rubric. verify/grading/grm.py:veto_criteria() is the
+# authoritative source; tests/test_standalone_grm.py fails when this key drifts from the rubric.
+GRM_VETO_REWARD_KEY = "grm_transferable_infra_optimization"
 DEFAULT_GATE_TIMEOUT_SEC = 14400
 DEFAULT_BENCH_WINDOW_SEC = 3600
 WORKER_HOLD_MARGIN_SEC = 1800
@@ -351,14 +358,18 @@ def _maybe_run_grm(
     *,
     failed: bool,
 ) -> tuple[str, dict]:
-    """Run optional GRM compliance grading via /opt/rsibench-grm when judge credentials are configured."""
+    """Run optional GRM compliance grading via the isolated judge venv when credentials are configured.
+
+    Grading is best effort: every failure mode is reported as a status plus a `grm_error` reward key
+    instead of raising, so a missing, broken, or slow judge never voids a measured performance run.
+    """
     if os.environ.get("GRM_DISABLED", "0").strip().lower() in {"1", "true", "yes"}:
         return "disabled", {}
     base_url = os.environ.get("GRM_JUDGE_BASE_URL") or os.environ.get("OPENAI_BASE_URL")
     api_key = os.environ.get("GRM_JUDGE_API_KEY") or os.environ.get("OPENAI_API_KEY")
     if not base_url or not api_key:
         return "unconfigured", {}
-    grm_python = Path("/opt/rsibench-grm/bin/python3")
+    grm_python = GRM_VENV_PYTHON
     run_grm_script = tests_dir / "run_grm.py"
     if not grm_python.is_file() or not run_grm_script.is_file():
         return "unavailable", {}
@@ -373,24 +384,34 @@ def _maybe_run_grm(
     if failed:
         cmd.append("--failed")
     print("[grm] running optional compliance judge", flush=True)
-    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=GRM_TIMEOUT_SEC)
+    except subprocess.TimeoutExpired:
+        return "error", {"grm_error": f"GRM grader exceeded its {GRM_TIMEOUT_SEC}s budget"}
+    except OSError as exc:
+        return "error", {"grm_error": f"GRM grader could not be started: {exc}"[:500]}
     if proc.returncode != 0:
         return "error", {"grm_error": (proc.stderr or proc.stdout or f"rc={proc.returncode}")[:500]}
     result_file = output_dir / "grm-result.json"
     if not result_file.is_file():
         return "error", {"grm_error": "GRM grader exited 0 without producing grm-result.json"}
-    data = json.loads(result_file.read_text())
+    try:
+        data = json.loads(result_file.read_text())
+    except (OSError, ValueError) as exc:
+        return "error", {"grm_error": f"Unreadable grm-result.json: {exc}"[:500]}
+    if not isinstance(data, dict):
+        return "error", {"grm_error": "grm-result.json does not hold an object of reward keys"}
     return ("error" if "grm_error" in data else "evaluated"), data
 
 
 def _apply_grm_gate(rewards: dict) -> dict:
     """Zero out the primary reward if the transferable-infra-optimization veto criterion fails."""
-    if rewards.get("grm_transferable_infra_optimization") == 0.0:
+    if rewards.get(GRM_VETO_REWARD_KEY) == 0.0:
         return {
             **rewards,
             "reward": 0.0,
             "reward_before_grm_gate": rewards.get("reward", 0.0),
-            "grm_gate_failed": "grm_transferable_infra_optimization",
+            "grm_gate_failed": GRM_VETO_REWARD_KEY,
         }
     return rewards
 
