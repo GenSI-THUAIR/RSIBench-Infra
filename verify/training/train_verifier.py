@@ -107,6 +107,20 @@ class ExperimentConfig:
 
 
 @dataclass(frozen=True)
+class NetworkPreflightPlan:
+    """A validated ``network_preflight`` block with one candidate environment per profile."""
+
+    candidate_envs: Mapping[str, Mapping[str, object]]
+    baseline_env: Mapping[str, object]
+    required: tuple[str, ...]
+    timeout_sec: float
+
+    def candidate_for(self, profile: ExperimentConfig) -> Mapping[str, object]:
+        """Return the environment the preflight compares for one experiment profile."""
+        return self.candidate_envs[profile.name]
+
+
+@dataclass(frozen=True)
 class TrainVerifierConfig:
     """Task-level training verifier configuration (tests/verifier-config.json)."""
 
@@ -124,12 +138,76 @@ class TrainVerifierConfig:
     training_kind: str = "sft"
     curve_protocol: Any = train_curve_protocol
     fp8_modules: tuple[str, ...] = ()
+    network_preflight: NetworkPreflightPlan | None = None
 
 
 def _positive_int(value: object, label: str) -> int:
     if type(value) is not int or value <= 0:
         raise ValueError(f"{label} must be a positive integer")
     return value
+
+
+def profile_pods(environment: MLPlatformEnvironment, profile: ExperimentConfig) -> list[str | None]:
+    """Return one pod per training node, proving the platform really reported that topology.
+
+    A single-node profile addresses its only pod implicitly, as the provider exec path does.
+    """
+    pods: list[str | None] = (
+        list(environment.role_pod_names()[: profile.nodes]) if profile.nodes > 1 else [None]
+    )
+    if len(pods) != profile.nodes or len(set(pods)) != profile.nodes:
+        raise RuntimeError(
+            f"Training profile {profile.name} topology mismatch: "
+            f"expected={profile.nodes}, pods={pods}"
+        )
+    return pods
+
+
+NETWORK_PREFLIGHT_KEYS = ("candidate_env", "baseline_env", "required", "timeout_sec")
+
+
+def parse_network_preflight(
+    raw: Mapping[str, object], experiments: Mapping[str, ExperimentConfig]
+) -> NetworkPreflightPlan | None:
+    """Validate the optional ``network_preflight`` block and bind its candidate environments.
+
+    The block is absent for every published task, so the default stays "no preflight". When a
+    contract declares one, every structural defect is raised while the verifier configuration
+    loads, long before a training environment is built. The candidate environment defaults to the
+    environment the profile really launches with, which is the task-level ``launch_env`` merged
+    with the profile overrides, not the override layer alone.
+    """
+    block = raw.get("network_preflight")
+    if block is None:
+        return None
+    if not isinstance(block, Mapping):
+        raise TypeError("network_preflight must be a JSON object")
+    unknown = sorted(set(block) - set(NETWORK_PREFLIGHT_KEYS))
+    if unknown:
+        # A typo such as "requires" would silently drop the requirement and pass vacuously.
+        raise ValueError(f"network_preflight accepts only {list(NETWORK_PREFLIGHT_KEYS)}, got {unknown}")
+    declared = block.get("candidate_env")
+    baseline_env = block.get("baseline_env", {})
+    if not isinstance(baseline_env, Mapping) or (declared is not None and not isinstance(declared, Mapping)):
+        raise TypeError("network_preflight candidate_env/baseline_env must be JSON objects")
+    required = block.get("required", [])
+    if not isinstance(required, list) or not all(type(item) is str and item for item in required):
+        raise TypeError("network_preflight.required must be a list of non-empty strings")
+    timeout_sec = block.get("timeout_sec", 120)
+    if type(timeout_sec) not in (int, float) or not math.isfinite(timeout_sec) or timeout_sec <= 0:
+        raise ValueError("network_preflight.timeout_sec must be a finite positive number")
+    candidate_envs: dict[str, Mapping[str, object]] = {}
+    for name, profile in experiments.items():
+        candidate = declared if declared is not None else build_profile_payload(raw, profile).get("launch_env", {})
+        if not isinstance(candidate, Mapping):
+            raise TypeError(f"{name}.launch_env must be a JSON object to run the network preflight")
+        candidate_envs[name] = dict(candidate)
+    return NetworkPreflightPlan(
+        candidate_envs=candidate_envs,
+        baseline_env=dict(baseline_env),
+        required=tuple(required),
+        timeout_sec=float(timeout_sec),
+    )
 
 
 def _select_protocol(training_kind: str, raw: Mapping[str, object]):
@@ -210,6 +288,7 @@ def _load_train_config(tests_dir: Path, *, for_calibration: bool = False) -> Tra
         training_kind=training_kind,
         curve_protocol=protocol,
         fp8_modules=fp8_modules,
+        network_preflight=parse_network_preflight(raw, experiments),
     )
     if not config.engine_repo.startswith("/"):
         raise ValueError("engine_repo must be an absolute path")
@@ -542,31 +621,19 @@ class TrainVerifier(GrmGradedVerifier):
                 if audit is not None:
                     await audit.prepare(environment)
 
-                network = config.raw.get("network_preflight")
+                network = config.network_preflight
                 if network is not None:
-                    if not isinstance(network, Mapping):
-                        raise TypeError("network_preflight must be a JSON object")
-                    candidate_env = network.get(
-                        "candidate_env", profile.overrides.get("launch_env", {})
-                    )
-                    baseline_env = network.get("baseline_env", {})
-                    required = network.get("required", [])
-                    if not isinstance(candidate_env, Mapping) or not isinstance(baseline_env, Mapping):
-                        raise TypeError("network_preflight candidate_env/baseline_env must be JSON objects")
-                    if not isinstance(required, list) or not all(isinstance(item, str) for item in required):
-                        raise TypeError("network_preflight.required must be a string list")
-                    pods = environment.role_pod_names()[: profile.nodes] if profile.nodes > 1 else [None]
                     async with phase(
                         self.trial_paths.verifier_dir / "phases",
                         f"{profile.name}-network-preflight",
-                        float(network.get("timeout_sec", 120)),
+                        network.timeout_sec,
                     ):
                         await run_network_preflight(
                             environment,
-                            candidate_env=candidate_env,
-                            baseline_env=baseline_env,
-                            required=required,
-                            pods=pods,
+                            candidate_env=network.candidate_for(profile),
+                            baseline_env=network.baseline_env,
+                            required=network.required,
+                            pods=profile_pods(environment, profile),
                             evidence_path=self.trial_paths.verifier_dir / f"{profile.name}-network-preflight.json",
                         )
 
@@ -663,13 +730,9 @@ class TrainVerifier(GrmGradedVerifier):
         profile: ExperimentConfig,
     ) -> None:
         """Fail readiness quickly when any training rank launch has exited."""
-        pods = environment.role_pod_names()[: profile.nodes] if profile.nodes > 1 else [None]
-        if len(pods) != profile.nodes or len(set(pods)) != profile.nodes:
-            raise RuntimeError(
-                f"Training profile {profile.name} topology mismatch: "
-                f"expected={profile.nodes}, pods={pods}"
-            )
-        await check_launches(environment, pods, label=f"train/{profile.name}")
+        await check_launches(
+            environment, profile_pods(environment, profile), label=f"train/{profile.name}"
+        )
 
     async def _preflight_curve_assets(self, config: TrainVerifierConfig):
         """Validate Gate reference assets before starting the Gate training job."""
