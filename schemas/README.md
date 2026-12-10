@@ -7,7 +7,7 @@ statement). All three are generated, ignored by Git, and must never be hand-edit
 
 ```bash
 python -m schemas.build tasks/*/            # compile or refresh every task
-python -m schemas.build --check tasks/*/    # fail when any artifact is stale
+python -m schemas.build --check tasks/*/    # fail on a stale, hand-edited, or missing artifact
 python -m schemas.build --clean tasks/*/    # remove the generated artifacts
 python -m schemas.sol_presets --hardware H200 --json
 ```
@@ -28,6 +28,14 @@ python -m schemas.sol_presets --hardware H200 --json
   the task directory, and no rewrite of `task.yaml`.
 - `schemas/run_config.py` materializes a temporary snapshot, so launching a run never mutates
   `tasks/<task>/`.
+- `--check` writes nothing and fails when an artifact the contract would generate is missing, when
+  `task.toml` or `tests/verifier-config.json` differs from `task.yaml` in meaning, or when
+  `instruction.md` differs from the rendered template by a single byte. A path that holds no
+  `task.yaml` is an error, not a skip, so a typo or a glob the shell never expanded cannot pass as a
+  successful check.
+- Every key compiled into `task.toml` must be a TOML bare key (`[A-Za-z0-9_-]+`); the compiler
+  refuses anything else instead of emitting a file that reads back differently from what `task.yaml`
+  declared. A mapping keyed by paths belongs under `verifier.scoring`, which is emitted as JSON.
 - The instruction template is authoritative for all agent-facing wording, including the
   contamination canary. Change the template and recompile; never patch a generated `instruction.md`.
 - Workload identity, model precision, correctness thresholds, and the baseline denominator come

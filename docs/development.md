@@ -13,6 +13,11 @@ python -m schemas.build --check tasks/*/
 `task.yaml` and the shared instruction template are authoritative. Do not edit
 generated `task.toml`, `instruction.md`, or `tests/verifier-config.json` files
 directly. The launcher compiles isolated task snapshots for execution.
+`python -m schemas.build --check tasks/*/` is where a hand edit surfaces: it
+reports a `task.toml` or `tests/verifier-config.json` that differs from
+`task.yaml` in meaning, an `instruction.md` that differs from the rendered
+template by a single byte, a missing artifact, and a path that holds no
+`task.yaml` at all.
 
 Contributions should preserve workload identity, model precision, correctness
 thresholds, and baseline provenance. Changes to bound inputs require updated
@@ -57,7 +62,7 @@ python scripts/release/check_repo_health.py --only links
 | `paths` | Every repository path quoted in documentation — runner scripts, configs, evaluators, task artifacts — is tracked, at the root or inside `tasks/<task>/`. |
 | `tasks` | Every task keeps the public contract: compiled artifacts present, digest-pinned public image, 40-character model revision, manifest digests matching `runtimes/`, mounts under `/mnt/rsibench`, a positive baseline denominator, and an executable oracle solution that packs the layer artifact. |
 | `configs` | Every `configs/harbor-*.yaml` points at tracked task directories, tracked environment and verifier modules, and a relative jobs directory. |
-| `canary` | The contamination canary stays in `README.md`, `PROVENANCE.md`, the instruction template, and all 13 compiled instructions. |
+| `canary` | The contamination canary stays in `README.md`, `PROVENANCE.md`, the instruction template, and every compiled instruction. |
 | `language` | Every tracked text file keeps the English-only rule: no CJK or fullwidth characters outside the exemptions listed in the script, and no exemption that has stopped covering a file. |
 
 The `language` group enforces the English-only rule of [CONTRIBUTING.md](../CONTRIBUTING.md#task-contract-rules)

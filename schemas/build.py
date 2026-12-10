@@ -156,6 +156,23 @@ def _resolve_refs(root: dict[str, Any]) -> dict[str, Any]:
 # TOML value serialization for task.toml
 # ---------------------------------------------------------------------------
 
+# TOML bare keys. A dotted key would read back as a nested table and a key with
+# a space or a quote would not read back at all, so both are rejected instead of
+# emitted: task.toml must mean exactly what task.yaml says.
+_BARE_KEY = re.compile(r"[A-Za-z0-9_-]+")
+
+
+def _toml_key(key: Any) -> str:
+    if not isinstance(key, str) or not _BARE_KEY.fullmatch(key):
+        raise ValueError(
+            f"Key {key!r} cannot be emitted into task.toml: a key compiled into "
+            "Harbor task metadata must be a TOML bare key ([A-Za-z0-9_-]+), "
+            "otherwise the generated file no longer reads back as task.yaml "
+            "declared it. Rename the key, or move the mapping under "
+            "verifier.scoring, which is emitted as JSON."
+        )
+    return key
+
 
 def _toml_value(value: Any) -> str:
     if isinstance(value, bool):
@@ -171,7 +188,7 @@ def _toml_value(value: Any) -> str:
         return "[" + ", ".join(_toml_value(item) for item in value) + "]"
     if isinstance(value, dict):
         entries = ", ".join(
-            f"{key} = {_toml_value(item)}" for key, item in value.items()
+            f"{_toml_key(key)} = {_toml_value(item)}" for key, item in value.items()
         )
         return "{ " + entries + " }"
     raise TypeError(f"Unsupported TOML value type: {type(value).__name__}")
@@ -191,7 +208,7 @@ def emit_task_toml(cfg: dict[str, Any]) -> str:
     lines: list[str] = []
 
     def kv(key: str, value: Any) -> None:
-        lines.append(f"{key} = {_toml_value(value)}")
+        lines.append(f"{_toml_key(key)} = {_toml_value(value)}")
 
     def section(header: str, table: dict[str, Any], skip: tuple[str, ...] = ()) -> None:
         lines.append("")
@@ -377,10 +394,16 @@ def build_task(task_dir: Path, *, check: bool) -> list[str]:
 
     for path, text, fmt in outputs:
         if fmt == "md":
-            # Free-form Markdown: write directly in build mode; check mode verifies renderability.
+            # Free-form Markdown: no parser normalizes it, so check mode compares the
+            # rendered text byte for byte. A hand-edited instruction.md is a drift the
+            # task contract forbids, and --check is where it has to surface.
             if not check:
                 path.write_text(text)
                 print(f"{path}: generated from task.yaml")
+            elif not path.exists():
+                problems.append(f"{path}: missing, cannot compare under --check")
+            elif path.read_text() != text:
+                problems.append(f"{path}: differs from the instruction rendered from task.yaml")
             continue
         parse = tomllib.loads if fmt == "toml" else json.loads
         # Parse generated output back to guard against emitter bugs.
@@ -425,6 +448,10 @@ def main(argv: list[str] | None = None) -> int:
     status = 0
     for task_dir in args.task_dirs:
         if not (task_dir / "task.yaml").is_file():
+            # Skipping silently would report success for a typo or for a glob the
+            # shell never expanded, i.e. for a check that compiled nothing at all.
+            print(f"{task_dir}: no task.yaml, not a task directory", file=sys.stderr)
+            status = 1
             continue
         if args.clean:
             clean_task(task_dir)
