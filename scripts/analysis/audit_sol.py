@@ -71,10 +71,24 @@ def default_hardware(cfg: dict) -> str:
 
 
 def gate_spec(scoring: dict) -> dict:
-    gate = scoring['gate']
-    return {'kind': gate['kind'], 'center': float(gate['center']),
-            'tolerance': float(gate['tolerance']),
-            'comparison': str(gate.get('comparison', 'two_sided'))}
+    gate = scoring.get('gate')
+    if isinstance(gate, dict) and {'kind', 'center', 'tolerance'} <= set(gate):
+        return {'kind': gate['kind'], 'center': float(gate['center']),
+                'tolerance': float(gate['tolerance']),
+                'comparison': str(gate.get('comparison', 'two_sided'))}
+    policy = scoring.get('gate_policy')
+    if isinstance(policy, dict) and policy.get('version'):
+        return {'kind': str(policy['version']), 'center': None,
+                'tolerance': None, 'comparison': 'curve'}
+    raise KeyError('scoring contract declares neither a scalar gate nor a curve gate_policy')
+
+
+def _baseline_value(baseline: dict) -> float:
+    if 'output_throughput' in baseline:
+        return _number(baseline['output_throughput'], 'baseline throughput')
+    if 'steps_per_hour' in baseline:
+        return _number(baseline['steps_per_hour'], 'baseline throughput')
+    raise KeyError('performance_baseline declares neither output_throughput nor steps_per_hour')
 
 
 def preset_tasks(hardware: str, root: Path = ROOT) -> set[str]:
@@ -137,7 +151,7 @@ def audit(task_id: str, throughput: float, *, hardware: str | None = None, root:
                              f"{reference['sol_evidence']['path']} matches its recorded SHA-256"))
     else:
         baseline = contract['performance_baseline']
-        repository_baseline = _number(baseline['output_throughput'], 'baseline throughput')
+        repository_baseline = _baseline_value(baseline)
         baseline_origin = f'tasks/{task_id}/task.yaml'
         checks.append(_check('sol_evidence_sha256', SKIPPED, reference_status))
         if baseline.get('higher_is_better') is not True:
@@ -153,8 +167,7 @@ def audit(task_id: str, throughput: float, *, hardware: str | None = None, root:
         checks.append(_check('baseline_denominator', SKIPPED,
                              'no recorded run; the repository baseline is the denominator'))
     else:
-        scored_baseline = _number(frozen['performance_baseline']['output_throughput'],
-                                  'scored baseline')
+        scored_baseline = _baseline_value(frozen['performance_baseline'])
         checks.append(_check(
             'baseline_denominator', OK if _close(scored_baseline, repository_baseline) else FAILED,
             f'run denominator {scored_baseline:.6f} vs repository {repository_baseline:.6f} {unit}'))
@@ -166,27 +179,37 @@ def audit(task_id: str, throughput: float, *, hardware: str | None = None, root:
 
     gate = gate_spec(frozen)
     recorded = rewards or {}
-    if accuracy is None:
-        accuracy = recorded.get('gate_accuracy')
-    gate_passed = None
-    if accuracy is not None:
-        gate_passed = _accuracy_passes(_number(accuracy, 'gate accuracy'), gate['center'],
-                                       gate['tolerance'], gate['comparison'])
-    threshold = (f"{gate['kind']} center {gate['center']} tolerance {gate['tolerance']} "
-                 f"({gate['comparison']})")
-    if accuracy is None:
-        checks.append(_check('correctness_gate', SKIPPED,
-                             f'no gate accuracy supplied; assuming a passing {threshold}'))
-    elif 'accuracy_within_tolerance' not in recorded:
-        checks.append(_check('correctness_gate', OK,
-                             f"accuracy {accuracy} vs {threshold} -> "
-                             f"{'pass' if gate_passed else 'fail'}"))
+    if gate['comparison'] == 'curve':
+        gate_passed = bool(recorded['gate_passed']) if 'gate_passed' in recorded else None
+        if gate_passed is None:
+            checks.append(_check('correctness_gate', SKIPPED,
+                                 f"curve gate {gate['kind']} verified by train verifier; assuming pass"))
+        else:
+            checks.append(_check('correctness_gate', OK,
+                                 f"recorded curve gate {gate['kind']} -> "
+                                 f"{'pass' if gate_passed else 'fail'}"))
     else:
-        agrees = int(bool(gate_passed)) == int(recorded['accuracy_within_tolerance'])
-        checks.append(_check('correctness_gate', OK if agrees else FAILED,
-                             f"recomputed {'pass' if gate_passed else 'fail'} vs recorded "
-                             f"accuracy_within_tolerance={recorded['accuracy_within_tolerance']} "
-                             f'for {threshold}'))
+        if accuracy is None:
+            accuracy = recorded.get('gate_accuracy')
+        gate_passed = None
+        if accuracy is not None:
+            gate_passed = _accuracy_passes(_number(accuracy, 'gate accuracy'), gate['center'],
+                                           gate['tolerance'], gate['comparison'])
+        threshold = (f"{gate['kind']} center {gate['center']} tolerance {gate['tolerance']} "
+                     f"({gate['comparison']})")
+        if accuracy is None:
+            checks.append(_check('correctness_gate', SKIPPED,
+                                 f'no gate accuracy supplied; assuming a passing {threshold}'))
+        elif 'accuracy_within_tolerance' not in recorded:
+            checks.append(_check('correctness_gate', OK,
+                                 f"accuracy {accuracy} vs {threshold} -> "
+                                 f"{'pass' if gate_passed else 'fail'}"))
+        else:
+            agrees = int(bool(gate_passed)) == int(recorded['accuracy_within_tolerance'])
+            checks.append(_check('correctness_gate', OK if agrees else FAILED,
+                                 f"recomputed {'pass' if gate_passed else 'fail'} vs recorded "
+                                 f"accuracy_within_tolerance={recorded['accuracy_within_tolerance']} "
+                                 f'for {threshold}'))
 
     # Tasks that configure an agentic rollout also zero the reward when too few
     # episodes are solved; recompute that verdict from the recorded episode counts.
@@ -344,14 +367,14 @@ def collect_results(path: Path, *, root: Path = ROOT, task_id: str | None = None
         if resolved is None:
             raise ValueError(f'{directory}: cannot identify the task; pass --task')
         performance = summary.get('performance', {})
-        measured = rewards.get('output_throughput')
+        measured = rewards.get('output_throughput', rewards.get('steps_per_hour'))
         if measured is None:
-            measured = performance.get('output_throughput')
+            measured = performance.get('output_throughput', performance.get('steps_per_hour'))
         if measured is None:
             if rewards.get('deploy_success') == 0:
                 measured = 0.0
             else:
-                raise ValueError(f'{directory}: no measured output_throughput recorded')
+                raise ValueError(f'{directory}: no measured throughput recorded')
         mode = document.get('mode') or (
             'smoke' if 'smoke_complete' in rewards else
             'calibrate' if 'calibrate_complete' in rewards else 'score')

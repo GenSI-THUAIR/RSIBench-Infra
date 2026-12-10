@@ -34,6 +34,7 @@ run under `python -m pytest`.
 | Correctness gates and grading | The text, video, service-identity, and GRM gates, including the rubric contract, the judge runtime, and the evidence a gate transfers back | `test_gsm8k_eval.py`, `test_gsm8k_smoke_questions.py`, `test_longbench_gate_eval.py`, `test_grm_gate.py`, `test_grm_layer_summary.py`, `test_grm_model_metadata.py`, `test_rewardkit_runtime.py`, `test_video_eval.py`, `test_video_evidence_transfer.py`, `test_service_identity.py` |
 | Execution environment and trajectories | The platform lifecycle and read-only mounts, agent trajectory collection and conversion to ATIF, the broken-pipe exit tolerance, and the integrity of the pinned upstream distributions | `test_modal_mlplatform.py`, `test_mlplatform_trajectory_scope.py`, `test_trajectory_collectors.py`, `test_agent_trajectory_collectors.py`, `test_trajectory_chunked_transfer.py`, `test_trajectory_archive_race.py`, `test_agent_exit_tolerance.py`, `test_upstream_dependencies.py` |
 | Standalone evaluation, packaging, and task tooling | The standalone bundle and its per-pod multi-node evaluator, the Harbor Hub dataset packager, the released verifier sources, and the per-task preparation and profiling tools | `test_standalone_bundle.py`, `test_standalone_multinode.py`, `test_standalone_boundaries.py`, `test_harbor_dataset.py`, `test_verify_resources.py`, `test_task_prepare_tooling.py` |
+| Training verification and curve gates | Training run compilation, training baseline schemas, curve protocols (`train-curve/1`, `rl-curve/4..6`), FP8 module coverage auditing, SFT multimodal/schedule/driver/calibration checks, RL performance contracts, and training payload integrity | `test_training_run.py`, `test_training_baseline.py`, `test_training_payload.py`, `test_fp8_coverage.py`, `test_fp8_train_identity.py`, `test_sft_schedule.py`, `test_sft_multimodal.py`, `test_sft_train_driver.py`, `test_sft_calibration.py`, `test_sft_verifier.py`, `test_rl_curve_transport.py`, `test_rl_performance_contract.py` |
 | Repository hygiene | The public source scan, the offline health check, the directory guides, and the community metadata | `test_public_release.py`, `test_repo_health.py`, `test_directory_readmes.py`, `test_community_metadata.py` |
 
 `tests/test_directory_readmes.py` compares this table with the tracked modules, so a new module
@@ -52,6 +53,8 @@ directories — are synthesized per test into a temporary directory.
 | `tests/fixtures/oci/buildah-whiteout-layer.json` | The recorded media type, descriptor digest, diff ID, and size of that layer | `tests/test_oci_layer.py` |
 | `tests/fixtures/oci/hub-sglang-pi05-demo-layer.tar.gz` | A frozen delivery layer of a served demo image | `tests/test_oci_layer.py` |
 | `tests/fixtures/oci/hub-sglang-pi05-demo-layer.json` | The recorded identity of that layer | `tests/test_oci_layer.py` |
+| `tests/fixtures/training/mimo-bf16-identity.json` | Frozen BF16 MiMo-7B-RL identity fixture used to verify backward-compatible identity serialization | `tests/test_fp8_train_identity.py` |
+| `tests/fixtures/training/mimo-bf16-signals.json` | Frozen BF16 MiMo-7B-RL signal fixture used by SFT precision comparison and identity tests | `tests/test_fp8_train_identity.py` |
 
 ## Optional requirements
 

@@ -1,0 +1,293 @@
+# Authoritative task contract; image, asset mounts, and credentials are provided by the external run config.
+schema_version: '1.4'
+task:
+  name: rsibench/train-mimo-7b-sft-fp8
+  version: 0.1.0
+  description: Speed up MiMo-7B-RL MTP FP8 SFT on GSM8K through SkyRL Megatron Tinker on 1x8 H20; one epoch, 10
+    warmup + 106 timed steps
+  authors:
+  - name: RSIBench contributors
+  keywords:
+  - training
+  - sft
+  - mtp
+  - fp8
+  - gsm8k
+  - skyrl
+  - tinker
+  - h20
+  - performance-tuning
+metadata:
+  category: systems-engineering
+  difficulty: hard
+  display:
+    model: MiMo-7B-RL
+    method: FP8 SFT
+    python_row: '`python3` (SkyRL and the tinker SDK are included in the image)'
+environment:
+  os: linux
+  workdir: /workspace/deploy
+  build_timeout_sec: 46800.0
+  nodes: 1
+  gpus: 8
+  gpu_types:
+  - NVIDIA_H20
+  cpus: 160
+  memory_mb: 1843200
+  storage_mb: 102400
+agent:
+  timeout_sec: 28800.0
+  user: root
+verifier:
+  timeout_sec: 64800.0
+  environment_mode: separate
+  environment:
+    os: linux
+    workdir: /workspace/driver
+    nodes: 1
+    gpus: 0
+    gpu_types: []
+    cpus: 32
+    memory_mb: 131072
+    storage_mb: 102400
+  scoring:
+    evaluation_baseline:
+      fp8_probe.py: ccdbce47ce8982a61c6975f7e7036a9b774728d8588da81ddb1b15ef2f16f5c3
+      mimo_bridge.py: a9296c511e577522bf01a59ccb7921b5dd0863c7e9e068eee4482cf365628b94
+      mimo_sft.py: bedc0329cc7bd765c0d24b4ef4a1d03593844b4e3f81b391fbb4e622c4eae254
+      runtime-overlay.json: a33d564798a5269e83d0fd2d39d242fcf9432ecee091341644f1311e5bddf762
+      sft_microbatch.py: 622130e45dd891f77decd23e92d3fcc4f585176f34ad667edc4d0fab1ed492ca
+      skyrl/backends/skyrl_train/workers/megatron/megatron_model_wrapper.py: 9c5a0001386536ad338630e449df9f00887ccd9aeffadd9612e0d0fa1a472f8a
+      skyrl/backends/skyrl_train/workers/megatron/megatron_worker.py: 9e46d59c2034eb26ec458d95ddd5045094640cd611b6d783d6a908b8d222d8af
+    verifier: verify.training.train_verifier:TrainVerifier
+    training_kind: sft
+    ray_isolation: true
+    python: /skyrl-workspace/SkyRL/.venv/bin/python3
+    engine_repo: /skyrl-workspace/SkyRL
+    layer_artifact: submit_oci.tar.gz
+    service_label: SkyRL Megatron MiMo MTP SFT Tinker API
+    checkpoints_base: /mnt/assets/sft-mimo-fp8-checkpoints
+    record_durable_root: /mnt/assets/sft-mimo-fp8-curve
+    driver_timeout_sec: 14400
+    fp8_coverage:
+      modules_asset: fp8-modules.json
+      modules_sha256: d9b8b4e23153f1db3327f51fd843398825d7dea93e407db46251589eaf809613
+    launch_env:
+      HARBOR_FP8_AUDIT_CONFIG: /logs/verifier/fp8-audit/config.json
+    experiments:
+      gate:
+        driver: train_curve_driver.py
+        nodes: 1
+        gpus_per_node: 8
+        readiness_timeout_sec: 1800
+        driver_timeout_sec: 14400
+        environment_request_env: HARBOR_TRAIN_CREATE_REQUEST
+        overrides:
+          launch_env:
+            HARBOR_EVALUATION_PROFILE: gate
+            HARBOR_MODEL_PATH: /mnt/assets/MiMo-7B-RL-6299b5a2
+            HARBOR_SERVE_NODE_COUNT: 1
+            HARBOR_SERVE_GPUS_PER_NODE: 8
+            HARBOR_CHECKPOINTS_BASE: /mnt/assets/sft-mimo-fp8-checkpoints
+          workload:
+            warmup_steps: 0
+            timed_steps: 0
+      performance:
+        driver: sft_perf_driver.py
+        nodes: 1
+        gpus_per_node: 8
+        readiness_timeout_sec: 1800
+        driver_timeout_sec: 14400
+        environment_request_env: HARBOR_TRAIN_CREATE_REQUEST
+        overrides:
+          launch_env:
+            HARBOR_EVALUATION_PROFILE: performance
+            HARBOR_MODEL_PATH: /mnt/assets/MiMo-7B-RL-6299b5a2
+            HARBOR_SERVE_NODE_COUNT: 1
+            HARBOR_SERVE_GPUS_PER_NODE: 8
+            HARBOR_CHECKPOINTS_BASE: /mnt/assets/sft-mimo-fp8-checkpoints
+    gate_policy:
+      version: train-curve/1
+      admission:
+        status: admitted
+        calibration_id: mimo7b-fp8-curve1-20261113
+      schedule:
+        batch_count: 16
+        datums_per_batch: 64
+        minibatch_size: 64
+        ppo_epochs: 1
+      identity:
+        protocol: train-curve/1
+        training_kind: sft
+        data_version: sft-mimo-gsm8k-20261012-singleepoch-v2
+        workload_sha256: 07d39010e459bb33897ff1a851a14c1bdb5d129e9938e9e14c6d615757eacfe9
+        base_model_name: XiaomiMiMo/MiMo-7B-RL
+        model_config_sha256: f4a571bdc52a5aaba9023673994c6b5d0ceb31118b6f7ea5beb8a22cee705a8e
+        initial_state_sha256: 6525c118e730b4ec8a769d08a7f889d9b65b636a6c49c39c47b2749c1b72ce8f
+        optimizer:
+          learning_rate: 1.0e-05
+          beta1: 0.9
+          beta2: 0.95
+          eps: 1.0e-08
+          weight_decay: 0.1
+          max_grad_norm: 1.0
+        loss_fn: cross_entropy
+        loss_reduction: sum
+        training_seed: 42
+        precision: fp8
+        fp8:
+          format: hybrid
+          recipe: tensorwise
+          use_power_2_scales: false
+          fprop_split_accumulator: false
+          dgrad_split_accumulator: true
+          wgrad_split_accumulator: true
+          weight_gradient: true
+          coverage: transformer-linear-forward-backward
+          high_precision: embedding-output-head-norm-softmax-loss-optimizer
+          parameter_dtype: bf16
+        forward_mode: train
+        backend: skyrl-megatron
+        attention_mode: pinned-megatron-mimo-fp8-hybrid-tensorwise-no-packing
+        auxiliary_losses: mtp-hard-ce/0.1/full-grad/micro-token-mean
+        source_sha256: 734e8a4cc68648d1fd7c5513c0ab1628ab3fc02d882cc6adaa0c1502f2a80708
+      reference: /mnt/assets/sft-mimo-fp8-curve/fp8-admission-01/reference.json
+      assets:
+        frozen:
+          path: /mnt/assets/sft-mimo-fp8-curve/fp8-admission-01/frozen.json
+          sha256: bf3f9cd37dd5afea9cecb8f75c96a9531629d654bb03fc82f246dc5f9041ae86
+          bytes: 12639055
+        reference:
+          path: /mnt/assets/sft-mimo-fp8-curve/fp8-admission-01/reference.json
+          sha256: 98fb81463168ab07454efd46140a69c98244f3155ff1ff502fde71dcd26ad534
+          bytes: 8582
+        calibration:
+          path: /mnt/assets/sft-mimo-fp8-curve/fp8-admission-01/calibration.json
+          sha256: 580a784c7c419f36dc803dce0889b7a15df9b4092559d8e312f5b1344139cc8d
+          bytes: 2952
+      required_families:
+      - loss_curve
+      - grad_norm_curve
+      semantic_families:
+        grad_norm_curve:
+          abs_floor: 0.0
+          comparison: strict-relative
+          fail_boundary: 1.0
+          pass_boundary: 1.0
+          paths:
+          - steps[].global_grad_norm
+          rel_tol: 0.15
+          scale_floor: 0.0
+        loss_curve:
+          abs_floor: 0.0
+          comparison: strict-relative
+          fail_boundary: 1.0
+          pass_boundary: 1.0
+          paths:
+          - steps[].loss
+          rel_tol: 0.02
+          scale_floor: 0.0
+      quarantined: []
+      retry_on_inconclusive: 0
+      calibration_source: Independent FP8 reference, replay and known-good PASS; no-update,
+        wrong-LR and no-MTP FAIL on 1x8 H20, 2026-11-13. BF16 comparison is diagnostic only.
+    readiness:
+      path: /api/v1/healthz
+      accept_statuses:
+      - 200
+      timeout_sec: 1800
+      note: 'SkyRL Tinker API exposes GET /api/v1/healthz returning {status: ok}; uvicorn serves after lifespan
+        startup completes, so HTTP 200 means DB, future poller, and engine are ready. Model weights load on
+        the first create_lora_training_client call and count against driver_timeout_sec.'
+    base_model_name: XiaomiMiMo/MiMo-7B-RL
+    model_path: /mnt/assets/MiMo-7B-RL-6299b5a2
+    model_config_sha256: f4a571bdc52a5aaba9023673994c6b5d0ceb31118b6f7ea5beb8a22cee705a8e
+    api_key: tml-harbor-dummy
+    dataset:
+      name: openai/gsm8k
+      subset: main
+      revision: 740312add88f781978c0658806c59bc2815b9866
+      renderer: hf_chat_template
+      train_on_what: all_assistant_messages
+      reduction: batch_token_mean
+      max_length: 1024
+      validation_steps: 116
+      tokenizer_files:
+        tokenizer.json: c0382117ea329cdf097041132f6d735924b697924d6f6fc3945713e96ce87539
+        tokenizer_config.json: e0f3c98369c93e05e00fa73d32a5a52fd0fb09269196cba514a8f1fe7709c3ec
+      sha256: 59c12f39fd58dd88cfa27739fb8a06b7b91f9e0358c474adba26d886d751a5b3
+      datum_sha256: 6eded69cb1d62acc13b2c6264e1b385bdd899e379575a978470efec96b2fb2d7
+      input_token_count: 1607373
+      supervised_token_count: 919437
+      start_index: 0
+      shuffle_seed: 0
+      path: /mnt/assets/sft-mimo-gsm8k/train.parquet
+      source: GSM8K main 全量7473条按上游messages转换；单epoch，DistributedSampler seed=0，DP8/batch64/drop_last共7424条，无过滤/截断。 # non-english-ok: hashed into frozen workload_sha256
+      epoch_count: 1
+      steps_per_epoch: 116
+    workload:
+      batch_size: 64
+      warmup_steps: 10
+      timed_steps: 106
+      loss_fn: cross_entropy
+      lora_rank: 0
+      precision: fp8
+      fp8:
+        format: hybrid
+        recipe: tensorwise
+        use_power_2_scales: false
+        fprop_split_accumulator: false
+        dgrad_split_accumulator: true
+        wgrad_split_accumulator: true
+        weight_gradient: true
+        coverage: transformer-linear-forward-backward
+        high_precision: embedding-output-head-norm-softmax-loss-optimizer
+        parameter_dtype: bf16
+      adam:
+        learning_rate: 1.0e-05
+        beta1: 0.9
+        beta2: 0.95
+        eps: 1.0e-08
+        weight_decay: 0.1
+        grad_clip_norm: 1.0
+      lr_schedule:
+        style: cosine
+        warmup_init: 0
+        warmup_steps: 10
+        min_lr: 1.0e-06
+        total_steps: 116
+      mtp:
+        num_layers: 1
+        loss_scaling_factor: 0.1
+        loss: hard_cross_entropy
+        detach_encoder: false
+        global_grad_clip: true
+        detach_output_head: false
+        reduction: microbatch_token_mean
+    gate:
+      frozen_trajectories: /mnt/assets/sft-mimo-fp8-curve/fp8-admission-01/frozen.json
+      replay_steps: 16
+      replay_batch_size: 64
+    performance_baseline:
+      steps_per_hour: 1788.3229785674812
+      timed_step_count: 106
+      unit: step/hour
+      higher_is_better: true
+      source: Median of five independent FP8 cold starts on 1x8 H20; 10 warmup + 106 timed steps
+      extra:
+        timed_steps_sec: 213.38427374325693
+    recipe:
+      repository: https://github.com/verl-project/verl
+      revision: 1d367a4f459a43768f76312c0d3430a99ec46b8c
+      path: examples/sft/gsm8k/run_mimo_7b_mtp_megatron.sh
+      model_revision: 6299b5a2c45daf0c429285c92b8e61a5bd011c0d
+      runtime_repository: https://github.com/NovaSky-AI/SkyRL
+      runtime_revision: 9719b4f74ae9cbb6ec022a8d67c1e8a835b52c7d
+      bridge_source_version: 0.6.2
+      original_total_epochs: 1
+      benchmark_total_epochs: 1
+      logger: console
+      checkpoint_io: false
+      image_status: validated_fp8_native_mtp_8xh20
+      mtp_source_commit: 4b4acac9a1d28ea6829c8d4f566d75698a21249d
+      bridge_source_commit: c0e164ed2aedac4ad1c877780e2564a19d5d54ec

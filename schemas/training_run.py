@@ -1,0 +1,85 @@
+"""Compile a training task contract and caller environment variables into an isolated Harbor snapshot.
+
+Called by scripts/run/run_task_model.py when the run YAML declares runtime.training.
+Only task_env and driver_env are accepted; provider, image, mounts, and credentials stay
+caller-owned, while task hardware and training protocol remain fixed by task.yaml.
+"""
+from __future__ import annotations
+
+from copy import deepcopy
+import hashlib
+import json
+from pathlib import Path
+import shutil
+import tempfile
+
+from harbor.models.job.config import JobConfig
+from harbor.models.task.task import Task
+import yaml
+
+from schemas.build import build_task, load_yaml
+from verify.training.train_verifier import _load_train_config
+
+SUPPORTED_TRAINING_KINDS = {"sft", "rl"}
+
+
+def prepare_training_run(config: dict, *, root: Path, directory: Path | None = None) -> dict:
+    config = deepcopy(config)
+    runtime = config.pop("runtime")
+    if set(runtime) != {"training"}:
+        raise ValueError("Training runtime only accepts the training section")
+    settings = runtime["training"]
+    if not isinstance(settings, dict) or set(settings) - {"task_env", "driver_env"}:
+        raise ValueError("runtime.training only accepts task_env/driver_env")
+    for env in settings.values():
+        if not isinstance(env, dict) or any(not isinstance(k, str) or not isinstance(v, str) for k, v in env.items()):
+            raise ValueError("Training environment variables must be string mappings")
+    provider = config.get("environment", {}).get("import_path")
+    if not isinstance(provider, str) or ":" not in provider:
+        raise ValueError("Training requires an explicit environment provider import_path")
+    if provider == "harbor_envs.modal:ModalEnvironment":
+        raise ValueError("The Modal lite provider does not implement H20 training environments")
+    if any(key.startswith("override_") and value is not None
+           for key, value in config["environment"].items()):
+        raise ValueError("Training hardware must match task.yaml; resource overrides are forbidden")
+    tasks = config.get("tasks", [])
+    if config.get("datasets") or len(tasks) != 1 or set(tasks[0]) != {"path"}:
+        raise ValueError("Training runs require exactly one explicit task path")
+    unknown = set(config) - set(JobConfig.model_fields)
+    if unknown:
+        raise ValueError(f"Unknown training run fields: {sorted(unknown)}")
+    verifier = config.setdefault("verifier", {})
+    verifier_path = "verify.training.train_verifier:TrainVerifier"
+    if verifier.get("import_path", verifier_path) != verifier_path or verifier.get("kwargs"):
+        raise ValueError("Training runs require TrainVerifier without inference mode overrides")
+    verifier["import_path"] = verifier_path
+    source = (root / tasks[0]["path"]).resolve()
+    cfg = load_yaml(source / "task.yaml")
+    kind = cfg["verifier"]["scoring"].get("training_kind", "rl")
+    if kind not in SUPPORTED_TRAINING_KINDS:
+        raise ValueError(f"Training compilation only supports {sorted(SUPPORTED_TRAINING_KINDS)} tasks, got {kind!r}")
+    for environment, name in ((cfg["environment"], "task_env"), (cfg["verifier"]["environment"], "driver_env")):
+        environment["env"] = {**environment.get("env", {}), **settings.get(name, {})}
+    if directory is None:
+        work = root / "jobs/.compiled-training"
+        work.mkdir(parents=True, exist_ok=True)
+        directory = Path(tempfile.mkdtemp(prefix="training-", dir=work))
+    directory.mkdir(parents=True, exist_ok=True)
+    destination = directory / "tasks" / source.name
+    destination.mkdir(parents=True, exist_ok=False)
+    for name in ("environment", "solution", "tests"):
+        if (source / name).is_dir():
+            shutil.copytree(source / name, destination / name,
+                            ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "verifier-config.json"))
+    (destination / "task.yaml").write_text(yaml.safe_dump(cfg, sort_keys=False, allow_unicode=True))
+    build_task(destination, check=False)
+    _load_train_config(destination / "tests", for_calibration=bool(verifier.get("disable", False)))
+    Task(destination, disable_verification=bool(verifier.get("disable", False)))
+    tasks[0]["path"] = str(destination)
+    JobConfig.model_validate(config)
+    (directory / "sources.json").write_text(json.dumps({
+        "source": str(source),
+        "task_yaml_sha256": hashlib.sha256((source / "task.yaml").read_bytes()).hexdigest(),
+        "compiled": str(destination), "provider": provider,
+    }, indent=2) + "\n")
+    return config

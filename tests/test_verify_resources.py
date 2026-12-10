@@ -17,12 +17,14 @@ def fresh_bundle(monkeypatch):
 
 
 def test_payload_inventory_and_publication():
-    assert len(resources.PAYLOADS) == 21
+    assert len(resources.PAYLOADS) == 42
     bundle = resources.payload_dir()
     for name in resources.PAYLOADS:
         assert (bundle / name).read_bytes() == resources.source_file(name).read_bytes()
     assert resources.source_file("video_eval.py").parent.name == "video"
     assert resources.source_file("oci_layer.py").parent.name == "delivery"
+    assert resources.source_file("train_curve_protocol.py").parent.name == "training"
+    assert resources.source_file("rl_curve_protocol.py").parent.name == "rl"
 
 
 def test_process_pins_files_modules_and_fingerprint_across_source_updates(tmp_path, monkeypatch):

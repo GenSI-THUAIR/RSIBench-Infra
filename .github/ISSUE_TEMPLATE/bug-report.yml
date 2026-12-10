@@ -40,6 +40,8 @@ body:
         - infer-qwen3ttsbase-1p7b
         - infer-qwen3vl-32b
         - infer-wan2p2ti2v-5b
+        - train-mimo-7b-sft-fp8
+        - train-qwen3-4b-longctxgrpo
     validations:
       required: true
   - type: dropdown

@@ -113,7 +113,7 @@ def test_bug_report_task_dropdown_lists_every_repository_task():
                    if element.get('id') == 'task')['attributes']['options']
     assert options[0] == 'Not task-specific'
     assert options[1:] == task_ids()
-    assert len(task_ids()) == 13
+    assert len(task_ids()) == 15
 
 
 def test_leaderboard_form_requires_audit_output_and_integrity_statements():

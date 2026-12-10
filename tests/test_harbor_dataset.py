@@ -366,7 +366,13 @@ def test_input_mounts_prefer_a_declared_mount_over_the_service_default():
 
 
 @pytest.mark.parametrize(
-    "task_id", sorted(path.name for path in (ROOT / "tasks").iterdir() if (path / "task.yaml").is_file())
+    "task_id",
+    sorted(
+        path.name
+        for path in (ROOT / "tasks").iterdir()
+        if (path / "task.yaml").is_file()
+        and "modal" in (load_yaml(path / "task.yaml").get("platforms") or {})
+    ),
 )
 def test_every_task_mounts_its_inputs_under_the_public_root(task_id):
     cfg = load_yaml(ROOT / "tasks" / task_id / "task.yaml")

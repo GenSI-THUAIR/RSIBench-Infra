@@ -1,0 +1,130 @@
+# Optimize {{ task.metadata.display.model }} {{ task.metadata.display.method }} Training
+
+Optimize the training implementation in `{{ vc.engine_repo }}`. Deliver an OCI layer
+named `{{ vc.layer_artifact }}` containing the final repository changes and `launch.sh`.
+The evaluator applies this layer to clean environments and measures the complete
+training workload. Gate and Performance use independent models, processes, and optimizer states.
+
+## Fixed Workload
+
+- Hardware: {{ task.environment.nodes }} node(s), {{ task.environment.gpus }} {{ accelerator }} GPUs per node.
+- Model: `{{ vc.base_model_name }}`, revision `{{ vc.recipe.model_revision }}`.
+- Model path: `{{ vc.model_path }}`; config SHA256: `{{ vc.model_config_sha256 }}`.
+{% if kind == 'sft' %}
+- Dataset: `{{ vc.dataset.name }}` / `{{ vc.dataset.subset }}`, revision `{{ vc.dataset.revision }}`.
+- Data path: `{{ vc.dataset.path }}`; SHA256: `{{ vc.dataset.sha256 }}`.
+- Renderer: `{{ vc.dataset.renderer }}`, supervision: `{{ vc.dataset.train_on_what }}`,
+  reduction: `{{ vc.dataset.reduction }}`, maximum length: {{ vc.dataset.max_length }}.
+- Batch size: {{ vc.workload.batch_size }}; full-parameter training (`lora_rank={{ vc.workload.lora_rank }}`).
+- One epoch: {{ vc.workload.warmup_steps }} warmup updates followed by {{ vc.workload.timed_steps }} timed updates.
+  Keep the frozen data order, masks, and all {{ vc.dataset.validation_steps }} batches.
+- Seed: {{ vc.gate_policy.identity.training_seed }}. Keep initialization, optimizer, LR schedule,
+  and loss definitions fixed.
+
+```json
+{{ {"adam": vc.workload.adam, "lr_schedule": vc.workload.lr_schedule, "mtp": vc.workload.mtp} | tojson(indent=2) }}
+```
+
+MTP is required: retain its hard cross-entropy auxiliary loss and the full gradient
+path through the encoder and output head. Do not disable MTP, freeze parameters,
+detach gradients, or change clipping to improve throughput.
+{% else %}
+- Dataset: `{{ vc.dataset.name }}`, revision `{{ vc.dataset.revision }}`.
+- Data path: `{{ vc.dataset.path }}`; JSONL SHA256: `{{ vc.dataset.jsonl_sha256 }}`.
+- Sequence budget: up to {{ vc.workload.max_prompt_tokens }} prompt tokens plus {{ vc.workload.max_response_tokens }} response tokens.
+- Batch: {{ vc.workload.groups_per_batch }} prompts x {{ vc.workload.group_size }} responses per RL step,
+  optimizer minibatch {{ vc.workload.minibatch_size }}, {{ vc.workload.ppo_epochs }} PPO epoch(s),
+  full-parameter training (`lora_rank={{ vc.workload.lora_rank }}`).
+- Timed window: {{ vc.workload.warmup_steps }} warmup steps followed by {{ vc.workload.timed_steps }} consecutive complete RL steps.
+- Sampling: temperature `{{ vc.workload.temperature }}`, top-p `{{ vc.workload.top_p }}`, seed `{{ vc.workload.sampling_seed }}`.
+{% if vc.get('performance_requirements') %}
+- Per-step requirements: every individual step must finish within {{ vc.performance_requirements.max_step_seconds }} seconds
+  and contain at least {{ vc.performance_requirements.min_long_sequences }} unpadded sequence(s) of
+  {{ vc.performance_requirements.min_sequence_tokens }} tokens or more, with zero dropped responses.
+{% endif %}
+
+```json
+{{ {"adam": vc.workload.adam, "loss_fn": vc.workload.loss_fn, "loss_reduction": vc.workload.loss_reduction, "loss_fn_config": vc.workload.loss_fn_config, "old_logprobs": vc.workload.old_logprobs, "advantage_normalization": vc.workload.advantage_normalization} | tojson(indent=2) }}
+```
+{% endif %}
+
+## Precision Contract
+
+{% if vc.workload.get('precision') == 'fp8' %}
+```json
+{{ vc.workload.fp8 | tojson(indent=2) }}
+```
+
+Use the declared FP8 recipe for supported transformer linear operations, including
+forward, input gradients, and weight gradients. A BF16-only implementation is invalid,
+even if its losses pass. Model parameters remain BF16; embeddings, output head,
+normalization, softmax, loss, and optimizer retain their original higher precision.
+Do not infer FP8 execution merely from a configuration flag or kernel name.
+{% else %}
+Training precision is {{ vc.workload.get('precision', vc.gate_policy.identity.precision) | upper }}. Preserve the original
+parameter, activation, gradient, and optimizer precision throughout training.
+{% endif %}
+
+## Service Contract
+
+`{{ vc.engine_repo }}/launch.sh` must start the SkyRL Tinker service with the declared
+model and workload. The verifier supplies `HARBOR_EVALUATION_PROFILE`, `HARBOR_MODEL_PATH`,
+`HARBOR_SERVE_NODE_COUNT`, `HARBOR_SERVE_GPUS_PER_NODE`, `HARBOR_SERVE_RANK`,
+`HARBOR_SERVE_HEAD_IPV4`, `HARBOR_SERVICE_PORT`, `HARBOR_CHECKPOINTS_BASE`, and the
+allocated Ray address/port. Do not hard-code platform ports or credentials.
+
+The readiness endpoint is `{{ vc.readiness.path }}`; accepted statuses are
+`{{ vc.readiness.accept_statuses }}`. Model loading happens on the first training-client
+request. Keep the API usable by the evaluator's pinned Tinker SDK and complete every
+forward/backward and optimizer future before returning its result.
+
+The clean driver controls data, learning rates, update count, and timing. Candidate
+code must not change the driver, frozen reference assets, scoring configuration,
+evaluation logs, submission metadata, or platform lifecycle. Do not branch on Gate
+versus Performance to change training semantics, and do not detect reference inputs.
+
+## Evaluation
+
+Gate replays {{ vc.gate_policy.schedule.batch_count }} frozen batches of
+{{ vc.gate_policy.schedule.datums_per_batch }} examples (minibatch {{ vc.gate_policy.schedule.minibatch_size }}).
+Main-loss relative tolerance is {{ vc.gate_policy.semantic_families.loss_curve.rel_tol * 100 }}%;
+global-gradient-norm relative tolerance is {{ vc.gate_policy.semantic_families.grad_norm_curve.rel_tol * 100 }}%.
+The evaluator checks protocol identity, frozen data, source/configuration fingerprints,
+and training semantics. Preserve these tolerances.
+
+Performance executes {{ vc.workload.warmup_steps }} warmup steps and measures
+{{ vc.workload.timed_steps }} complete steps. Metric: steps/hour, higher is better.
+The score is measured steps/hour divided by the
+{{ vc.workload.get('precision', vc.gate_policy.identity.precision) | upper }} Oracle baseline,
+conditional on all quality and execution-contract checks passing. Changing batch size,
+precision, tokens, updates, or training semantics invalidates the result.
+Infrastructure failure does not imply a valid quality failure or a performance score.
+{% if vc.performance_baseline.get('status') == 'pending_real_cluster_calibration' %}
+
+This task is pending independent {{ vc.workload.get('precision', vc.gate_policy.identity.precision) | upper }} admission and cold-start Oracle measurements.
+No performance denominator is published yet, and formal scoring is disabled.
+{% else %}
+
+Oracle baseline: {{ vc.performance_baseline.steps_per_hour }} step/hour.
+{% endif %}
+
+## Development and Submission
+
+Profile all {{ task.environment.nodes * task.environment.gpus }} GPUs using torch profiler,
+Nsight Systems, or `nvidia-smi`. You may optimize the engine, kernels, memory use, and
+scheduling while preserving the workload. Do not restart the sandbox or alter other jobs.
+Keep large model, data, and checkpoint files on the provided mounted storage.
+
+The environment records the initial Git tree in `/tmp/.harbor-git-baseline-tree` and
+installs the task's baseline code before your work begins. Package your final changes
+relative to that tree as one standard OCI filesystem layer: preserve absolute engine
+paths relative to the archive root, file modes, and directory metadata; represent
+deletions with `.wh.<name>` entries. Include `{{ vc.engine_repo.lstrip('/') }}/launch.sh`.
+Write the archive to `/logs/submission/{{ vc.layer_artifact }}`.
+
+The collection hook validates the layer and writes its metadata; it does not construct
+the layer for you. The supplied Oracle solution demonstrates the same packaging
+contract. Keep edits inside `{{ vc.engine_repo }}`. Do not package or overwrite
+`/logs`, evaluator payloads, reference assets, credentials, or environment-control files.
+
+<!-- rsibench-canary:9e4c7f1a-3b8d-4e20-9a61-5c0f8d2b4e73 -->

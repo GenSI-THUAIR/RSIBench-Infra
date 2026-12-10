@@ -51,7 +51,12 @@ from harbor_envs.modal.asset_verify import validate_manifest
 from schemas.build import StrictYamlError, load_yaml
 
 CANARY = "9e4c7f1a-3b8d-4e20-9a61-5c0f8d2b4e73"
-CANARY_DOCUMENTS = ("README.md", "PROVENANCE.md", "schemas/templates/instruction.md.tmpl")
+CANARY_DOCUMENTS = (
+    "README.md",
+    "PROVENANCE.md",
+    "schemas/templates/instruction.md.tmpl",
+    "schemas/templates/training-instruction.md.tmpl",
+)
 PUBLIC_MOUNT_ROOT = "/mnt/rsibench"
 PUBLIC_IMAGE = re.compile(r"(?:docker\.io|nvcr\.io|ghcr\.io|quay\.io)/[\w./-]+@sha256:[0-9a-f]{64}$")
 REVISION = re.compile(r"[0-9a-f]{40}$")
@@ -79,6 +84,9 @@ NON_ENGLISH_EXEMPTIONS = {
     "tasks/*/runtimes/*.json": "recorded calibration evidence with frozen digests",
     "tasks/*/runtimes/baseline-history/*.json": "recorded calibration evidence with frozen digests",
     "tasks/infer-museglimmer-30b/task.yaml": "published task statement compiled into instruction.md",
+    "tasks/train-*/environment/*.py": "byte-frozen evaluation_baseline asset verified by task.yaml SHA-256",
+    "tasks/train-*/environment/prepare_recipe.sh": "byte-frozen evaluation_baseline asset verified by task.yaml SHA-256",
+    "tasks/train-*/environment/recipe_extensions/*": "byte-frozen evaluation_baseline asset verified by task.yaml SHA-256",
 }
 
 
@@ -339,36 +347,55 @@ def check_task(repo: Repo, task_id: str) -> list[str]:
     if field(config, "verifier.environment_mode") != "separate":
         problems.append(f"{task}/task.yaml: verifier.environment_mode must stay 'separate'")
 
+    scoring = field(config, "verifier.scoring", {})
+    is_training = (
+        bool(scoring.get("training_kind"))
+        or scoring.get("verifier") == "verify.training.train_verifier:TrainVerifier"
+    )
     platform = field(config, "platforms.modal", {})
-    if not PUBLIC_IMAGE.fullmatch(str(platform.get("image", ""))):
-        problems.append(f"{task}/task.yaml: platforms.modal.image must pin a public registry digest")
-    models = [("platforms.modal.model", platform.get("model") or {})]
-    models += [(f"platforms.modal.extra_models[{index}]", extra)
-               for index, extra in enumerate(platform.get("extra_models") or [])]
-    for label, descriptor in models:
-        if not REPOSITORY.fullmatch(str(descriptor.get("repository", ""))):
-            problems.append(f"{task}/task.yaml: {label}.repository must be an upstream '<org>/<name>' path")
-        if not REVISION.fullmatch(str(descriptor.get("revision", ""))):
-            problems.append(f"{task}/task.yaml: {label}.revision must pin a 40-character commit")
-        problems.extend(check_manifest(repo, task, label, descriptor))
-    problems.extend(check_manifest(repo, task, "platforms.modal.data", platform.get("data") or {}))
+    if platform or not is_training:
+        if not PUBLIC_IMAGE.fullmatch(str(platform.get("image", ""))):
+            problems.append(f"{task}/task.yaml: platforms.modal.image must pin a public registry digest")
+        models = [("platforms.modal.model", platform.get("model") or {})]
+        models += [(f"platforms.modal.extra_models[{index}]", extra)
+                   for index, extra in enumerate(platform.get("extra_models") or [])]
+        for label, descriptor in models:
+            if not REPOSITORY.fullmatch(str(descriptor.get("repository", ""))):
+                problems.append(f"{task}/task.yaml: {label}.repository must be an upstream '<org>/<name>' path")
+            if not REVISION.fullmatch(str(descriptor.get("revision", ""))):
+                problems.append(f"{task}/task.yaml: {label}.revision must pin a 40-character commit")
+            problems.extend(check_manifest(repo, task, label, descriptor))
+        problems.extend(check_manifest(repo, task, "platforms.modal.data", platform.get("data") or {}))
 
-    setup = platform.get("setup")
-    if isinstance(setup, str) and setup:
-        # Setup scripts run as `bash <script>` during image build, so they need no executable bit.
-        problems.extend(check_shell_script(repo, f"{task}/{setup}", "image setup script", executable=False))
-    baseline = platform.get("baseline")
-    if isinstance(baseline, str) and baseline:
-        name = f"{task}/{baseline}"
-        if not repo.has_file(name):
-            problems.append(f"{name}: recorded platform baseline is missing or untracked")
+        setup = platform.get("setup")
+        if isinstance(setup, str) and setup:
+            # Setup scripts run as `bash <script>` during image build, so they need no executable bit.
+            problems.extend(check_shell_script(repo, f"{task}/{setup}", "image setup script", executable=False))
+        baseline = platform.get("baseline")
+        if isinstance(baseline, str) and baseline:
+            name = f"{task}/{baseline}"
+            if not repo.has_file(name):
+                problems.append(f"{name}: recorded platform baseline is missing or untracked")
+            else:
+                recorded, unreadable = read_json(repo, name, "recorded platform baseline")
+                problems.extend(unreadable or check_baseline(
+                    name, "performance_baseline", field(recorded, "performance_baseline", {})))
+    if is_training:
+        eval_baseline = scoring.get("evaluation_baseline") or {}
+        if not isinstance(eval_baseline, dict) or not eval_baseline:
+            problems.append(f"{task}/task.yaml: training task must declare verifier.scoring.evaluation_baseline")
         else:
-            recorded, unreadable = read_json(repo, name, "recorded platform baseline")
-            problems.extend(unreadable or check_baseline(
-                name, "performance_baseline", field(recorded, "performance_baseline", {})))
+            for relative, expected_sha in eval_baseline.items():
+                asset = f"{task}/environment/{relative}"
+                if not repo.has_file(asset):
+                    problems.append(f"{asset}: evaluation_baseline file is missing or untracked")
+                elif hashlib.sha256(repo.read_bytes(asset)).hexdigest() != expected_sha:
+                    problems.append(f"{asset}: evaluation_baseline SHA-256 mismatch")
 
+    baseline_metric = "steps_per_hour" if is_training else "output_throughput"
     problems.extend(check_baseline(f"{task}/task.yaml", "verifier.scoring.performance_baseline",
-                                   field(config, "verifier.scoring.performance_baseline", {})))
+                                   field(config, "verifier.scoring.performance_baseline", {}),
+                                   metric=baseline_metric))
     artifact = field(config, "verifier.scoring.layer_artifact", "submit_oci.tar.gz")
     if repo.has_file(f"{task}/solution/solve.sh"):
         if artifact not in repo.read_text(f"{task}/solution/solve.sh"):
@@ -379,12 +406,12 @@ def check_task(repo: Repo, task_id: str) -> list[str]:
     return problems
 
 
-def check_baseline(name: str, label: str, baseline: dict) -> list[str]:
+def check_baseline(name: str, label: str, baseline: dict, *, metric: str = "output_throughput") -> list[str]:
     """Report calibrated baseline problems: a missing denominator, unit, protocol, or provenance."""
     problems = []
-    throughput = baseline.get("output_throughput") if isinstance(baseline, dict) else None
+    throughput = baseline.get(metric) if isinstance(baseline, dict) else None
     if not isinstance(throughput, (int, float)) or isinstance(throughput, bool) or throughput <= 0:
-        problems.append(f"{name}: {label}.output_throughput must be a positive baseline denominator")
+        problems.append(f"{name}: {label}.{metric} must be a positive baseline denominator")
     for key in ("unit", "source", "protocol"):
         if isinstance(baseline, dict) and key in baseline and not str(baseline[key]).strip():
             problems.append(f"{name}: {label}.{key} must not be empty")

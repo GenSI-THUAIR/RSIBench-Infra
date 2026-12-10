@@ -1,0 +1,268 @@
+# Authoritative task contract; image, asset mounts, and credentials are provided by the external run config.
+schema_version: '1.4'
+task:
+  name: rsibench/train-qwen3-4b-longctxgrpo
+  version: 0.1.0
+  description: Qwen3-4B full-parameter BF16 GRPO on 2x8 H20; 32k sequence budget with actual long samples,
+    three consecutive steps each within 1800 seconds
+  authors:
+  - name: RSIBench contributors
+  keywords:
+  - training
+  - reinforcement-learning
+  - grpo
+  - skyrl
+  - tinker
+  - h20
+  - long-context
+metadata:
+  category: systems-engineering
+  difficulty: hard
+  display:
+    model: Qwen3-4B
+    method: GRPO
+    python_row: '`python3` (SkyRL and the Tinker SDK are included in the image)'
+environment:
+  os: linux
+  workdir: /workspace/deploy
+  build_timeout_sec: 46800.0
+  nodes: 2
+  gpus: 8
+  gpu_types:
+  - NVIDIA_H20
+  cpus: 176
+  memory_mb: 1859584
+  storage_mb: 102400
+agent:
+  timeout_sec: 28800.0
+  user: root
+verifier:
+  timeout_sec: 100800.0
+  environment_mode: separate
+  environment:
+    os: linux
+    workdir: /workspace/driver
+    nodes: 1
+    gpus: 0
+    gpu_types: []
+    cpus: 8
+    memory_mb: 131072
+    storage_mb: 102400
+  scoring:
+    evaluation_baseline:
+      prepare_recipe.sh: a8e2a5f41b734d22fe15d8e1fd4e56075e779381684f0fe2af20301de601d67b
+      recipe_extensions/LICENSE: 8827cfdf3a6027c142be77f7cacb90c1a4951bd2d948c819784ce7a9938690af
+      recipe_extensions/README.md: 459553d9575138b4c968469c6a42c6eca9564548b73f8e04bb51808b12748cc3
+      recipe_extensions/build.py: 310f5ad888fa72c46959abd01bb3894cf04cb3d8d5f4f4f1f491f28ca1f97e4c
+      recipe_extensions/fused_weight_gradient_dense.cpp: bafe90bbd1b7fd6db988ffaf85cbec7547326439734a31db5d8dc48abbd15d63
+      recipe_extensions/fused_weight_gradient_dense_16bit_prec_cuda.cu: c04cf20f83d3dcb5b086dc5cdfee664a23c6fe61f768be3a6cef6a2ff5dae33d
+      recipe_extensions/fused_weight_gradient_dense_cuda.cu: dbc1e5e3dca1105ea0e89bb3d159459c1f85ac7ae98a7e3bc357b58f3d68344c
+      recipe_extensions/type_shim.h: fb7da5e7d24fe3f5583b59bf88598f5f5d37037d655a5f19fd71cb91d0c381fe
+      recipe_microbatch.py: a6d646bfaf3c56a7dc413f95791c3695c93051494d4517b0e9eaf5695cff210b
+      recipe_pipeline.py: fd69bfc1d8452f250412928c597feff5867f07e6d669b8bf439672cdd03f4598
+      skyrl-recipe.patch: aa15ab01b7b1eda8fa6ce35bfdd35fd3398110dc7d24a5162f14b112fee6788d
+    verifier: verify.training.train_verifier:TrainVerifier
+    ray_isolation: true
+    parallel_experiments: false
+    recipe:
+      repository: https://github.com/verl-project/verl
+      revision: 8718ca30a3f002f93b7c4fd99b9b2506718681bc
+      skyrl_revision: 9719b4f74ae9cbb6ec022a8d67c1e8a835b52c7d
+      model_revision: 1cfa9a7208912126459214e8b04321603b3df60c
+      benchmark_window: 0 warmup + 3 consecutive complete RL steps; each at most 1800 seconds; periodic
+        validation and disk checkpoints excluded
+    python: python3
+    engine_repo: /skyrl-workspace/SkyRL
+    layer_artifact: submit_oci.tar.gz
+    service_label: SkyRL Tinker API
+    checkpoints_base: /mnt/hdfs/rsibench/grpo-longctx/checkpoints
+    record_durable_root: /mnt/hdfs/rsibench/grpo-longctx/calibration-runs
+    driver_timeout_sec: 43200
+    experiments:
+      gate:
+        driver: rl_curve_driver.py
+        nodes: 2
+        gpus_per_node: 8
+        readiness_timeout_sec: 5400
+        driver_timeout_sec: 43200
+        environment_request_env: HARBOR_TRAIN_CREATE_REQUEST
+        overrides:
+          launch_env:
+            HARBOR_EVALUATION_PROFILE: gate
+            HARBOR_MODEL_PATH: /mnt/hdfs/rsibench/ckpts/Qwen3-4B-1cfa9a72
+            HARBOR_SERVE_NODE_COUNT: 2
+            HARBOR_SERVE_GPUS_PER_NODE: 8
+          workload:
+            warmup_steps: 0
+            timed_steps: 0
+      performance:
+        driver: rl_perf_driver.py
+        nodes: 2
+        gpus_per_node: 8
+        readiness_timeout_sec: 5400
+        driver_timeout_sec: 43200
+        environment_request_env: HARBOR_TRAIN_CREATE_REQUEST
+        overrides:
+          launch_env:
+            HARBOR_EVALUATION_PROFILE: performance
+            HARBOR_MODEL_PATH: /mnt/hdfs/rsibench/ckpts/Qwen3-4B-1cfa9a72
+            HARBOR_SERVE_NODE_COUNT: 2
+            HARBOR_SERVE_GPUS_PER_NODE: 8
+    gate_policy:
+      version: rl-curve/5
+      reference: /mnt/hdfs/rsibench/grpo-longctx/calibration-runs/32k-v1/reference.json
+      admission:
+        status: admitted
+        calibration_id: qwen3-4b-longctx-32k-20261115
+      assets:
+        frozen:
+          path: /mnt/hdfs/rsibench/grpo-longctx/calibration-runs/32k-v1/frozen.json
+          sha256: 3c7a880267c986f2a0fb8db336aeb072e260f1be0633de5966b2e1d000913cda
+          bytes: 567460267
+        reference:
+          path: /mnt/hdfs/rsibench/grpo-longctx/calibration-runs/32k-v1/reference.json
+          sha256: d4ff2b983aa88c28f3438cf03803b7041850f78bcc31f4988ba1734001a5e083
+          bytes: 6722
+        calibration:
+          path: /mnt/hdfs/rsibench/grpo-longctx/calibration-runs/32k-v1/calibration.json
+          sha256: 39529c3579dfef2cbb5d6fc077aee430f7bcf2f4148241f88e453403496d5f04
+          bytes: 934
+      schedule:
+        batch_count: 3
+        datums_per_batch: 512
+        minibatch_size: 128
+        ppo_epochs: 1
+      identity:
+        protocol: rl-curve/5
+        data_version: qwen3-4b-longctx-dapo-32k-v1-20261115
+        workload_sha256: 15c8cbc6fff79f74293459d60a219ce0cdf61c8cbe288950fddfc5c8c67f7f49
+        base_model_name: Qwen/Qwen3-4B
+        model_config_sha256: 8ba006f74fecfaaeb392872a60f4a480e7ec9860153d2e1b769ec81f9a147f8a
+        initial_state_sha256: 17e85a48fe46379f3af3e62f4856b25939c27c2e64329c8819754ab4a95634c3
+        source_sha256: 845728d4219d42e36864580e209c7cde7a1326e9969afe9b4d2b41c9f6b966f0
+        backend: skyrl-megatron
+        precision: bf16
+        loss_fn: ppo
+        algorithm: grpo
+        reward_kind: math-dapo-verl
+        loss_reduction: token-mean
+        loss_fn_config:
+          clip_low_threshold: 0.8
+          clip_high_threshold: 1.28
+          clip_ratio_c: 10.0
+        old_logprobs: recompute-once-per-rollout-batch
+        advantage_normalization: group-std
+        sampling_seed: 42
+        training_seed: 42
+        forward_mode: train
+        attention_mode: TE-flash-bf16-packed-runtime-receipt-required
+        auxiliary_losses: disabled
+        optimizer:
+          learning_rate: 1.0e-05
+          beta1: 0.9
+          beta2: 0.999
+          eps: 1.0e-08
+          weight_decay: 0.01
+          max_grad_norm: 1.0
+      required_families:
+      - loss_curve
+      - grad_norm_curve
+      semantic_families:
+        loss_curve:
+          comparison: strict-relative
+          paths:
+          - steps[].loss
+          abs_floor: 0.0
+          rel_tol: 0.02
+          scale_floor: 0.0
+          pass_boundary: 1.0
+          fail_boundary: 1.0
+        grad_norm_curve:
+          comparison: strict-relative
+          paths:
+          - steps[].global_grad_norm
+          abs_floor: 0.0
+          rel_tol: 0.15
+          scale_floor: 0.0
+          pass_boundary: 1.0
+          fail_boundary: 1.0
+      quarantined: []
+      retry_on_inconclusive: 0
+    readiness:
+      path: /api/v1/healthz
+      accept_statuses:
+      - 200
+      timeout_sec: 5400
+    base_model_name: Qwen/Qwen3-4B
+    model_path: /mnt/hdfs/rsibench/ckpts/Qwen3-4B-1cfa9a72
+    model_config_sha256: 8ba006f74fecfaaeb392872a60f4a480e7ec9860153d2e1b769ec81f9a147f8a
+    renderer_name: hf-chat-template
+    api_key: tml-harbor-dummy
+    dataset:
+      name: DAPO-Math-17k
+      revision: 65877096c24ffa7abc4e4fa5edb95cf3413a5674
+      parquet_sha256: 534375d6bb8630d22ab46a56e11f2ffec1d288d8f7d04099bc82d68948705941
+      jsonl_sha256: 1b81c4e4c50c612ff9436f74feb677661c21629d581899f6b7ff1656d0d8eaeb
+      row_count: 1791700
+      path: /mnt/hdfs/rsibench/grpo-recipe/data/dapo-math-17k.jsonl
+      prompt_start_index: 0
+      shuffle_seed: 42
+      truncation: left
+    workload:
+      algorithm: grpo
+      reward:
+        kind: math-dapo-verl
+        overlong_buffer:
+          length: 4096
+          penalty_factor: 1.0
+      group_size: 8
+      groups_per_batch: 64
+      max_prompt_tokens: 2048
+      max_response_tokens: 30720
+      minibatch_size: 128
+      ppo_epochs: 1
+      loss_fn: ppo
+      lora_rank: 0
+      temperature: 1.0
+      top_p: 1.0
+      sampling_seed: 42
+      warmup_steps: 0
+      timed_steps: 3
+      adam:
+        learning_rate: 1.0e-05
+        beta1: 0.9
+        beta2: 0.999
+        eps: 1.0e-08
+      loss_reduction: token-mean
+      loss_fn_config:
+        clip_low_threshold: 0.8
+        clip_high_threshold: 1.28
+        clip_ratio_c: 10.0
+      old_logprobs: recompute-once-per-rollout-batch
+      advantage_normalization: group-std
+    performance_requirements:
+      max_step_seconds: 1800
+      min_sequence_tokens: 29492
+      min_long_sequences: 1
+    gate:
+      frozen_trajectories: /mnt/hdfs/rsibench/grpo-longctx/calibration-runs/32k-v1/frozen.json
+      replay_steps: 3
+      replay_batch_size: 512
+      source: Three complete Qwen3-4B RL batches; independent 12-update reference, two baseline runs and
+        positive/negative controls admitted on 2026-11-15
+    performance_baseline:
+      status: calibrated
+      steps_per_hour: 3.2572579510865967
+      unit: step/hour
+      higher_is_better: true
+      timed_step_count: 3
+      extra:
+        timed_steps_sec: 3315.672311551869
+        per_step_seconds:
+        - 1196.491257
+        - 1076.743444
+        - 1041.826762
+        initialization_sec: 263.46115
+      source: One fresh 2x8 H20 run, zero warmup and three consecutive complete RL steps; each within
+        1800 seconds with actual 29k-31k samples; initialization excluded
+    training_kind: rl

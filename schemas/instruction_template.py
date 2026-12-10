@@ -79,6 +79,27 @@ def render_from_config(cfg: dict[str, Any]) -> str | None:
         return body
     if not cfg.get("metadata", {}).get("display"):
         return None
+    scoring = cfg["verifier"]["scoring"]
+    if scoring.get("verifier") == "verify.training.train_verifier:TrainVerifier":
+        from verify.resources import payload_module
+
+        kind = scoring.get("training_kind", "rl")
+        if kind == "sft":
+            payload_module("train_curve_protocol.py").validate_config(scoring, admitted=False)
+        elif kind == "rl":
+            version = scoring.get("gate_policy", {}).get("version")
+            if version == "rl-curve/5":
+                payload_module("rl_ppo_curve_protocol.py").validate_config(scoring, admitted=False)
+            elif version == "rl-curve/6":
+                payload_module("rl_ppo_kl_curve_protocol.py").validate_config(scoring, admitted=False)
+            else:
+                payload_module("rl_curve_protocol.py").validate_config(scoring, admitted=False)
+        else:
+            raise ValueError(f"Unsupported training_kind={kind!r} for instruction template")
+        accelerator, _ = _ACCELERATOR_DISPLAY[cfg["environment"]["gpu_types"][0]]
+        return _ENV.get_template("training-instruction.md.tmpl").render(
+            task=cfg, vc=scoring, accelerator=accelerator, kind=kind,
+        )
     context = build_context(cfg)
     return _ENV.get_template(TEMPLATE_NAME).render(**context)
 

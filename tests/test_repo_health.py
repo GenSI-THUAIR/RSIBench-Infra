@@ -389,7 +389,9 @@ def canary_repo(tmp_path, *, instruction: str | None = None) -> Repo:
     if instruction is not None:
         files[f"tasks/{TASK_ID}/instruction.md"] = (instruction, None)
     documents = {name: (f"# Doc\n\nCanary {CANARY}\n", REGULAR_MODE)
-                 for name in ("README.md", "PROVENANCE.md", "schemas/templates/instruction.md.tmpl")}
+                 for name in ("README.md", "PROVENANCE.md",
+                              "schemas/templates/instruction.md.tmpl",
+                              "schemas/templates/training-instruction.md.tmpl")}
     return fake_repo(tmp_path, files | documents)
 
 
@@ -551,7 +553,7 @@ def test_from_git_reports_index_modes_of_the_real_repository():
     assert repo.mode("README.md") == REGULAR_MODE
     assert repo.mode(f"tasks/{sorted(repo.task_ids())[0]}/solution/solve.sh") == EXECUTABLE_MODE
     assert repo.has_directory("scripts/release") and not repo.has_file("scripts/release")
-    assert len(repo.task_ids()) == 13 and repo.run_configs()
+    assert len(repo.task_ids()) == 15 and repo.run_configs()
 
 
 @pytest.mark.parametrize("group", sorted(CHECKS))

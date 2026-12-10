@@ -24,6 +24,14 @@ _GROUPS = {
     "video": "video_eval realtime_video_eval",
     "action": "action_eval",
     "tts": "tts_c1_protocol tts_c1_eval",
+    "training": "train_curve_protocol train_curve_driver fp8_module_audit",
+    "training/sft": "sft_multimodal sft_train_driver sft_perf_driver",
+    "training/rl": (
+        "rl_curve_protocol rl_curve_transport rl_ppo_curve_protocol "
+        "rl_ppo_curve_preflight rl_ppo_kl_curve_protocol rl_curve_driver "
+        "rl_perf_driver rl_train_driver rl_performance_contract rl_math_dapo "
+        "rl_objective rl_rewards rl_validation tinker_extensions trusted_source"
+    ),
 }
 PAYLOADS = {
     f"{name}.py": f"{domain}/{name}.py"

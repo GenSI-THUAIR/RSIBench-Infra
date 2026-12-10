@@ -69,6 +69,22 @@ scored without Modal by building a self-contained verifier bundle with
 `scripts/release/build_standalone_bundle.py`; see
 [Run on your own GPUs](docs/standalone.md) for the Docker, Kubernetes, and Slurm procedures.
 
+### Training optimization tasks (NVIDIA H20)
+
+In addition to inference tasks, the repository includes two full-parameter H20 training tasks
+evaluated through isolated Gate and Performance branches with SkyRL Megatron and the Tinker API
+protocol (`verify/training/train_verifier.py`):
+
+| Task | Hardware | Framework | Precision & gate | H20 baseline | Unit |
+| --- | --- | --- | --- | ---: | --- |
+| [MiMo-7B-RL FP8 MTP SFT](tasks/train-mimo-7b-sft-fp8) | 1x8 H20 | SkyRL Megatron + TE | FP8 HYBRID (149 linear modules) + `train-curve/1` | 1788.322979 | step/hour |
+| [Qwen3-4B 32k Long-Context GRPO](tasks/train-qwen3-4b-longctxgrpo) | 2x8 H20 | SkyRL Megatron + vLLM | BF16 (TP2 x CP4 x DP2) + `rl-curve/5` | 3.257258 | step/hour |
+
+Training runs are compiled via `schemas/training_run.py` and require an H20-capable cluster
+provider supplying the container image and asset mounts through `runtime.training.task_env` and
+`runtime.training.driver_env` (the Modal inference-lite provider does not host these H20 training
+tasks). See each task directory's `README.md` for full contracts, pinned revisions, and asset hashes.
+
 ## Leaderboard summary
 
 Selected official evaluation results published on [rsibench-infra.github.io](https://rsibench-infra.github.io/) (higher `sol_score` is better; Oracle = `0.500`, analytical SOL = `1.000`).

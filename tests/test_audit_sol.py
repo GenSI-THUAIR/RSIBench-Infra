@@ -29,7 +29,8 @@ def failures(record: dict) -> list[str]:
 
 def contract_baseline(task_id: str) -> float:
     scoring = load_yaml(ROOT / 'tasks' / task_id / 'task.yaml')['verifier']['scoring']
-    return float(scoring['performance_baseline']['output_throughput'])
+    baseline = scoring['performance_baseline']
+    return float(baseline.get('output_throughput', baseline.get('steps_per_hour')))
 
 
 def scored_contract(task_id: str = LITE_TASK, hardware: str = 'H200') -> tuple[dict, dict]:
@@ -103,7 +104,7 @@ def complete_score_run(tmp_path: Path, *, speedup: float = 1.5, hardware: str = 
 
 def test_every_published_task_prices_against_its_own_repository_baseline():
     tasks = audit_sol.task_ids()
-    assert len(tasks) == 13
+    assert len(tasks) == 15
     for task_id in tasks:
         expected = (sol_reference(task_id, 'H20', root=ROOT)['baseline_throughput']
                     if task_id in PRESET_TASKS else contract_baseline(task_id))

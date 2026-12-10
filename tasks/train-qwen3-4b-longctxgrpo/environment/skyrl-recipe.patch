@@ -1,0 +1,252 @@
+diff --git a/skyrl/train/config/config.py b/skyrl/train/config/config.py
+--- a/skyrl/train/config/config.py
++++ b/skyrl/train/config/config.py
+@@ -451,6 +451,7 @@
+     Megatron sequence parallelism (unrelated to Ulysses ``sequence_parallel_size``) is enabled automatically whenever
+     this is greater than 1."""
+     pipeline_model_parallel_size: int = 1
++    virtual_pipeline_model_parallel_size: Optional[int] = None
+     """Pipeline model parallel size, sharding model layers across GPUs."""
+     context_parallel_size: int = 1
+     """Context parallel size, reducing activation memory along the sequence-length dimension."""
+@@ -1409,6 +1410,7 @@
+     micro_forward_batch_size_per_gpu: int = 1
+     """Micro batch size during the forward pass, i.e. log probability or value computation.
+     Common to both policy and critic. Each mini batch is split into micro batches of this size."""
++    max_forward_tokens_per_microbatch: int = -1
+     max_tokens_per_microbatch: int = -1
+     """Maximum number of tokens per microbatch for both forward and training steps. When > 0, microbatches 
+     are formed by bin-packing samples based on their token counts (from attention_mask) instead of using a 
+diff --git a/skyrl/backends/skyrl_train/distributed/megatron/megatron_strategy.py b/skyrl/backends/skyrl_train/distributed/megatron/megatron_strategy.py
+--- a/skyrl/backends/skyrl_train/distributed/megatron/megatron_strategy.py
++++ b/skyrl/backends/skyrl_train/distributed/megatron/megatron_strategy.py
+@@ -205,6 +205,7 @@
+         mpu.initialize_model_parallel(
+             tensor_model_parallel_size=self.megatron_config.tensor_model_parallel_size,
+             pipeline_model_parallel_size=self.megatron_config.pipeline_model_parallel_size,
++            virtual_pipeline_model_parallel_size=self.megatron_config.virtual_pipeline_model_parallel_size,
+             expert_model_parallel_size=self.megatron_config.expert_model_parallel_size,
+             expert_tensor_parallel_size=self.megatron_config.expert_tensor_parallel_size,
+             use_sharp=False,
+diff --git a/skyrl/backends/skyrl_train/workers/megatron/megatron_worker.py b/skyrl/backends/skyrl_train/workers/megatron/megatron_worker.py
+--- a/skyrl/backends/skyrl_train/workers/megatron/megatron_worker.py
++++ b/skyrl/backends/skyrl_train/workers/megatron/megatron_worker.py
+@@ -75,6 +75,7 @@
+     reduce_metrics,
+ )
+ from skyrl.env_vars import SKYRL_WORKER_NCCL_TIMEOUT_IN_S
++from recipe_microbatch import align_virtual_pipeline, restore_datum_order
+ from skyrl.train.config.config import MegatronDDPConfig, get_config_as_dict
+ from skyrl.train.utils.utils import str_to_torch_dtype, update_model_config
+ from skyrl.utils.tok import get_tokenizer
+@@ -467,6 +468,7 @@
+ 
+         provider.tensor_model_parallel_size = megatron_config.tensor_model_parallel_size
+         provider.pipeline_model_parallel_size = megatron_config.pipeline_model_parallel_size
++        provider.virtual_pipeline_model_parallel_size = megatron_config.virtual_pipeline_model_parallel_size
+         provider.pipeline_dtype = torch.bfloat16 if bf16 else torch.float32
+         provider.context_parallel_size = megatron_config.context_parallel_size
+         provider.expert_model_parallel_size = megatron_config.expert_model_parallel_size
+@@ -636,14 +638,18 @@
+         """
+         self._drop_pixel_values_on_non_first_pp_stage(data)
+ 
+-        use_token_batching = self.cfg.max_tokens_per_microbatch > 0
++        forward_token_budget = self.cfg.max_forward_tokens_per_microbatch
++        if forward_token_budget < 0:
++            forward_token_budget = self.cfg.max_tokens_per_microbatch
++        use_token_batching = forward_token_budget > 0
+ 
+         if use_token_batching:
+             microbatch_iterator = get_microbatch_iterator(
+                 data,
+                 micro_batch_size=self.cfg.micro_forward_batch_size_per_gpu,
+-                max_tokens_per_microbatch=self.cfg.max_tokens_per_microbatch,
+-            )
++                max_tokens_per_microbatch=forward_token_budget,
++            )
++            align_virtual_pipeline(microbatch_iterator, mpu.get_pipeline_model_parallel_world_size(), mpu.get_virtual_pipeline_model_parallel_world_size())
+         else:
+             microbatch_iterator = None
+ 
+@@ -1150,6 +1156,7 @@
+                 micro_batch_size=self.cfg.micro_train_batch_size_per_gpu,
+                 max_tokens_per_microbatch=self.cfg.max_tokens_per_microbatch,
+             )
++            align_virtual_pipeline(microbatch_iterator, mpu.get_pipeline_model_parallel_world_size(), mpu.get_virtual_pipeline_model_parallel_world_size())
+         else:
+             microbatch_iterator = None
+ 
+@@ -1303,6 +1310,11 @@
+                 for k, v in moe_metrics.items():
+                     status[k] = v
+ 
++        if use_token_batching and return_per_token_outputs:
++            all_loss_fn_outputs = restore_datum_order(
++                all_loss_fn_outputs, microbatch_iterator._microbatches,
++                micro_bsz, len(microbatch_iterator), data.batch_size,
++            )
+         return WorkerOutput(loss_fn_outputs=all_loss_fn_outputs, metrics=status)
+ 
+     def optim_step(self) -> Optional[float]:
+diff --git a/skyrl/backends/skyrl_train/workers/megatron/megatron_model_wrapper.py b/skyrl/backends/skyrl_train/workers/megatron/megatron_model_wrapper.py
+--- a/skyrl/backends/skyrl_train/workers/megatron/megatron_model_wrapper.py
++++ b/skyrl/backends/skyrl_train/workers/megatron/megatron_model_wrapper.py
+@@ -7,6 +7,8 @@
+ import torch.nn as nn
+ from megatron.core.distributed import finalize_model_grads
+ from megatron.core.pipeline_parallel import get_forward_backward_func
++from megatron.core.utils import get_attr_wrapped_model
++from recipe_pipeline import pipeline_schedule_kwargs
+ from omegaconf import OmegaConf
+ 
+ from skyrl.backends.skyrl_train.distributed.megatron.megatron_utils import (
+@@ -415,7 +417,7 @@
+                 new_sequences, packed_seq_params = preprocess_packed_seqs(
+                     sequences,
+                     attention_mask,
+-                    pre_process=mpu.is_pipeline_first_stage(ignore_virtual=True) or self.is_vlm,
++                    pre_process=get_attr_wrapped_model(model, "pre_process") or self.is_vlm,
+                     sub_seq_lengths=sub_seq_lengths,
+                     fp8_enabled=fp8_enabled,
+                 )
+@@ -430,7 +432,7 @@
+                     sequences,
+                     attention_mask,
+                     position_ids,
+-                    pre_process=mpu.is_pipeline_first_stage(ignore_virtual=True) or self.is_vlm,
++                    pre_process=get_attr_wrapped_model(model, "pre_process") or self.is_vlm,
+                     fp8_enabled=fp8_enabled,
+                 )
+                 packed_seq_params = None
+@@ -495,7 +497,7 @@
+                     new_attention_mask,
+                     attention_mask,
+                     seq_len,
+-                    post_process=mpu.is_pipeline_last_stage(ignore_virtual=True),
++                    post_process=get_attr_wrapped_model(model, "post_process"),
+                 )
+ 
+             return outputs, partial(collection_func, data=batch)
+@@ -509,6 +511,7 @@
+                 data_iterator=batch_generator,
+                 model=self.actor_module,
+                 num_microbatches=len(micro_batches),
++                **pipeline_schedule_kwargs(get_model_config(self.actor_module[0])),
+                 seq_length=seq_len,
+                 micro_batch_size=micro_batch_size,
+                 forward_only=True,
+@@ -1024,7 +1027,7 @@
+                 new_sequences, packed_seq_params = preprocess_packed_seqs(
+                     sequences,
+                     attention_mask,
+-                    pre_process=mpu.is_pipeline_first_stage(ignore_virtual=True) or self.is_vlm,
++                    pre_process=get_attr_wrapped_model(model, "pre_process") or self.is_vlm,
+                     sub_seq_lengths=sub_seq_lengths,
+                     fp8_enabled=fp8_enabled,
+                 )
+@@ -1041,7 +1044,7 @@
+                     new_position_ids = preprocess_packed_seqs(
+                         position_ids,
+                         attention_mask,
+-                        pre_process=mpu.is_pipeline_first_stage(ignore_virtual=True),
++                        pre_process=get_attr_wrapped_model(model, "pre_process"),
+                     )[0]
+                 else:
+                     new_position_ids = None
+@@ -1050,7 +1053,7 @@
+                     sequences,
+                     attention_mask,
+                     position_ids,
+-                    pre_process=mpu.is_pipeline_first_stage(ignore_virtual=True) or self.is_vlm,
++                    pre_process=get_attr_wrapped_model(model, "pre_process") or self.is_vlm,
+                     fp8_enabled=fp8_enabled,
+                 )
+                 packed_seq_params = None
+@@ -1059,7 +1062,7 @@
+                 if self.is_vlm:
+                     new_position_ids = None
+ 
+-            is_last_stage = mpu.is_pipeline_last_stage(ignore_virtual=True)
++            is_last_stage = get_attr_wrapped_model(model, "post_process")
+ 
+             metadata_layout = None
+             if rollout_expert_indices is not None:
+@@ -1185,6 +1188,7 @@
+                 data_iterator=batch_generator,
+                 model=self.actor_module,
+                 num_microbatches=len(micro_batches),
++                **pipeline_schedule_kwargs(get_model_config(self.actor_module[0])),
+                 seq_length=seq_len,
+                 micro_batch_size=micro_batch_size,
+                 forward_only=forward_only,
+diff --git a/skyrl/tinker/engine.py b/skyrl/tinker/engine.py
+--- a/skyrl/tinker/engine.py
++++ b/skyrl/tinker/engine.py
+@@ -410,6 +410,10 @@
+             if model_id not in barriers or request_id < barriers[model_id]
+         ]
+ 
++        # Stable model-pass boundaries: HTTP arrival timing must not change BF16
++        # packing and therefore the PPO update trajectory. Sampling remains batched;
++        # gradients still accumulate across SDK chunks until the optimizer barrier.
++        batchable = batchable[:1]
+         return {
+             str(request_id): (model_id, types.ForwardBackwardInput.model_validate(request_data))
+             for request_id, model_id, request_data in self._load_requests(session, batchable)
+diff --git a/skyrl/backends/skyrl_train_backend.py b/skyrl/backends/skyrl_train_backend.py
+--- a/skyrl/backends/skyrl_train_backend.py
++++ b/skyrl/backends/skyrl_train_backend.py
+@@ -417,6 +417,9 @@
+         if self._inference_engines_initialized:
+             return
+ 
++        # Free colocated policy/optimizer before vLLM profiles its memory budget.
++        if self._cfg.trainer.placement.colocate_all:
++            self._dispatch._offload("policy", offload_optimizer=True, offload_model=True)
+         self._create_new_inference_client()
+ 
+         self._dispatch.set_inference_engine_client(self._inference_engine_client)
+@@ -830,6 +833,8 @@
+             normalized_config["eps_clip_low"] = 1.0 - clip_low_threshold
+         if clip_high_threshold is not None:
+             normalized_config["eps_clip_high"] = clip_high_threshold - 1.0
++        if loss_fn == "ppo" and "clip_ratio_c" in normalized_config:
++            normalized_config["policy_loss_type"] = "dual_clip"
+         return ("regular" if loss_fn == "ppo" else "gspo"), normalized_config or None
+ 
+     def forward_backward(
+diff --git a/skyrl/tinker/api.py b/skyrl/tinker/api.py
+--- a/skyrl/tinker/api.py
++++ b/skyrl/tinker/api.py
+@@ -610,7 +610,7 @@
+     _ALLOWED_KEYS_BY_LOSS_FN: ClassVar[dict[str, set[str]]] = {
+         "cross_entropy": set(),
+         "importance_sampling": set(),
+-        "ppo": {"clip_low_threshold", "clip_high_threshold", "value_clip"},
++        "ppo": {"clip_low_threshold", "clip_high_threshold", "value_clip", "clip_ratio_c"},
+         "gspo": {"clip_low_threshold", "clip_high_threshold"},
+         "cispo": {"clip_low_threshold", "clip_high_threshold"},
+         "ppo_critic": {"value_clip"},
+@@ -638,6 +638,9 @@
+             raise ValueError(
+                 f"loss_fn='{self.loss_fn}' does not accept loss_fn_config keys. " f"Received: {invalid_keys}."
+             )
++        if self.loss_fn == "ppo" and "clip_ratio_c" in self.loss_fn_config:
++            if not 1.0 < self.loss_fn_config["clip_ratio_c"] < float("inf"):
++                raise ValueError("PPO clip_ratio_c must be finite and greater than 1")
+         return self
+ 
+     def to_types(self) -> types.ForwardBackwardInput:
+diff --git a/skyrl/train/utils/utils.py b/skyrl/train/utils/utils.py
+--- a/skyrl/train/utils/utils.py
++++ b/skyrl/train/utils/utils.py
+@@ -902,7 +902,7 @@
+ 
+     # Suppress Ray backend logs unless in verbose mode
+     if not verbose_logging:
+-        os.environ["RAY_BACKEND_LOG_LEVEL"] = "fatal"
++        os.environ.setdefault("RAY_BACKEND_LOG_LEVEL", "fatal")
+ 
+     env_vars = prepare_runtime_environment(cfg)
+ 

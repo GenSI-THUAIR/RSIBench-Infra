@@ -15,10 +15,11 @@ python -m schemas.sol_presets --hardware H200 --json
 | Module | Responsibility |
 | --- | --- |
 | `schemas/build.py` | Strict `task.yaml` loader and compiler; the CLI entry point for generate, check, and clean |
-| `schemas/instruction_template.py` | Renders `schemas/templates/instruction.md.tmpl` with Jinja2 `StrictUndefined`, so a missing field fails loudly instead of rendering blank |
+| `schemas/instruction_template.py` | Renders `schemas/templates/instruction.md.tmpl` and `schemas/templates/training-instruction.md.tmpl` with Jinja2 `StrictUndefined`, so a missing field fails loudly instead of rendering blank |
 | `schemas/performance_baseline.py` | Validates the baseline metric key, unit, and optimization direction for each gate kind |
 | `schemas/sol_presets.py` | Reads analytical SOL references from `assets/sol-presets.json` and derives the SOL/baseline ratio from the current denominator |
 | `schemas/run_config.py` | Compiles a run configuration plus `task.yaml` into an isolated per-run task snapshot at launch time |
+| `schemas/training_run.py` | Compiles H20 training run configurations (`runtime.training`) into isolated Harbor snapshots without mutating `tasks/<task>/` |
 | `schemas/modal_recipe.py` | Deterministic Dockerfile recipe for the CPU sandbox image used by that snapshot, and the shared model and data mount targets every packager must agree on |
 
 ## Contract boundaries

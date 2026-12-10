@@ -14,6 +14,8 @@ engines, workloads, and baselines.
 | `task.toml` | generated | Harbor task metadata and resource allocations |
 | `instruction.md` | generated | The agent-facing statement rendered from the shared instruction template |
 | `tests/verifier-config.json` | generated | The trusted verifier contract handed to the benchmark role |
+| `README.md` | authoritative | Per-task overview documenting contracts, pinned revisions, and runtime provisioning for training tasks |
+| `tests/` | authoritative | Static per-task verification assets such as pinned FP8 module lists alongside generated verifier config |
 | `environment/` | authoritative | `launch.sh`, the clean baseline service launch, plus any trusted environment payload the engine needs |
 | `solution/` | authoritative | `solve.sh`, the Oracle reference solution that packs the submitted OCI layer |
 | `runtimes/` | authoritative | Frozen model and data manifests, the optional in-image setup script, recorded baselines, and `baseline-history/` |

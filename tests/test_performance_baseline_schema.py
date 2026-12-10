@@ -45,6 +45,7 @@ class PerformanceBaselineSchemaTest(unittest.TestCase):
                 "action_chunks/s": 1,
                 "frames/s": 1,
                 "reference-audio-seconds/s": 1,
+                "step/hour": 2,
             },
         )
 

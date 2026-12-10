@@ -1,0 +1,13 @@
+{
+  "skyrl_revision": "9719b4f74ae9cbb6ec022a8d67c1e8a835b52c7d",
+  "files": {
+    "megatron_model_wrapper.py": {
+      "source_sha256": "dacfbd931660b373ac13308cd23b17edd5e472076e3a530fcd72944da367ffde",
+      "overlay_sha256": "9c5a0001386536ad338630e449df9f00887ccd9aeffadd9612e0d0fa1a472f8a"
+    },
+    "megatron_worker.py": {
+      "source_sha256": "9512e92271e570a7e9cce89a0a0b792053deb0b77604d7c2af0af3bad0183f92",
+      "overlay_sha256": "9e46d59c2034eb26ec458d95ddd5045094640cd611b6d783d6a908b8d222d8af"
+    }
+  }
+}

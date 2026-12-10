@@ -32,6 +32,9 @@ ships only manifests and small fixtures.
 | Script | Purpose |
 | --- | --- |
 | `scripts/calibration/record_harbor_baseline.py` | Validates a completed Oracle calibration job and writes the per-task baseline, rejecting smoke or failed runs |
+| `scripts/calibration/train_record_curve.py` | Records frozen inputs and independent reference curves for `train-curve/1` training tasks |
+| `scripts/calibration/admit_sft_curve.py` | Validates reference replay and positive/negative control receipts to admit a `train-curve/1` policy |
+| `scripts/calibration/compare_sft_precision.py` | Compares BF16 and FP8 SFT curve trajectories and throughput summaries offline |
 
 ## `analysis/` — recompute scores offline
 

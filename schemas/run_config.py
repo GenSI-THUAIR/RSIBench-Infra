@@ -221,6 +221,9 @@ def modal_files(source: Path, cfg: dict, overrides: dict, mode: str,
 
 def prepare_run(config: dict, *, root: Path = ROOT, directory: Path | None = None) -> dict:
     """Generate an isolated task snapshot and return a native Harbor JobConfig (retained for Harbor resume)."""
+    if 'training' in config.get('runtime', {}):
+        from schemas.training_run import prepare_training_run
+        return prepare_training_run(config, root=root, directory=directory)
     config = deepcopy(config)
     runtime = config.pop('runtime', {})
     unknown = set(config)-set(JobConfig.model_fields)

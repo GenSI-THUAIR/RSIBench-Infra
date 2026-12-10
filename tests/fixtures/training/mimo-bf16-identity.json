@@ -1,0 +1,37 @@
+{
+  "source_commit": "315a185f",
+  "source_task": "train-qwen3-30a3b-sft",
+  "identity": {
+    "protocol": "train-curve/1",
+    "training_kind": "sft",
+    "data_version": "sft-mimo-gsm8k-20261012-singleepoch-v2",
+    "workload_sha256": "4dbf95b2aec485993061cfb7280c696194f573876440be6755b59a4df251564f",
+    "base_model_name": "XiaomiMiMo/MiMo-7B-RL",
+    "model_config_sha256": "f4a571bdc52a5aaba9023673994c6b5d0ceb31118b6f7ea5beb8a22cee705a8e",
+    "initial_state_sha256": "6525c118e730b4ec8a769d08a7f889d9b65b636a6c49c39c47b2749c1b72ce8f",
+    "optimizer": {
+      "learning_rate": 1e-05,
+      "beta1": 0.9,
+      "beta2": 0.95,
+      "eps": 1e-08,
+      "weight_decay": 0.1,
+      "max_grad_norm": 1.0
+    },
+    "loss_fn": "cross_entropy",
+    "loss_reduction": "sum",
+    "training_seed": 42,
+    "precision": "bf16",
+    "forward_mode": "train",
+    "backend": "skyrl-megatron",
+    "attention_mode": "pinned-megatron-mimo-bf16-no-packing",
+    "auxiliary_losses": "mtp-hard-ce/0.1/full-grad/micro-token-mean",
+    "source_sha256": "57ce0c8c63baa2fd7746f7d8bff222f7ceee0a4a41a28a7487416d942da06deb"
+  },
+  "schedule": {
+    "batch_count": 16,
+    "datums_per_batch": 64,
+    "minibatch_size": 64,
+    "ppo_epochs": 1
+  },
+  "identity_sha256": "1d76b48fc620b0531e0b18c1d04942e2f81760c7e3e5c372c5e75f1946059794"
+}
