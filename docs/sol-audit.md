@@ -33,7 +33,14 @@ beside it is required, because it carries the scoring contract and the
 denominator the run actually applied. `runtime.json`, `benchmark-summary.json`,
 and `eval-summary.json` are used when present. Pass `--task` when the path does
 not name a task and carries no Harbor `result.json`, and `--hardware` to audit
-against a different published preset than the run recorded.
+against a different published preset than the run recorded. `--root` audits
+against another checkout of this repository, for example the commit a submission
+was scored against.
+
+`--throughput` and `--gate-accuracy` belong to the manual mode only. Both are
+refused with exit code `2` when they accompany `--result-dir`, because a recorded
+result carries the throughput and gate accuracy its own run measured; one typed
+number must not silently replace that evidence for every audited directory.
 
 ## What the report contains
 
@@ -190,6 +197,22 @@ report unrecorded trials without failing on them; an attempt that was recorded
 and failed still fails the summary. The tool reads only local files and writes
 nothing but the reports `--json` and `--markdown` name. As with the auditor, the
 Lite tasks need `--hardware H200` when a run recorded the H20 preset.
+
+Where each report goes:
+
+| Options | Markdown report | JSON document |
+| --- | --- | --- |
+| none | stdout | not emitted |
+| `--json` | not emitted | stdout |
+| `--json PATH` | stdout | `PATH` |
+| `--markdown PATH` | `PATH` | not emitted |
+| `--markdown PATH --json` | `PATH` | stdout |
+| `--markdown PATH --json OTHER` | `PATH` | `OTHER` |
+
+A destination is validated before any run path is read: naming a directory, a
+parent directory that does not exist, or the same file for both reports is
+refused with exit code `2`. Auditing a submission reads every recorded trial, so
+a report must not be lost to a mistyped path after that work is already done.
 
 ## Limitations
 

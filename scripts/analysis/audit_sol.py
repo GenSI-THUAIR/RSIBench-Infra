@@ -450,6 +450,12 @@ def main(argv: list[str] | None = None) -> int:
     if args.result_dir is not None:
         if args.throughput is not None:
             parser.error('--throughput prices a single measurement; omit it with --result-dir')
+        if args.gate_accuracy is not None:
+            # A recorded result carries its own gate accuracy, which the audit recomputes
+            # against the contract. Accepting an override here would silently replace the
+            # measured evidence of every audited directory with one typed number.
+            parser.error('--gate-accuracy prices a single measurement; omit it with '
+                         '--result-dir, which re-checks the accuracy each result recorded')
         records = collect_results(args.result_dir, root=args.root, task_id=args.task,
                                   hardware=args.hardware)
     elif args.task is not None and args.throughput is not None:

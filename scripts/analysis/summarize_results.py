@@ -39,6 +39,8 @@ ELIGIBILITY_CHECK = 'formal_score_eligible'
 SCORED, EXCLUDED, UNREADABLE, MISSING = 'scored', 'excluded', 'unreadable', 'missing'
 UNKNOWN_TASK = '(unknown)'
 EMPTY = 'n/a'
+# `--json` without a path writes the document to stdout instead of to a file.
+STDOUT = '-'
 
 
 class Run:
@@ -283,6 +285,22 @@ def summarize(trials: list[dict], *, runs: list[str] | None = None,
             'problems': problems}
 
 
+def destination(value: str) -> Path:
+    """Return a writable report destination, or reject it before the audit runs.
+
+    Auditing a submission of several seeds reads every recorded trial, so a report
+    destination that cannot be written must be refused up front: a mistyped directory
+    discovered after the audit would lose the whole report and leave an exit code that
+    cannot be told apart from an aggregate that failed its checks.
+    """
+    path = Path(value)
+    if path.is_dir():
+        raise ValueError(f'{value} is a directory; name the report file to write')
+    if not path.parent.is_dir():
+        raise ValueError(f'{path.parent} is not an existing directory')
+    return path
+
+
 def _value(value, digits: int = 4) -> str:
     return EMPTY if value is None else f'{float(value):.{digits}f}'
 
@@ -363,24 +381,37 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument('--allow-incomplete', action='store_true',
                         help='Report, but do not fail on, a trial that recorded no verifier '
                              'result, for example while a run is still in progress')
-    parser.add_argument('--json', nargs='?', const='-', metavar='PATH',
+    parser.add_argument('--json', nargs='?', const=STDOUT, metavar='PATH',
                         help='Write the JSON document to PATH, or to stdout when PATH is omitted')
     parser.add_argument('--markdown', metavar='PATH',
                         help='Write the Markdown report to PATH instead of stdout')
     args = parser.parse_args(argv)
+
+    markdown_path = json_path = None
+    try:
+        if args.markdown:
+            markdown_path = destination(args.markdown)
+        if args.json and args.json != STDOUT:
+            json_path = destination(args.json)
+    except ValueError as error:
+        parser.error(str(error))
+    if (markdown_path is not None and json_path is not None
+            and markdown_path.resolve() == json_path.resolve()):
+        parser.error('--json and --markdown name the same file; one report would overwrite '
+                     'the other')
 
     runs = [Run(argument) for argument in args.result_dirs]
     trials = gather(runs, root=args.root, task_id=args.task, hardware=args.hardware)
     document = summarize(trials, runs=[run.label for run in runs],
                          allow_incomplete=args.allow_incomplete)
     report = format_summary(document)
-    if args.markdown:
-        Path(args.markdown).write_text(f'{report}\n')
-    if args.json and args.json != '-':
-        Path(args.json).write_text(json.dumps(document, indent=2) + '\n')
-    if args.json == '-':
+    if markdown_path is not None:
+        markdown_path.write_text(f'{report}\n')
+    if json_path is not None:
+        json_path.write_text(json.dumps(document, indent=2) + '\n')
+    if args.json == STDOUT:
         print(json.dumps(document, indent=2))
-    elif not args.markdown:
+    elif markdown_path is None:
         print(report)
     return 1 if document['problems'] else 0
 
