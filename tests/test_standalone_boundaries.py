@@ -658,7 +658,8 @@ def test_prepare_model_reuses_a_cache_directory_and_links_the_target(monkeypatch
 
     receipt = prepare_assets.prepare_model(manifest_path, target)
 
-    assert receipt["status"] == "downloaded"
+    # Reusing a cache is reported as such: an offline run never claims to have downloaded weights.
+    assert receipt["status"] == "cached"
     assert receipt["path"] == str(target)
     assert target.is_symlink() and target.resolve() == cache_dir.resolve()
     assert "[model-cache] verified 3/3" in capsys.readouterr().out
@@ -686,7 +687,7 @@ def test_prepare_model_replaces_an_unusable_target_with_the_cache_link(existing,
 
     receipt = prepare_assets.prepare_model(manifest_path, target)
 
-    assert receipt["status"] == "downloaded"
+    assert receipt["status"] == "cached"
     assert target.is_symlink() and target.resolve() == cache_dir.resolve()
 
 

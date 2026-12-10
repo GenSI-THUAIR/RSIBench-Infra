@@ -9,11 +9,19 @@ Arguments:
   --data-mount      Mount destination for evaluation data, e.g. /mnt/rsibench/rsibench (optional)
   --skip-model      Skip model weight preparation
 
+Staging evaluation data needs all three data arguments; a partial set is rejected instead of
+silently leaving the data mount empty.
+
 Environment variables:
   RSIBENCH_MODEL_CACHE_DIR  Optional persistent directory to cache verified model weights across runs
   RSIBENCH_OFFLINE          Set to 1/true to forbid network downloads and require pre-cached weights
   RSIBENCH_HF_WORKERS       Download concurrency for huggingface_hub (default: 8)
   RSIBENCH_VERIFY_WORKERS   SHA-256 verification concurrency, clamped to [1, file count] (default: 8)
+
+The printed receipt reports how each asset was obtained: a model is "existing" (the mount already
+matched the manifest), "cached" (verified weights came from RSIBENCH_MODEL_CACHE_DIR), or
+"downloaded" (the pinned revision was fetched and then verified); evaluation data is "ready" (the
+mount already matched) or "linked" (verified inputs were linked into the mount).
 """
 from __future__ import annotations
 
@@ -199,6 +207,7 @@ def prepare_model(manifest_path: Path, target_dir: Path) -> dict:
                 os.environ["HF_HUB_OFFLINE"] = old_offline
             if old_tf_offline is not None:
                 os.environ["TRANSFORMERS_OFFLINE"] = old_tf_offline
+        status = "downloaded"
         verify_manifest_dir(manifest, download_dir, label="model")
         (download_dir / ".rsibench-ready.json").write_text(
             json.dumps(
@@ -215,6 +224,8 @@ def prepare_model(manifest_path: Path, target_dir: Path) -> dict:
             + "\n"
         )
     else:
+        # Nothing was fetched: the cache already held weights matching the frozen manifest.
+        status = "cached"
         verify_manifest_dir(manifest, download_dir, label="model-cache")
 
     if download_dir.resolve() != target_dir.resolve():
@@ -226,7 +237,7 @@ def prepare_model(manifest_path: Path, target_dir: Path) -> dict:
         os.symlink(download_dir.resolve(), target_dir)
 
     return {
-        "status": "downloaded",
+        "status": status,
         "repository": repo_id,
         "revision": revision,
         "path": str(target_dir),
@@ -244,8 +255,23 @@ def main() -> None:
     parser.add_argument("--skip-model", action="store_true")
     args = parser.parse_args()
 
+    data_arguments = {
+        "--data-manifest": args.data_manifest,
+        "--data-source": args.data_source,
+        "--data-mount": args.data_mount,
+    }
+    given = [name for name, value in data_arguments.items() if value is not None]
+    if given and len(given) != len(data_arguments):
+        # A typo in one flag used to skip data staging silently and fail much later, inside the
+        # evaluation, with a missing-input error that points nowhere near the command line.
+        missing = ", ".join(name for name, value in data_arguments.items() if value is None)
+        parser.error(
+            "staging evaluation data needs --data-manifest, --data-source, and --data-mount; "
+            f"missing: {missing}"
+        )
+
     receipt: dict[str, object] = {}
-    if args.data_manifest and args.data_source and args.data_mount:
+    if given:
         receipt["data"] = prepare_data(args.data_manifest, args.data_source, args.data_mount)
     if not args.skip_model:
         receipt["model"] = prepare_model(args.model_manifest, args.model_dir)

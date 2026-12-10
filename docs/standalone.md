@@ -119,6 +119,24 @@ same path. Prefer `--copy-data` or option 3 for container runs.
 The data mount must be **writable**: verified inputs are linked into it and a
 `.rsibench-ready.json` receipt is written there.
 
+Staging evaluation data by hand needs all three data arguments together
+(`--data-manifest`, `--data-source`, `--data-mount`); a partial set is rejected instead of leaving
+the mount empty and failing later inside the evaluation.
+
+The printed receipt, which the scored run also writes to `inputs.json`, records how each asset was
+obtained:
+
+| Receipt `status` | Asset | Meaning |
+| --- | --- | --- |
+| `existing` | model | The mount already held weights matching the frozen manifest; nothing was fetched |
+| `cached` | model | Verified weights came from `RSIBENCH_MODEL_CACHE_DIR` and were linked at the mount |
+| `downloaded` | model | The pinned revision was fetched from Hugging Face, then SHA-256 verified |
+| `ready` | data | The data mount already matched the frozen manifest |
+| `linked` | data | Verified inputs were linked into the data mount |
+
+A scored run that must not reach the network therefore shows `existing` or `cached`, never
+`downloaded`.
+
 ## 3. Build a submission
 
 The verifier scores an OCI filesystem layer plus its metadata, exactly like a platform run:
