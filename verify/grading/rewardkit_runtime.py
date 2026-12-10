@@ -17,6 +17,10 @@ from rewardkit.runner import _load_reward_specs, _validate_reward_specs, _run_al
 
 logger = logging.getLogger(__name__)
 
+# Constructor arguments copied when an agent-judged Reward is rebuilt below; keep equal to Reward.__init__.
+_REWARD_FIELDS = ("criteria", "weights", "judge", "workspace", "name", "reward_weight",
+                  "system_prompt", "aggregation", "threshold")
+
 
 class RetryingAgentReward(Reward):
     async def _arun_inner(self, sem=None):
@@ -180,8 +184,8 @@ def run(
     max_concurrent_agent: int = 2,
 ) -> dict[str, float]:
     rewards = discover(tests_dir, workspace=workspace)
-    fields = ("criteria", "weights", "judge", "workspace", "name", "reward_weight", "system_prompt", "aggregation", "threshold")
-    rewards = [RetryingAgentReward(**{key: getattr(r, key) for key in fields}) if isinstance(r.judge, AgentJudge) else r for r in rewards]
+    rewards = [RetryingAgentReward(**{key: getattr(r, key) for key in _REWARD_FIELDS})
+               if isinstance(r.judge, AgentJudge) else r for r in rewards]
 
     out_path = Path(output)
     out_path.parent.mkdir(parents=True, exist_ok=True)

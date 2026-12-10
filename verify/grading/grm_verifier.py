@@ -51,7 +51,9 @@ class GrmGradedVerifier(BaseVerifier):
             base = self.task.config.verifier.timeout_sec
             step_name = getattr(self, 'step_name', None)
             if step_name is not None:
-                step = next(step for step in self.task.config.steps if step.name == step_name)
+                step = next((entry for entry in self.task.config.steps if entry.name == step_name), None)
+                if step is None:
+                    raise ValueError(f'Verifier step not declared in the task contract: {step_name}')
                 if step.verifier.timeout_sec is not None:
                     base = step.verifier.timeout_sec
             base = trial.verifier.override_timeout_sec or base

@@ -75,6 +75,7 @@ Changing the repository instead of scoring a model? Run the
 | The audit disagrees with the score the run published | [Checks](sol-audit.md#checks) |
 | A standalone pod never becomes healthy, or a worker exits before rank 0 | [Troubleshooting](standalone.md#troubleshooting) |
 | An agent exit code or a trajectory transfer voided an otherwise complete trial | [Tolerate a broken-pipe agent exit](running.md#tolerate-a-broken-pipe-agent-exit), [Agent trajectory collection](running.md#agent-trajectory-collection) |
+| A trial ends with no `reward.json`, or a verifier phase reports `TIMED_OUT` | [Verifier phases and infrastructure receipts](../verify/README.md#verifier-phases-and-infrastructure-receipts) |
 | A documentation link or a task contract rotted after a rename | [Repository health check](development.md#repository-health-check) |
 
 ## Contract boundaries

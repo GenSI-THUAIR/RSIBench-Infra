@@ -11,6 +11,51 @@ FP8 module auditing (`fp8_module_audit.py`), and trusted SFT/RL evaluation drive
 inference, text, vision, video, and training helpers needed by published tasks. Input
 identities, workload sizes, quality thresholds, and scoring semantics remain frozen.
 
+## Verifier phases and infrastructure receipts
+
+`grading/grm_verifier.py` is the funnel every published verifier inherits: `InferVerifier` and
+`TrainVerifier` implement `_verify_impl`, and the base class owns the deadline, the optional GRM
+grading, the veto gate, and the single `reward.json` write. Two of its receipts are worth reading
+when a trial ends without a score.
+
+The whole run is wrapped in one `verifier` phase whose budget is derived from the task contract and
+the Harbor trial configuration, in this order:
+
+| Step | Source | Effect |
+| --- | --- | --- |
+| 1 | `verifier.timeout_sec` in the task contract | The default budget |
+| 2 | `timeout_sec` of the verifier of the step being run | Replaces the default when the step declares one |
+| 3 | `verifier.override_timeout_sec` of the trial | Replaces whatever step 1 or 2 resolved |
+| 4 | `verifier.max_timeout_sec` of the trial | Truncates the budget, never raises it |
+| 5 | `verifier_timeout_multiplier`, else `timeout_multiplier` | Scales the truncated budget |
+
+The resolved budget lands in `<trial>/verifier/phases/<id>.json` as a `verifier-phase/1` record
+holding the budget, the derived deadline, the elapsed time, and the terminal status (`COMPLETED`,
+`TIMED_OUT`, `CANCELLED`, or `FAILED`). Nested phases, such as the per-profile phases a training
+run opens, can only shorten the deadline they inherit. A budget that resolves to zero or to a
+non-finite number is refused before the phase is entered, and a step name the task contract does
+not declare is named in the error instead of surfacing as an iteration failure: both mean the
+contract and the trial configuration disagree, which is not something a verifier may guess past.
+Running the verifier outside Harbor, where no trial configuration exists, records an unbounded
+phase rather than inventing a deadline.
+
+When `_verify_impl` raises a service endpoint, port probe, or liveness error, the funnel writes
+`<trial>/verifier/infrastructure-error.json` and re-raises:
+
+| Field | Value |
+| --- | --- |
+| `schema` | `verifier-infrastructure-error/1` |
+| `status` | `INFRA_ERROR` |
+| `error_type` | The concrete exception class, so a foreign port owner and a dead service get different triage |
+| `error` | The failure text |
+| `responsibility` | `undetermined`, because this receipt alone does not separate the platform from the candidate |
+| `automatic_retry` | `false` |
+
+No `reward.json` is written and the judge is never called, so the trial is not recorded as a scored
+attempt rather than being published as a zero quality score. A launch wrapper that the candidate
+itself broke is not infrastructure: that stays a candidate failure and is scored by the domain
+verifier.
+
 ## Optional network preflight
 
 A multi-node training contract may add a `network_preflight` object to `verifier.scoring`, which
