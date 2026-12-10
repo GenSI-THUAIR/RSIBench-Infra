@@ -32,6 +32,7 @@ directory you are about to change before changing it:
 | [verify/README.md](../verify/README.md) | The trusted verifier: deployment, gates, measurement, and grading |
 | [harbor_envs/README.md](../harbor_envs/README.md) | Modal execution, lifecycle, and trajectory collection |
 | [tests/README.md](../tests/README.md) | The offline check suite: areas, selectors, fixtures, and optional requirements |
+| [docs/README.md](README.md) | The documentation index: execution routes, the end-to-end walkthrough, and which guide answers what |
 | [docs/evidence/sol/README.md](evidence/sol/README.md) | Analytical SOL inputs and receipts, and what binds them to the scorer |
 
 `tests/test_directory_readmes.py` keeps the guides honest: it fails when a documented module,

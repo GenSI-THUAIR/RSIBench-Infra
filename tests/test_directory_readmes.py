@@ -8,14 +8,15 @@ import re
 
 import pytest
 
-from scripts.release.check_repo_health import (GENERATED_TASK_FILES, Repo, relative_link_targets,
+from scripts.release.check_repo_health import (GENERATED_TASK_FILES, Repo, heading_anchors,
+                                               markdown_link_targets, relative_link_targets,
                                                resolve_link)
 from scripts.release.export_source import findings
 
 ROOT = Path(__file__).resolve().parents[1]
 # Directories whose contract is documented by their own README and indexed from the root README.
-GUIDES = ('configs', 'docs/evidence/sol', 'harbor_envs', 'schemas', 'scripts', 'tasks', 'tests',
-          'verify')
+GUIDES = ('configs', 'docs', 'docs/evidence/sol', 'harbor_envs', 'schemas', 'scripts', 'tasks',
+          'tests', 'verify')
 BACKTICKED = re.compile(r'`([^`]+)`')
 FENCE = re.compile(r'^```.*?^```', re.DOTALL | re.MULTILINE)
 SCHEMAS_MODULE = re.compile(r'schemas/\w+\.py')
@@ -27,6 +28,8 @@ TEST_FIXTURE = re.compile(r'tests/fixtures/[\w./-]+')
 EVIDENCE_ENTRY = re.compile(r'[\w-]+\.json(?:\.gz)?|models/[\w.-]+/config\.json'
                             r'|systems/[\w.-]+\.ya?ml')
 REPRICE_SCRIPT = re.compile(r'scripts/analysis/reprice_\w+\.py')
+# Rows of the end-to-end walkthrough: `| 1. Install the toolchain | entry point | owner |`.
+STAGE_ROW = re.compile(r'^\|\s*(\d+)\.\s')
 # Rows of the per-task layout table: `| `entry` | owner | contents |`.
 LAYOUT_ROW = re.compile(r'\|\s*`([\w./-]+)`\s*\|\s*([\w -]+?)\s*\|')
 REPOSITORY_ROW = re.compile(r'^\|\s*(?:\[)?`([\w./]+)/`(?:\]\([^)]*\))?\s*\|', re.MULTILINE)
@@ -71,6 +74,24 @@ def task_directory_entries() -> set[str]:
         if parts[0] == 'tasks' and len(parts) > 2:
             entries.add(f'{parts[2]}/' if len(parts) > 3 else parts[2])
     return entries
+
+
+def section(text: str, title: str) -> str:
+    """Return the body of one level-two section, so a link elsewhere cannot satisfy its contract."""
+    parts = text.split(f'\n## {title}\n', 1)
+    assert len(parts) == 2, f'the document must keep a "{title}" section'
+    return parts[1].split('\n## ', 1)[0]
+
+
+def docs_pages() -> set[str]:
+    """Return the tracked documentation pages the index must name, excluding the index itself."""
+    return {name for name in tracked().tracked
+            if name.startswith('docs/') and name.endswith('.md') and name != 'docs/README.md'}
+
+
+def linked(name: str, text: str) -> Counter:
+    """Return how often each relative link of a document resolves to a repository path."""
+    return Counter(resolve_link(name, target) for target in relative_link_targets(text))
 
 
 def layout_rows() -> dict[str, str]:
@@ -189,6 +210,60 @@ def test_evidence_guide_names_the_preset_that_binds_it_to_the_scorer():
         if entry.startswith('models/'):
             assert entry.split('/')[1] in text, \
                 f'the evidence guide must name the task owning {entry}'
+
+
+def test_docs_index_names_every_documentation_page_once():
+    counts = linked('docs/README.md', section(guide('docs'), 'Guide index'))
+    assert set(counts) == docs_pages()
+    repeated = {name: count for name, count in counts.items() if count > 1}
+    assert not repeated, f'the guide index must list every page in one row only: {repeated}'
+
+
+def test_docs_index_route_table_names_every_execution_route():
+    routes = set(linked('docs/README.md', section(guide('docs'), 'Pick a route')))
+    expected = {'docs/running.md', 'docs/standalone.md', 'datasets/rsibench-open-lite/README.md'}
+    assert expected <= routes, f'the route table must link every route; missing: {expected - routes}'
+
+
+def test_docs_index_walkthrough_numbers_its_stages_consecutively():
+    stages = [int(match.group(1)) for line in section(guide('docs'), 'Walk one evaluation end to end')
+              .splitlines() if (match := STAGE_ROW.match(line))]
+    assert stages == list(range(1, len(stages) + 1)), \
+        f'the walkthrough stages must be numbered without a gap or repeat: {stages}'
+    assert len(stages) >= 8, 'the walkthrough must cover install through submission'
+
+
+def test_docs_index_walkthrough_reaches_running_scoring_auditing_and_submitting():
+    walkthrough = set(linked('docs/README.md', section(guide('docs'),
+                                                       'Walk one evaluation end to end')))
+    expected = {'docs/running.md', 'docs/standalone.md', 'docs/evaluation.md', 'docs/sol-audit.md',
+                'CONTRIBUTING.md'}
+    missing = expected - walkthrough
+    assert not missing, f'the walkthrough must reach every stage document; missing: {missing}'
+
+
+def test_docs_index_names_only_tracked_tooling():
+    text = guide('docs')
+    entry_points = mentioned(text, SCRIPTS_ENTRY_POINT)
+    assert entry_points, 'the walkthrough must name the entry points of its stages'
+    untracked = {name for name in entry_points if not tracked().has_file(name)}
+    assert not untracked, f'the index names entry points that are not tracked: {untracked}'
+    configurations = {Path(name).name for name in tracked().run_configs()}
+    unknown = mentioned(text, RUN_CONFIG_NAME) - configurations
+    assert not unknown, f'the index names run configurations that do not exist: {unknown}'
+
+
+def test_docs_index_link_anchors_resolve_to_existing_headings():
+    """The index is pure navigation, so a stale anchor is the defect it is most exposed to."""
+    for target in markdown_link_targets(guide('docs')):
+        path, _, anchor = target.partition('#')
+        if not anchor or target.startswith(('http://', 'https://', 'mailto:')):
+            continue
+        resolved = 'docs/README.md' if not path else resolve_link('docs/README.md', path)
+        assert resolved is not None and resolved.endswith('.md'), \
+            f'docs/README.md: anchored link does not name a document: {target}'
+        assert anchor in heading_anchors(tracked().read_text(resolved)), \
+            f'docs/README.md: link anchor has no matching heading: {target}'
 
 
 def test_tasks_guide_subdirectories_exist_in_a_task():

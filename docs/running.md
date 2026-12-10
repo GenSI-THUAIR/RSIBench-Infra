@@ -1,5 +1,9 @@
 # Running the benchmark
 
+This guide covers the hosted routes: the published Harbor Hub dataset and the source runner, both
+on Modal. To compare the routes first, or to see where this guide sits between preparation,
+auditing, and submission, start from the [documentation index](README.md).
+
 ## Getting started
 
 ### 1. Install
