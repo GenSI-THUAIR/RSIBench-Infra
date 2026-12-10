@@ -162,6 +162,11 @@ docker run --rm --gpus all --shm-size 32g --network host \
 
 Add `--env RSIBENCH_SMOKE=1` for a fast wiring check. Smoke results are never valid formal scores.
 
+`RSIBENCH_OUTPUT_DIR` may point anywhere writable, but `/logs/verifier` must stay writable too: the
+service controller applies the submitted layer with `sudo python3 /logs/verifier/oci_layer.py`, so
+the evaluator installs that trusted applier in both directories before starting the service. A
+blocked install is reported as a deploy failure with the offending path, not as a crash.
+
 ### Multi-node contract
 
 `infer-glm5p3-744b` and `infer-kimik3-2p8t` declare `serve_node_count > 1` with
@@ -288,6 +293,7 @@ weights, submission, and results directories must be bound into every container.
 | `RSIBENCH_MODEL_CACHE_DIR` | assets | Writable cache of verified weights reused across runs |
 | `RSIBENCH_OFFLINE=1` | assets | Forbid downloads; require complete cached weights |
 | `RSIBENCH_HF_WORKERS` | assets | Download concurrency (default 8) |
+| `RSIBENCH_VERIFY_WORKERS` | assets | SHA-256 verification concurrency, clamped to `[1, file count]` (default 8) |
 | `RSIBENCH_PYTHON` | `test.sh` | Interpreter used to launch `run_eval.py` (default `python3`) |
 | `RSIBENCH_SUBMISSION_DIR` | `test.sh` | Submission directory (default `/logs/submission`) |
 | `RSIBENCH_OUTPUT_DIR` | `test.sh` | Result directory (default `/logs/verifier`) |
@@ -335,6 +341,7 @@ denominators and the review checklist.
 | `is not empty; pass --force to rebuild it` | The output directory already holds a bundle. Re-run with `--force`, or choose another `--output`. |
 | `the H200 SOL reference does not match the selected baseline` | Pass the matching `--baseline` calibration, or `--no-sol`. |
 | `Missing submission artifacts in /logs/submission` | The layer or `patch-metadata.json` is absent. Regenerate the metadata with `collect_oci_layer.py` against the baseline tree recorded by `container-prepare.sh`. |
+| `Cannot install the trusted layer applier at ...` | `/logs/verifier` (or the custom output directory) is read-only or owned by another user. Mount it writable for the container user; the layer applier must exist at `/logs/verifier/oci_layer.py` even when results go elsewhere. |
 | `Patched <service> service exited during startup` | Read `rank-0.log` in the output directory: the submitted layer failed to serve. Reproduce with the reference solution to separate a task issue from a submission issue. |
 | Health probe times out at `health_timeout_sec` | Weights still downloading, a wrong `HARBOR_SERVICE_PORT`, or a proxy intercepting loopback. The evaluator disables proxies for its own probes; make sure the engine binds the expected port. |
 | Multi-node run never becomes healthy | `HARBOR_MASTER_ADDR` is not reachable from the workers, or the ranks disagree about `HARBOR_DIST_PORT`. Check the per-rank `rank-<n>.log` files. |

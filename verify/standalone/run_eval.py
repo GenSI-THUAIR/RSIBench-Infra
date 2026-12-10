@@ -53,6 +53,9 @@ except ImportError:
     from verify.inference import sol_score
 
 SERVE_WORKDIR = Path("/workspace/deploy")
+# serve_controller.py applies the submitted layer from this fixed directory, so the trusted layer
+# applier has to be installed there even when results are written to a custom --output-dir.
+DEFAULT_VERIFIER_DIR = Path("/logs/verifier")
 WORKER_SCHEMA = "rsibench-standalone-worker/1"
 DEFAULT_GATE_TIMEOUT_SEC = 14400
 DEFAULT_BENCH_WINDOW_SEC = 3600
@@ -323,7 +326,7 @@ def _prepare_runtime_scoring(
     bench = resolved.get("bench_serving")
     if isinstance(bench, dict):
         script_path = Path(str(bench["script_path"]))
-        if script_path == Path("/logs/verifier/vendored_bench_serving.py"):
+        if script_path == DEFAULT_VERIFIER_DIR / "vendored_bench_serving.py":
             bench["script_path"] = str(payload_dir / "vendored_bench_serving.py")
         elif script_path.is_file():
             clean_scripts_dir.mkdir(parents=True, exist_ok=True)
@@ -438,6 +441,30 @@ def _serve_as_worker(
     raise SystemExit(1 if status == "error" else 0)
 
 
+def _install_layer_helper(payload_dir: Path, output_dir: Path) -> list[Path]:
+    """Install the trusted OCI layer applier where serve_controller.py applies the layer from.
+
+    The applier always lands in the output directory next to the other diagnostics, and also in
+    DEFAULT_VERIFIER_DIR because serve_controller.py invokes it there by absolute path. Returns the
+    installed copies, and raises RuntimeError with the blocked path when a copy cannot be written.
+    """
+    source = payload_dir / "oci_layer.py"
+    installed: list[Path] = []
+    for directory in dict.fromkeys((output_dir, DEFAULT_VERIFIER_DIR)):
+        target = directory / source.name
+        try:
+            directory.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(source, target)
+        except OSError as exc:
+            raise RuntimeError(
+                f"Cannot install the trusted layer applier at {target}: {exc}. "
+                f"serve_controller.py applies the submitted layer from {DEFAULT_VERIFIER_DIR / source.name}, "
+                "so that path must be writable even when results go to a custom --output-dir."
+            ) from exc
+        installed.append(target)
+    return installed
+
+
 def _copy_serve_artifacts(output_dir: Path, paths: ServePaths) -> None:
     for src in (paths.log, paths.rc, paths.layer):
         if src.is_file():
@@ -448,7 +475,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--tests-dir", type=Path, default=Path("/tests"))
     parser.add_argument("--submission-dir", type=Path, default=Path("/logs/submission"))
-    parser.add_argument("--output-dir", type=Path, default=Path("/logs/verifier"))
+    parser.add_argument("--output-dir", type=Path, default=DEFAULT_VERIFIER_DIR)
     parser.add_argument(
         "--serve-rank",
         type=int,
@@ -552,11 +579,6 @@ def main() -> None:
         print(error, file=sys.stderr, flush=True)
         return
 
-    shutil.copy2(payload_dir / "oci_layer.py", output_dir / "oci_layer.py")
-    default_verifier_dir = Path("/logs/verifier")
-    if default_verifier_dir != output_dir:
-        default_verifier_dir.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(payload_dir / "oci_layer.py", default_verifier_dir / "oci_layer.py")
     service_port = os.environ.get("HARBOR_SERVICE_PORT", "8000")
     service_host = os.environ.get("HARBOR_SERVICE_HOST", "127.0.0.1")
     candidate_endpoints = [
@@ -581,6 +603,7 @@ def main() -> None:
         serve_env["HARBOR_MASTER_ADDR"] = head_addr
 
     try:
+        _install_layer_helper(payload_dir, output_dir)
         controller_cmd = [
             str(scoring.get("python", sys.executable)),
             str(payload_dir / "serve_controller.py"),

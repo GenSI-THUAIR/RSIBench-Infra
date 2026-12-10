@@ -13,6 +13,7 @@ Environment variables:
   RSIBENCH_MODEL_CACHE_DIR  Optional persistent directory to cache verified model weights across runs
   RSIBENCH_OFFLINE          Set to 1/true to forbid network downloads and require pre-cached weights
   RSIBENCH_HF_WORKERS       Download concurrency for huggingface_hub (default: 8)
+  RSIBENCH_VERIFY_WORKERS   SHA-256 verification concurrency, clamped to [1, file count] (default: 8)
 """
 from __future__ import annotations
 
