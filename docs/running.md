@@ -110,6 +110,42 @@ bash scripts/run/run_task.sh \
 The launcher forwards Harbor's agent and model options. Use `harbor run --help` for supported CLI
 options, or edit a copy of a run configuration for repeated experiments.
 
+### Tolerate a broken-pipe agent exit
+
+A Node-based agent CLI can fail its final stdout write once the log capture pipe is gone, so the
+agent process exits non-zero after it has finished editing and submitting. Harbor records that as a
+`NonZeroAgentExitCodeError`: the collect hook and the verifier still run, but a trial carrying an
+exception is not counted as a pass, so a valid submission has to be regraded by hand.
+`harbor_envs/agents.py` ships an OpenCode subclass that downgrades exactly that exit to a warning:
+
+```bash
+bash scripts/run/run_task.sh \
+  --config configs/harbor-modal.yaml \
+  --path "tasks/$TASK" \
+  --agent harbor_envs.agents:ExitTolerantOpenCode \
+  --model "$AGENT_MODEL"
+```
+
+The agent, its version, and its prompts are unchanged; only the handling of a non-zero exit code
+differs. All three gates below must hold, otherwise the original failure is raised as before:
+
+| Gate | Requirement |
+| --- | --- |
+| Exception type | A plain `NonZeroAgentExitCodeError`. Every cause Harbor recognizes (rate limit, usage limit, authentication, overload, truncated stream) raises a subclass and is never tolerated. |
+| Failure text | Matches a broken-pipe signature (`EPIPE`, `ERR_STREAM_DESTROYED`, `SIGPIPE`, `broken pipe`) and no other recognized family (provider, resource, network, timeout). |
+| Submission | The agent's `submit_oci.tar.gz` is present, non-empty, and gzip-framed in the submission directory, measured over the exec channel with a read-only probe. |
+
+Every ruling is mirrored into the agent context metadata of `result.json` under
+`agent_exit_tolerance` and written to `<trial>/agent/exit-tolerance.json`, including the matched
+signatures and the size and SHA-256 of the measured layer; a reviewer can therefore always tell that
+an exit was tolerated and which artifact justified it. The probe only separates "delivered, then
+tripped over a closed pipe" from "never delivered". Authoritative validation of the submission stays
+with the task's collect hook and the verifier, which are unaffected.
+
+Agent options are passed with Harbor's `--ak KEY=VALUE`: `--ak tolerate_pipe_exit=false` keeps the
+strict upstream behavior while still recording the ruling, and `--ak submission_dir=...` or
+`--ak layer_artifact=...` follow a task that delivers its layer elsewhere.
+
 ### Agent trajectory collection
 
 While an agent runs, its native session logs are polled over the sandbox exec channel and archived

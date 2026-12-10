@@ -141,7 +141,14 @@ gate converts a WER limit into the same pass/fail accuracy.
    compliance-gated runs cannot be submitted as formal scores.
 5. For the Lite tasks, confirm the audited hardware is H200 and that the
    published `sol_score` matches `sol_score_recomputed`.
-6. Use `--json` to archive the full audit records alongside the submission.
+6. If a trial carries `agent_exit_tolerance` metadata or an
+   `agent/exit-tolerance.json` record, confirm the tolerated exit was a
+   broken-pipe exit over a complete submission: its `submission.sha256` and
+   `submission.size_bytes` must equal the `layer_sha256` digest and
+   `layer_size_bytes` the verifier recorded in `patch-metadata.json`. A
+   mismatch means the scored layer is not the one measured at exit. See
+   [Tolerate a broken-pipe agent exit](running.md#tolerate-a-broken-pipe-agent-exit).
+7. Use `--json` to archive the full audit records alongside the submission.
 
 ## Limitations
 
