@@ -150,6 +150,47 @@ gate converts a WER limit into the same pass/fail accuracy.
    [Tolerate a broken-pipe agent exit](running.md#tolerate-a-broken-pipe-agent-exit).
 7. Use `--json` to archive the full audit records alongside the submission.
 
+For a submission of several seeds, `scripts/analysis/summarize_results.py`
+performs steps 3 to 5 for every recorded trial at once and reports the aggregate.
+
+## Summarizing several runs
+
+A leaderboard submission reports one number per task, but a task is normally run
+several times. `scripts/analysis/summarize_results.py` audits every recorded
+result below the given run paths with the checks above, then groups them per
+task:
+
+```bash
+# Three seeds of the Lite set, as one pasteable Markdown table.
+python scripts/analysis/summarize_results.py jobs/seed-1 jobs/seed-2 jobs/seed-3 \
+  --hardware H200
+# The same aggregate as a JSON document, for an archive or a plot.
+python scripts/analysis/summarize_results.py jobs/lite-3seeds --json summary.json
+```
+
+The per-task row reports the measured throughput, speedup, `reward`, and
+`sol_score` as `mean ± deviation` over the scored trials, where the deviation is
+the sample deviation and is omitted for a single trial. The aggregate `reward`
+and `sol_score` are macro averages over tasks, so a task that was run more often
+does not weigh more than the others. Trials are classified as:
+
+| Class | Meaning |
+| --- | --- |
+| scored | Every check passed, so the trial enters the statistics |
+| excluded | The trial claims no formal score — a receipt, a deployment failure, an incomplete request set, a compliance-gated run, or a trial Harbor voided with an exception. It is listed with its reason and counts against the pass rate |
+| missing | The trial recorded no `reward.json` at all |
+| unreadable | The recorded result could not be audited, for example because `verifier-config.json` is absent |
+
+The pass rate is the share of all recorded attempts that scored a reward above
+zero, so an excluded or missing attempt lowers it. Exit code `1` means the
+aggregate cannot be submitted as a formal score: a trial that does claim a formal
+score disagrees with the contract, a task scored none of its attempts, or a trial
+recorded no result. Pass `--allow-incomplete` while a run is still in progress to
+report unrecorded trials without failing on them; an attempt that was recorded
+and failed still fails the summary. The tool reads only local files and writes
+nothing but the reports `--json` and `--markdown` name. As with the auditor, the
+Lite tasks need `--hardware H200` when a run recorded the H20 preset.
+
 ## Limitations
 
 The audit reproduces arithmetic and identities from recorded evidence. It does

@@ -38,6 +38,7 @@ ships only manifests and small fixtures.
 | Script | Purpose |
 | --- | --- |
 | `scripts/analysis/audit_sol.py` | Recomputes speedup, reward, and SOL for a measured throughput or a recorded result directory, and audits the gates behind it |
+| `scripts/analysis/summarize_results.py` | Audits several runs of the same configuration and aggregates them per task into the mean, deviation, pass rate, and mean `sol_score` a submission reports |
 | `scripts/analysis/reprice_lite_sol.py` | Reprices retained numerical Lite workloads on different hardware with an external analytical build |
 | `scripts/analysis/reprice_llada_routing_sol.py` | Reprices the audited single-round LLaDA work with native expert counts, without an external simulator |
 

@@ -48,7 +48,7 @@ Official leaderboard results and interactive trajectories are published at [rsib
 
 1. Run all five tasks using the published Harbor Hub dataset (`harbor run -d rsibench-infra/rsibench-infra-lite --env modal --agent <agent> --model <model>`) or the source runner (`configs/harbor-modal.yaml`) with full workloads and correctness gates enabled.
 2. Retain the complete Harbor job directory (`config.json`, `result.json`, per-trial `lock.json`, `verifier/reward.json`, `verifier/verifier-config.json`, `verifier/runtime.json`, `verifier/benchmark-summary.json`, `artifacts/submit_oci.tar.gz`, and ATIF agent trajectories).
-3. Audit the recorded scores offline with `python scripts/analysis/audit_sol.py --result-dir <job directory>` and resolve every reported failure. Reviewers run the same checks; see [docs/sol-audit.md](docs/sol-audit.md).
+3. Audit the recorded scores offline with `python scripts/analysis/audit_sol.py --result-dir <job directory>` and resolve every reported failure. Reviewers run the same checks; see [docs/sol-audit.md](docs/sol-audit.md). For a submission of several seeds, `python scripts/analysis/summarize_results.py <job directory>...` audits every trial and reports the per-task mean, deviation, and pass rate as the table the form asks for.
 4. Open a GitHub Issue on `GenSI-THUAIR/RSIBench-Infra` with the [leaderboard submission form](https://github.com/GenSI-THUAIR/RSIBench-Infra/issues/new?template=leaderboard-submission.yml), which keeps the `[Leaderboard Submission]` prefix and collects the model/agent version, hardware SKU, per-task speedup and SOL scores, the audit output, and a Harbor Hub job link or downloadable archive for verification.
 
 ## Citing RSIBench-Infra
