@@ -1,7 +1,8 @@
-"""验证 opt-in chat 预算与完整 final 门，保留历史默认协议。
+"""Verify the opt-in chat budget and the complete-final gate while keeping the historical default protocol.
 
-参数：无；示例：python -m unittest discover -s tests -p test_gsm8k_eval.py
-包含真实本地 HTTP 请求/并发评测，不以模型或 GPU fixture 冒充实机标定。
+Arguments: none. Example: python -m unittest discover -s tests -p test_gsm8k_eval.py
+Includes real local HTTP requests and concurrent evaluation; no model or GPU fixture is passed
+off as a real hardware calibration.
 """
 from __future__ import annotations
 
@@ -20,7 +21,7 @@ WORKDIR = Path(__file__).resolve().parents[1] / ".agents/workdir"
 
 
 def response(content="#### 42", finish="stop", **message_fields):
-    """构造 chat 响应；输入为 content/结束原因/附加消息字段，返回 JSON 对象。"""
+    """Build a chat response from content, finish reason, and extra message fields; returns a JSON object."""
     return {
         "choices": [{"finish_reason": finish, "message": {"content": content, **message_fields}}],
         "usage": {"completion_tokens": 123},
@@ -28,10 +29,10 @@ def response(content="#### 42", finish="stop", **message_fields):
 
 
 class ConfigTests(unittest.TestCase):
-    """新键仅允许 chat，省略保持 1024/非 strict。"""
+    """The new keys are allowed for chat only; omitting them keeps 1024 and non-strict."""
 
     def load(self, **gate):
-        """把给定 gate 写入本树临时文件并经真实配置读取器返回。"""
+        """Write the given gate to a temporary file in this tree and return it through the real config reader."""
         WORKDIR.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(dir=WORKDIR) as directory:
             path = Path(directory) / "config.json"
@@ -39,7 +40,7 @@ class ConfigTests(unittest.TestCase):
             return gsm.load_eval_config(path)
 
     def test_defaults_and_explicit_options(self):
-        """默认口径不变，显式预算与 strict 原值传递。"""
+        """The default definition is unchanged, and an explicit budget and strict flag pass through verbatim."""
         default = self.load()
         self.assertEqual(default["max_tokens"], 1024)
         self.assertIs(default["strict_final_answer"], False)
@@ -50,7 +51,7 @@ class ConfigTests(unittest.TestCase):
         self.assertIs(configured["strict_final_answer"], True)
 
     def test_invalid_options_fail_fast(self):
-        """拒绝非正整数预算和非布尔 strict，不把 bool 当 int。"""
+        """A non-positive-integer budget and a non-boolean strict flag are rejected; a bool is not an int here."""
         for value in (0, -1, 1.5, "1024", True, None):
             with self.subTest(value=value), self.assertRaises(TypeError):
                 self.load(max_tokens=value)
@@ -62,7 +63,7 @@ class ConfigTests(unittest.TestCase):
                 self.load(reasoning_effort=value)
 
     def test_sglang_rejects_even_disabled_chat_options(self):
-        """SGLang 显式配置 chat 专用键即报错，不静默忽略。"""
+        """A SGLang config that sets a chat-only key raises instead of silently ignoring it."""
         self.load(kind="gsm8k-sglang-generate")
         for options in ({"max_tokens": 1024}, {"strict_final_answer": False}, {"reasoning_effort": "max"}, {"reasoning_effort": None}):
             with self.subTest(options=options), self.assertRaises(ValueError):
@@ -70,10 +71,10 @@ class ConfigTests(unittest.TestCase):
 
 
 class FinalAnswerTests(unittest.TestCase):
-    """完整 final 与推理、截断、工具输出之间有明确边界。"""
+    """There is a clear boundary between a complete final answer and reasoning, truncation, or tool output."""
 
     def test_strict_invalid_reasons(self):
-        """错误 final 即使含正确数字也必须拒绝，并保留具体原因。"""
+        """A wrong final answer is rejected even when it contains the correct number, and the reason is kept."""
         cases = [
             (response(None, reasoning_content="#### 42"), "empty_final"),
             (response(None, reasoning="#### 42"), "empty_final"),
@@ -99,7 +100,7 @@ class FinalAnswerTests(unittest.TestCase):
                 self.assertEqual(diagnostics, {"final_answer_status": expected_reason})
 
     def test_strict_accepts_real_content_with_existing_extractor(self):
-        """只从 final 抽答案；不额外引入严格 markdown/最后一行格式门。"""
+        """The answer is taken from the final answer only; no extra strict markdown or last-line format gate."""
         for final in ("#### 42", "The answer is 42.", "**#### 42**"):
             with self.subTest(final=final), patch.object(gsm, "_post_json", return_value=response(final, reasoning="#### 999", reasoning_content="#### 998", tool_calls=[])):
                 diagnostics = {}
@@ -107,7 +108,7 @@ class FinalAnswerTests(unittest.TestCase):
                 self.assertEqual(diagnostics["final_answer_status"], "valid_final")
 
     def test_legacy_chat_request_and_fallback_unchanged(self):
-        """默认三位置参数调用保留旧 reasoning_content 与截断处理。"""
+        """The three-positional-argument call keeps the old reasoning_content and truncation handling."""
         with patch.object(gsm, "_post_json", return_value=response(None, "length", reasoning_content="#### 42")) as post:
             self.assertEqual(gsm.generate_openai_chat("http://fixture", "q", "fixture"), (42, 123))
         self.assertEqual(post.call_args.args[1], {
@@ -122,7 +123,7 @@ class FinalAnswerTests(unittest.TestCase):
             self.assertEqual(gsm.generate_openai_chat("http://fixture", "q", "fixture")[0], gsm.INVALID_ANSWER)
 
     def test_effort_is_forwarded_without_model_specific_mapping(self):
-        """字符串原样透传，不把max等值改写为模型专属数字。"""
+        """A string passes through verbatim; values such as max are not rewritten into model-specific numbers."""
         for effort in ("max", "custom-effort", " high "):
             with self.subTest(effort=effort), patch.object(gsm, "_post_json", return_value=response()) as post:
                 result = gsm.generate_openai_chat("http://fixture", "q", "fixture", reasoning_effort=effort, strict_final_answer=True)
@@ -130,17 +131,17 @@ class FinalAnswerTests(unittest.TestCase):
             self.assertEqual(post.call_args.args[1]["reasoning_effort"], effort)
 
     def test_sglang_request_unchanged(self):
-        """SGLang 的 stop/512-token 口径保持不变。"""
+        """The stop and 512-token definition of SGLang is unchanged."""
         with patch.object(gsm, "_post_json", return_value={"text": "#### 42", "meta_info": {"completion_tokens": 5}}) as post:
             self.assertEqual(gsm.generate_sglang("http://fixture", "prompt", ["stop"]), (42, 5))
         self.assertEqual(post.call_args.args[1]["sampling_params"], {"temperature": 0.0, "top_p": 1.0, "max_new_tokens": 512, "stop": ["stop"]})
 
 
 class HttpEvaluationTests(unittest.TestCase):
-    """真实本地 HTTP 端到端覆盖配置读取、预算、并发、原因汇总。"""
+    """Real local HTTP end-to-end coverage of config reading, budget, concurrency, and reason aggregation."""
 
     def test_http_evaluate_strict_and_legacy(self):
-        """同一响应池下 strict 拒绝不完整答案，默认旧协议指标保持。"""
+        """Under one response pool, strict rejects incomplete answers while the default old-protocol metrics hold."""
         payloads = {
             "valid": response("#### 42"),
             "empty": response(None, reasoning_content="#### 42"),
@@ -151,7 +152,7 @@ class HttpEvaluationTests(unittest.TestCase):
 
         class Handler(BaseHTTPRequestHandler):
             def do_POST(self):
-                """接收真实 JSON POST，按问题返回固定响应或 503。"""
+                """Receive a real JSON POST and return a fixed response, or 503, per question."""
                 body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
                 requests.append((self.path, body))
                 question = body["messages"][-1]["content"]
@@ -166,7 +167,7 @@ class HttpEvaluationTests(unittest.TestCase):
                 self.wfile.write(raw)
 
             def log_message(self, format, *args):
-                """关闭 fixture HTTP access log，不影响响应处理。"""
+                """Silence the fixture HTTP access log without affecting response handling."""
 
         WORKDIR.mkdir(parents=True, exist_ok=True)
         with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:

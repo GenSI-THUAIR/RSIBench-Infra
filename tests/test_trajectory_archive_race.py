@@ -1,6 +1,6 @@
-"""验证轨迹采集跨await持有旧账本时不会回退其他源的哈希。
-参数：无。示例：.venv/bin/python -m unittest tests.test_trajectory_archive_race
-只写临时夹具，不改任何运行记录。
+"""Verify that a trajectory collection holding a stale ledger across an await cannot roll back the hash of another source.
+Arguments: none. Example: .venv/bin/python -m unittest tests.test_trajectory_archive_race
+Writes temporary fixtures only and changes no run record.
 """
 import hashlib
 import json
@@ -20,7 +20,7 @@ class ArchiveInterleavingTest(unittest.TestCase):
             first.store("atif", "trajectory.json", b"{}", "native")
             second = _RawArchive(agent_dir, "trial")
             first.store("opencode", "opencode.txt", b"first\nsecond\n", "native")
-            # 模拟second在远端await之后返回；它此前加载的是first更新前的账本。
+            # Imitate second returning after its remote await; it had loaded the ledger from before first updated it.
             second.store("atif", "trajectory.json", b'{"steps":[]}', "native")
             manifest = json.loads(first.path.read_bytes())
             for entry in manifest["sources"].values():

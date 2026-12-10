@@ -1,7 +1,7 @@
-"""验证可选服务身份门；真实本地 HTTP，不创建 Merlin job 或调用 GRM。
+"""Verify the optional service identity gate; real local HTTP, with no platform job created and no GRM call.
 
-参数：无。示例：.venv/bin/python -m unittest tests.test_service_identity
-标量与吞吐均为合成 fixture，不是模型权重证明或真实性能标定。
+Arguments: none. Example: .venv/bin/python -m unittest tests.test_service_identity
+Both the scalars and the throughput are synthetic fixtures, not proof of model weights or a real performance calibration.
 """
 from __future__ import annotations
 
@@ -60,7 +60,7 @@ def benchmark_summary():
 
 
 class LocalIdentityServer:
-    """可控 HTTP 响应；退出时只关闭本测试的监听器和线程。"""
+    """Controllable HTTP responses; on exit only the listener and threads of this test are closed."""
 
     def __init__(self):
         self.body = json.dumps({**EXPECTED, "api_key": SECRET, "nested": {"token": SECRET}}).encode()
@@ -92,7 +92,7 @@ class LocalIdentityServer:
                         self.wfile.write(chunk)
                         self.wfile.flush()
                 except (BrokenPipeError, ConnectionResetError):
-                    pass  # 客户端因响应上限/总时限主动关闭。
+                    pass  # The client closed on its own because of the response cap or the total deadline.
 
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         self.endpoint = f"http://127.0.0.1:{self.server.server_port}"
@@ -164,7 +164,7 @@ class ServiceIdentityConfigTest(ConfigFixture, unittest.TestCase):
                     self.config()
 
     def test_yaml_references_automatically_pass_through_emitter(self):
-        # 使用纯合成 YAML，不能改写题目或依赖未跟踪的任务配置。
+        # Uses purely synthetic YAML; it must not rewrite a task or depend on an untracked task config.
         source = self.root / "fixture.yaml"
         source.write_text("""verifier:
   scoring:
@@ -258,7 +258,7 @@ class ServiceIdentityHTTPTest(ConfigFixture, unittest.IsolatedAsyncioTestCase):
                 with self.assertRaisesRegex(DeploymentFailed, "mismatch"):
                     await self.check()
         self.server.body = b'{"value": 1.0}'
-        await self.check()  # JSON number 的 1 与 1.0 等值，boolean 不等值。
+        await self.check()  # JSON numbers 1 and 1.0 are equal, booleans are not.
 
     async def test_invalid_json_and_non_object_rejected(self):
         for body in (b"not JSON", b"", b"\xff", b"[]", b"null", b'{"x": NaN}', b'{"x": Infinity}'):
@@ -278,7 +278,7 @@ class ServiceIdentityHTTPTest(ConfigFixture, unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(self.evidence()["observed"], {})
 
     async def test_connection_failure_is_deployment_failure(self):
-        # 保持端口由本测试持有但不 listen，不触及外部地址或他人服务。
+        # The port stays held by this test without listening, touching no external address or anybody else's service.
         with socket.socket() as unavailable:
             unavailable.bind(("127.0.0.1", 0))
             endpoint = f"http://127.0.0.1:{unavailable.getsockname()[1]}"
@@ -367,7 +367,7 @@ class ServiceIdentityHTTPTest(ConfigFixture, unittest.IsolatedAsyncioTestCase):
                 self.env.stop.reset_mock()
                 self.server.status, self.server.body = status, body
                 self.server.headers = {"Location": "/same-origin-target"} if status == 302 else {}
-                # 不请求任何 judge；保留真实 GRM hard gate 与 reward 写盘。
+                # No judge is called; the real GRM hard gate and reward write-out are kept.
                 grade = AsyncMock(return_value={})
                 with patch("verify.grading.grm_verifier.grm.grade_best_effort", grade):
                     result = await self.verifier.verify()

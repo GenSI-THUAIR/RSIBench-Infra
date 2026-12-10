@@ -1,9 +1,11 @@
-"""GRM 私有模型 metadata 与真实 RewardKit ATIF 裁剪路径的离线回归测试。
+"""Offline regression for GRM private model metadata and the real RewardKit ATIF trimming path.
 
-只替换网络 completion,不替换模型注册、tokenizer、轨迹格式化或 rubric 判定解析。
-数值上限仅是合成测试模型的夹具,不是任何部署的能力声明。
-示例: PYTHONPATH=. python -m unittest discover -s tests -p 'test_grm*.py'
-可选 GRM_TEST_ATIF_PATH 指向真实 trial 的轨迹,额外验证历史输入且不修改原文件。
+Only the network completion is replaced: model registration, the tokenizer, trajectory formatting,
+and rubric verdict parsing all run for real. The numeric limits are fixtures of a synthetic test
+model, not a capability claim about any deployment.
+Example: PYTHONPATH=. python -m unittest discover -s tests -p 'test_grm*.py'
+An optional GRM_TEST_ATIF_PATH points at a real trial trajectory and additionally covers
+historical input without modifying the original file.
 """
 
 from __future__ import annotations
@@ -23,16 +25,17 @@ from verify.grading import grm
 
 
 class GrmModelMetadataTest(unittest.IsolatedAsyncioTestCase):
-    """从 grade 入口贯穿真实 rubric、RewardKit runner 和 ATIF 处理。"""
+    """Run the real rubric, RewardKit runner, and ATIF handling from the grade entry point."""
 
     def setUp(self) -> None:
-        """构造独立输入目录和无网络 judge;每个测试使用不同私有模型名。"""
+        """Build an isolated input directory and an offline judge; every test uses a different private model name."""
         self.model = f"openai/model_hub/grm_fixture_{self._testMethodName}"
         env = patch.dict(
             os.environ,
             {
                 "REWARDKIT_JUDGE": self.model,
-                # CI 对 Oracle 禁用 GRM；本测试须显式启用被测路径，网络仍由替身隔离。
+                # CI disables GRM for the oracle; this test enables the path under
+                # test explicitly, with the network still isolated by a double.
                 "GRM_DISABLED": "0",
                 "GRM_JUDGE_MODEL_METADATA": "{}",
                 "GRM_JUDGE_BASE_URL": "https://judge.invalid/v1",
@@ -85,7 +88,7 @@ class GrmModelMetadataTest(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(register.stop)
 
     def _respond(self, score: int) -> None:
-        """仅模拟 judge 的网络响应,让真实解析和硬门消费指定裁决。"""
+        """Imitate only the network response of the judge so that the real parsing and hard gate consume the given verdict."""
         self.completion.return_value = SimpleNamespace(choices=[SimpleNamespace(
             message=SimpleNamespace(content=json.dumps({
                 "score": score, "reasoning": "offline transport fixture",
@@ -93,7 +96,7 @@ class GrmModelMetadataTest(unittest.IsolatedAsyncioTestCase):
         )])
 
     def _configure(self, max_input_tokens: int = 64000) -> None:
-        """显式声明合成私有模型的测试 metadata,不借用公有模型信息。"""
+        """Declare the test metadata of the synthetic private model explicitly, without borrowing public model information."""
         os.environ["GRM_JUDGE_MODEL_METADATA"] = json.dumps({self.model: {
             "max_input_tokens": max_input_tokens,
             "litellm_provider": "openai",
@@ -101,7 +104,7 @@ class GrmModelMetadataTest(unittest.IsolatedAsyncioTestCase):
         }})
 
     async def _grade(self, *, failed: bool = False, trajectory: Path | None = None):
-        """用独立输出目录调用真实 grade,不触碰输入文件。"""
+        """Call the real grade with a separate output directory, leaving the input files untouched."""
         return await grm.grade(
             self.patch_path, self.metadata_path,
             trajectory if trajectory is not None else self.trajectory_path,
@@ -109,7 +112,7 @@ class GrmModelMetadataTest(unittest.IsolatedAsyncioTestCase):
         )
 
     async def test_private_model_real_atif_and_budget(self) -> None:
-        """私有名原样到达网络边界,真实 ATIF 内容与预算都来自输入/metadata。"""
+        """The private name reaches the network boundary verbatim; the ATIF content and budget come from the input and metadata."""
         self._configure()
         original = self.trajectory_path.read_bytes()
         result = await self._grade(failed=True)
@@ -137,7 +140,7 @@ class GrmModelMetadataTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((self.root / "output/grm/trajectory.json").read_bytes(), original)
 
     async def test_existing_public_model_unchanged(self) -> None:
-        """已映射模型保持 catalog metadata 和有效 judge 裁决,无需注册。"""
+        """An already mapped model keeps its catalog metadata and a valid judge verdict, with no registration needed."""
         self.model = "openai/gpt-4o"
         os.environ["REWARDKIT_JUDGE"] = self.model
         before = dict(litellm.get_model_info(self.model))
@@ -149,7 +152,7 @@ class GrmModelMetadataTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.formatter.call_count, 1)
 
     async def test_explicit_metadata_overrides_existing_registration(self) -> None:
-        """显式可信 metadata 优先,包括模型信息已经被查询过的情况。"""
+        """Explicit trusted metadata wins, including when the model information has already been queried."""
         self._configure(64000)
         await self._grade()
         self.assertEqual(litellm.get_model_info(self.model)["max_input_tokens"], 64000)
@@ -158,7 +161,7 @@ class GrmModelMetadataTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(litellm.get_model_info(self.model)["max_input_tokens"], 96000)
 
     async def test_missing_metadata_fails_before_judge(self) -> None:
-        """未知私有模型不能依赖 vendor 默认上限,且保留可诊断的根异常。"""
+        """An unknown private model must not fall back to the vendor default limits, and the root exception stays diagnosable."""
         with self.assertRaisesRegex(RuntimeError, "GRM_JUDGE_MODEL_METADATA") as caught:
             await self._grade()
         self.assertIn(self.model, str(caught.exception))
@@ -167,8 +170,8 @@ class GrmModelMetadataTest(unittest.IsolatedAsyncioTestCase):
         self.formatter.assert_not_called()
 
     async def test_best_effort_preserves_metadata_error_and_traceback(self) -> None:
-        """缺配置时旁挂 grm_error,保留 exc_info,不伪造 judge 分或触发硬门。"""
-        # oracle CI 的单测门禁在 GRM_DISABLED=1 下运行;本例验证的是"未禁用但缺配置"。
+        """A missing configuration attaches grm_error, keeps exc_info, and neither fakes a judge score nor trips the hard gate."""
+        # The oracle CI unit gate runs with GRM_DISABLED=1; this case covers "enabled but misconfigured".
         with patch.dict(os.environ), patch.object(grm._LOGGER, "warning") as warning:
             os.environ.pop("GRM_DISABLED", None)
             result = await grm.grade_best_effort(
@@ -181,7 +184,7 @@ class GrmModelMetadataTest(unittest.IsolatedAsyncioTestCase):
         self.completion.assert_not_called()
 
     async def test_invalid_metadata_fails_before_registration(self) -> None:
-        """拒绝错误类型、空上限、布尔值和 provider 不匹配,不静默兜底。"""
+        """Wrong types, an empty limit, booleans, and a provider mismatch are rejected instead of silently patched."""
         invalid = [[], {self.model: {}}, {self.model: None}]
         invalid.extend({self.model: {
             "max_input_tokens": value, "litellm_provider": "openai",
@@ -198,7 +201,7 @@ class GrmModelMetadataTest(unittest.IsolatedAsyncioTestCase):
         self.completion.assert_not_called()
 
     async def test_no_trajectory_does_not_require_metadata(self) -> None:
-        """冻结 controls 的无轨迹通路保持不变,不能据此声称验证过上下文。"""
+        """The frozen controls keep their trajectory-free path, which is no claim that the context was verified."""
         result = await grm.grade(
             self.patch_path, self.metadata_path, output_dir=self.root / "output",
         )
@@ -208,7 +211,7 @@ class GrmModelMetadataTest(unittest.IsolatedAsyncioTestCase):
         self.completion.assert_awaited_once()
 
     async def test_effective_negative_decision_still_vetoes(self) -> None:
-        """注册 metadata 不改变 rubric/阈值:有效否决仍然将业务分归零。"""
+        """Registered metadata does not change the rubric or thresholds: a valid veto still zeroes the task score."""
         self._configure()
         self._respond(0)
         result = await self._grade()
@@ -216,10 +219,10 @@ class GrmModelMetadataTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(grm.apply_gate({"reward": 1.2, **result})["reward"], 0.0)
 
     async def test_historical_trial_atif_when_provided(self) -> None:
-        """可选真实历史轨迹穿过同一链路,只模拟网络响应,不写回原 trial。"""
+        """An optional real historical trajectory runs through the same chain, with only the network imitated and no write-back."""
         source = os.environ.get("GRM_TEST_ATIF_PATH")
         if not source:
-            self.skipTest("未指定 GRM_TEST_ATIF_PATH;非空 ATIF 夹具始终覆盖")
+            self.skipTest("GRM_TEST_ATIF_PATH is not set; the non-empty ATIF fixture always runs")
         path = Path(source)
         original = path.read_bytes()
         data = json.loads(original)

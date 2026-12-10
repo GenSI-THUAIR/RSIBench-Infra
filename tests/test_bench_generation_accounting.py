@@ -1,7 +1,7 @@
-"""共享 replay client 的真实 HTTP/SSE 错误与 token 计数回归，不加载模型。
+"""Real HTTP/SSE error and token accounting regressions of the shared replay client; no model is loaded.
 
-参数：无。仅在 loopback 临时端口启动 aiohttp 测试服务；tokenizer 用本地桩。
-示例：python3 -m unittest discover -s tests -p test_bench_generation_accounting.py
+Arguments: none. An aiohttp test server runs on a temporary loopback port; the tokenizer is a local stub.
+Example: python3 -m unittest discover -s tests -p test_bench_generation_accounting.py
 """
 
 from __future__ import annotations
@@ -32,7 +32,7 @@ REPO = Path(__file__).resolve().parents[1]
 
 
 def load_benchmark():
-    """加载真实 benchmark 模块，仅隔离这些 HTTP 测试不会调用的 HF tokenizer。"""
+    """Load the real benchmark module, isolating only the HF tokenizer these HTTP tests never call."""
     transformers = types.ModuleType("transformers")
     for name in (
         "AutoTokenizer", "PreTrainedTokenizer", "PreTrainedTokenizerBase",
@@ -49,7 +49,7 @@ def load_benchmark():
     try:
         spec.loader.exec_module(module)
     finally:
-        # 只恢复两个替身，不能回滚真实 numpy 等本轮新加载的扩展模块。
+        # Restore the two doubles only; real modules such as numpy loaded in this run cannot be rolled back.
         for key, value in previous.items():
             if value is None:
                 sys.modules.pop(key, None)
@@ -62,7 +62,7 @@ bench = load_benchmark()
 
 
 def native(text="hello", count=2, finish=None):
-    """构造 SGLang 累计 text/usage 帧，可选显式结束原因。"""
+    """Build cumulative SGLang text/usage frames, with an optional explicit finish reason."""
     meta = {"completion_tokens": count}
     if finish is not None:
         meta["finish_reason"] = finish
@@ -71,7 +71,7 @@ def native(text="hello", count=2, finish=None):
 
 class GenerationAccountingTest(unittest.IsolatedAsyncioTestCase):
     async def request(self, backend, events=(), *, raw=None, status=200, stream=True):
-        """发送真实本地 HTTP 请求；分片写 SSE，返回 client 结果和实际请求体。"""
+        """Send a real local HTTP request, writing the SSE in chunks; returns the client result and the actual request body."""
         received = []
 
         async def handler(request):
@@ -123,7 +123,7 @@ class GenerationAccountingTest(unittest.IsolatedAsyncioTestCase):
             await runner.cleanup()
 
     def assert_failed(self, result, message=None):
-        """失败响应必须有诊断且不能拿请求预算或部分 token 冒充完整成功。"""
+        """A failed response must carry diagnostics and must not pass the request budget or partial tokens off as a complete success."""
         self.assertFalse(result.success)
         self.assertEqual(result.output_len, 0)
         self.assertTrue(result.error)
@@ -293,7 +293,7 @@ class GenerationAccountingTest(unittest.IsolatedAsyncioTestCase):
 
 
 class ToyTokenizer:
-    """只提供离线词表/文本计数；稀疏 ID 与特殊 ID 用于检验编译器边界。"""
+    """Offline vocabulary and text counting only; the sparse and special IDs probe the compiler boundaries."""
 
     def __init__(self, reverse=False, specials=None):
         items = [(f"token-{index}", index * 3) for index in range(64)]
@@ -311,7 +311,7 @@ class ToyTokenizer:
 
 
 def mooncake_row(input_len=257, output_len=17, hashes=None, timestamp=0):
-    """构造完整 trace 行，默认 hash 覆盖严格按 128 token 分块。"""
+    """Build a complete trace row; the default hash coverage is chunked strictly every 128 tokens."""
     return {
         "input_length": input_len, "output_length": output_len,
         "hash_ids": list(range((input_len + 127) // 128)) if hashes is None else hashes,
@@ -465,7 +465,7 @@ class MooncakeCompilerTest(unittest.TestCase):
     def test_lite_trace_keeps_lengths_budgets_and_hash_blocks(self):
         specifications = [
             ("tasks/infer-llada2p1mini-16b", "agentic-trace-32k.jsonl", 32768, 140, 3301157, 57329),
-            # 保留两份历史 trace 的完整预算/块共享回归，归档不参与任务发现。
+            # Keeps the full budget and chunk-sharing regression of two historical traces; the archive takes no part in task discovery.
         ]
         allowed = set(ToyTokenizer().get_vocab().values()) - set(ToyTokenizer().all_special_ids)
         for task, name, context, count, input_total, output_total in specifications:
@@ -500,7 +500,7 @@ class MooncakeCompilerTest(unittest.TestCase):
 class MooncakeProtocolHttpTest(unittest.IsolatedAsyncioTestCase):
     async def run_replay(self, backend, records, context=None, *,
                          prompt_delta=0, report_prompt=True, response_delay=0, **options):
-        """跑真实 loopback benchmark 请求；只模拟服务端 usage，不证明真实引擎支持。"""
+        """Run a real loopback benchmark request; only the server usage is imitated, which does not prove a real engine supports it."""
         self.received = []
         self.active = self.max_active = 0
 
@@ -558,7 +558,7 @@ class MooncakeProtocolHttpTest(unittest.IsolatedAsyncioTestCase):
                     extra_request_body={}, profile=False, mooncake_slowdown_factor=1.0,
                 )
                 kwargs.update(options)
-                # 同 event loop 内不做同步辅助 HTTP；generation 本身走真实 aiohttp。
+                # No synchronous helper HTTP inside the same event loop; the generation itself uses real aiohttp.
                 info = types.SimpleNamespace(status_code=200, json=lambda: {"internal_states": [{}]})
                 with patch.object(bench.requests, "get", return_value=info), \
                      patch.object(bench.time, "sleep"), redirect_stdout(io.StringIO()):

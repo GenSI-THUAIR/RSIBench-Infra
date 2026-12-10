@@ -1,9 +1,10 @@
-"""验证 controller 的可信 head 端口跨 Ray worker 传递。
+"""Verify that the trusted head port of the controller reaches every Ray worker.
 
-参数：无。模拟 Ray actor 的独立环境（不继承 driver env），但实际执行
-ServiceRunner、Popen 和临时 launch.sh；Git/sudo 与 Ray 调度使用 stub，
-不访问 Merlin、不启动模型、不读写 task 编译产物。
-示例：python3 -B tests/test_serve_controller_env.py -v
+Arguments: none. Imitates the isolated environment of a Ray actor (which does not inherit the
+driver env) while really running ServiceRunner, Popen, and a temporary launch.sh; Git, sudo, and
+Ray scheduling are stubs, so no platform is reached, no model starts, and no compiled task
+artifact is read or written.
+Example: python3 -B tests/test_serve_controller_env.py -v
 """
 
 from verify.resources import payload_file
@@ -21,10 +22,10 @@ from test_serve_controller_oracle import load_module
 
 
 class ControllerEnvironmentTest(unittest.TestCase):
-    """通过真实子 shell 的输出验证端口、head IP 与 rank，而非只检查命令字符串。"""
+    """Validate the port, head IP, and rank through the output of a real child shell instead of only inspecting command strings."""
 
     def setUp(self) -> None:
-        """构造隔离源码树与 Ray worker 环境，所有子进程均登记后按进程组清理。"""
+        """Build an isolated source tree and Ray worker environment; every subprocess is registered and cleaned up by process group."""
         temp = tempfile.TemporaryDirectory(prefix="controller-env-")
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
@@ -32,7 +33,7 @@ class ControllerEnvironmentTest(unittest.TestCase):
         self.repo.mkdir()
         (self.repo / "launch.sh").write_text(
             '#!/bin/bash\nset -eu\n'
-            'printf "%s\\n" "${HARBOR_SERVICE_PORT:?HARBOR_SERVICE_PORT 未注入}" '
+            'printf "%s\\n" "${HARBOR_SERVICE_PORT:?HARBOR_SERVICE_PORT was not injected}" '
             '"$RAY_IP" "$HARBOR_SERVE_RANK" "$PORT0" > "$HARBOR_CAPTURE"\n'
             'exec sleep 30\n'
         )
@@ -48,7 +49,7 @@ class ControllerEnvironmentTest(unittest.TestCase):
             "baseline_tree": "fixture-tree",
         }
         self.enterContext(patch.object(self.module, "WORKDIR", self.root / "work"))
-        # 只 stub 外部准备动作；_launch / Popen / launch wrapper 均真实执行。
+        # Only the external preparation steps are stubbed; _launch, Popen, and the launch wrapper really run.
         self.prepares = self.enterContext(patch.object(
             self.module.subprocess, "run",
             return_value=subprocess.CompletedProcess([], 0),
@@ -66,12 +67,12 @@ class ControllerEnvironmentTest(unittest.TestCase):
 
         class FakeRemoteRunner:
             def options(self, **options):
-                """保存 Ray actor options；环境只从 runtime_env 显式装入。"""
+                """Record the Ray actor options; the environment is loaded only from runtime_env."""
                 self.actor_options = options
                 return self
 
             def remote(self, rank, repo):
-                """建立缺失或陈旧端口的 worker，不从 driver 拷贝环境。"""
+                """Build a worker with a missing or stale port, without copying the driver environment."""
                 runner = owner._new_runner(rank, repo)
                 worker_env = owner._worker_env(rank)
                 if rank % 2:
@@ -81,7 +82,7 @@ class ControllerEnvironmentTest(unittest.TestCase):
                 )
 
                 def invoke(*args, **kwargs):
-                    """在 worker 环境执行真实 apply_and_start 与子 shell。"""
+                    """Run the real apply_and_start and child shell inside the worker environment."""
                     with patch.dict(os.environ, worker_env, clear=True):
                         return runner.apply_and_start(*args, **kwargs)
 
@@ -107,13 +108,13 @@ class ControllerEnvironmentTest(unittest.TestCase):
         }))
 
     def _new_runner(self, rank, repo):
-        """创建真实 runner 并登记，测试失败时也能回收已启动的子进程。"""
+        """Create and register a real runner so that started subprocesses are reclaimed even when the test fails."""
         runner = self.runner_class(rank, repo)
         self.runners.append(runner)
         return runner
 
     def _worker_env(self, rank):
-        """每个 worker 有自己的 PORT0、旧 head IP 与旧 rank，不能拿来猜端口。"""
+        """Every worker has its own PORT0, stale head IP, and stale rank, none of which may be used to guess the port."""
         return {
             "PATH": os.defpath, "PORT0": str(41000 + rank),
             "RAY_IP": "fd00::dead", "HARBOR_SERVE_RANK": "99",
@@ -121,7 +122,7 @@ class ControllerEnvironmentTest(unittest.TestCase):
         }
 
     def _stop_runners(self) -> None:
-        """只停止本测试登记的进程组，并关闭对应日志句柄。"""
+        """Stop only the process groups registered by this test and close their log handles."""
         for runner in self.runners:
             runner.stop()
             if runner.log_file is not None:
@@ -129,7 +130,7 @@ class ControllerEnvironmentTest(unittest.TestCase):
         self.runners.clear()
 
     def _assert_captures(self, count, port) -> None:
-        """读取真实 shell 输出，验证所有 rank 使用同一可信服务端口。"""
+        """Read the real shell output and verify that every rank uses the same trusted service port."""
         for rank in range(count):
             self.assertEqual(
                 (self.root / f"capture-{rank}").read_text().splitlines(),
@@ -137,7 +138,7 @@ class ControllerEnvironmentTest(unittest.TestCase):
             )
 
     def test_multinode_patch_and_oracle_use_trusted_head_port(self) -> None:
-        """四个 worker（含 rank 0）从缺失/陈旧环境启动，patch 与 oracle 都需成功。"""
+        """Four workers (including rank 0) start from a missing or stale environment; both the patch and the oracle must succeed."""
         for oracle in (False, True):
             with self.subTest(oracle=oracle), patch.dict(os.environ, {
                 "PATH": os.defpath, "RAY_IP": "fd00::1",
@@ -154,7 +155,8 @@ class ControllerEnvironmentTest(unittest.TestCase):
                     self._stop_runners()
 
     def test_multinode_oci_layer_ships_helper_to_every_worker(self) -> None:
-        """OCI 模式的 Ray 多节点:worker 没有 /logs/verifier 上传件,应用器源码随 actor 参数下发并逐节点落盘。"""
+        """Ray multi-node in OCI mode: a worker has no /logs/verifier upload, so the applier source
+        ships with the actor arguments and is written on every node."""
         import gzip
         import json
 
@@ -195,7 +197,7 @@ class ControllerEnvironmentTest(unittest.TestCase):
         self.assertFalse(any("apply" in call.args[0] for call in self.prepares.call_args_list))
 
     def test_missing_head_port_fails_before_ray_even_with_port0(self) -> None:
-        """可信端口缺失或为空时拒绝部署，不能从 PORT0 或默认 8000 兜底。"""
+        """A missing or empty trusted port rejects the deployment instead of falling back to PORT0 or 8000."""
         for oracle in (False, True):
             for port in (None, ""):
                 env = {"RAY_IP": "fd00::1", "PORT0": "12000", "HARBOR_DIST_PORT": "23457"}
@@ -204,7 +206,7 @@ class ControllerEnvironmentTest(unittest.TestCase):
                 with self.subTest(oracle=oracle, port=port), patch.dict(
                     os.environ, env, clear=True
                 ), patch.object(self.module, "wait_for_ray_gcs", side_effect=AssertionError(
-                    "缺少可信端口时不得连接 Ray"
+                    "Ray must not be contacted when the trusted port is missing"
                 )):
                     with self.assertRaisesRegex(RuntimeError, "HARBOR_SERVICE_PORT"):
                         self.module.run_multi_node(
@@ -215,11 +217,11 @@ class ControllerEnvironmentTest(unittest.TestCase):
         self.assertEqual(self.runners, [])
 
     def test_missing_dist_port_fails_before_ray(self) -> None:
-        """缺少 HARBOR_DIST_PORT 时拒绝多节点部署，不能回退 5000。"""
+        """A missing HARBOR_DIST_PORT rejects the multi-node deployment instead of falling back to 5000."""
         with patch.dict(os.environ, {
             "RAY_IP": "fd00::1", "PORT0": "12000", "HARBOR_SERVICE_PORT": "23456",
         }, clear=True), patch.object(self.module, "wait_for_ray_gcs", side_effect=AssertionError(
-            "缺少分布式端口时不得连接 Ray"
+            "Ray must not be contacted when the distributed port is missing"
         )):
             with self.assertRaisesRegex(RuntimeError, "HARBOR_DIST_PORT"):
                 self.module.run_multi_node(b"", self.metadata, str(self.repo), 4, 16)
@@ -227,7 +229,7 @@ class ControllerEnvironmentTest(unittest.TestCase):
         self.assertEqual(self.runners, [])
 
     def test_single_node_patch_and_oracle_keep_inherited_port(self) -> None:
-        """单节点仍使用本进程注入的服务端口，不经过 Ray 或改写为 PORT0。"""
+        """A single node still uses the service port injected by this process, without Ray and without rewriting it to PORT0."""
         for oracle in (False, True):
             env = self._worker_env(0)
             env.update(HARBOR_SERVICE_PORT="34567", RAY_IP="fd00::1")

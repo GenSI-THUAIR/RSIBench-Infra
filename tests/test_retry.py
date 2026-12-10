@@ -1,4 +1,4 @@
-"""retry_async 统一重试原语的行为契约。"""
+"""Behavioural contract of the shared retry_async primitive."""
 
 from __future__ import annotations
 

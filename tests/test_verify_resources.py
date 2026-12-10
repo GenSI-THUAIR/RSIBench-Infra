@@ -1,4 +1,4 @@
-"""验证 domain 源码发布后仍能独立运行，保留协议身份、数据和内容完整性。"""
+"""Verify that the domain sources still run standalone after release, preserving the protocol identity, data, and content integrity."""
 from concurrent.futures import ThreadPoolExecutor
 import json
 import os
@@ -38,7 +38,7 @@ def test_process_pins_files_modules_and_fingerprint_across_source_updates(tmp_pa
     assert resources.evaluator_sha256() == before
     assert resources.payload_module('example.py') is module
     assert resources.payload_file('example.py').read_text() == 'value = 1\n'
-    # 模拟新的 worker 进程；新进程应看到新版，而不是全局永远缓存旧版。
+    # Imitates a new worker process; a new process must see the new version instead of a globally cached old one.
     monkeypatch.delitem(sys.modules, 'example')
     monkeypatch.setattr(resources, '_PINNED', None)
     assert resources.evaluator_sha256() != before

@@ -1,7 +1,7 @@
-"""本地覆盖 Ray 启动竞态、硬截止时间和禁止自动建群的地址边界。
+"""Local coverage of the Ray startup race, the hard deadline, and the no-autocluster address boundary.
 
-参数：无。真实 Popen/loopback 配合模拟 Ray 进程身份；Ray 模块仅用 stub。
-示例：python -m unittest discover -s tests -p test_ray_isolation_boundaries.py -v
+Arguments: none. Real Popen and loopback sockets combined with an imitated Ray process identity; the Ray module itself is a stub.
+Example: python -m unittest discover -s tests -p test_ray_isolation_boundaries.py -v
 """
 
 import asyncio
@@ -27,7 +27,7 @@ PROBE = Path(guard.__file__)
 
 @contextmanager
 def listener_child():
-    """启动本测试拥有的 Python socket 子进程，通过 stdin 控制何时 listen。"""
+    """Start a Python socket subprocess owned by this test, with stdin controlling when it listens."""
     code = (
         "import socket,sys\n"
         "s=socket.socket(); s.bind(('127.0.0.1',0))\n"
@@ -48,7 +48,7 @@ def listener_child():
 
 
 def listen(child):
-    """只通知本测试拥有的子进程进入监听阶段。"""
+    """Tell only the subprocess owned by this test to enter its listening phase."""
     child.stdin.write("listen\n")
     child.stdin.flush()
     if not select.select([child.stdout], [], [], 5)[0]:
@@ -57,14 +57,14 @@ def listen(child):
 
 
 class StartupBoundaryTest(unittest.TestCase):
-    """实际 socket 由子进程拥有；仅替换 Ray 进程枚举，不启动真实 Ray。"""
+    """The socket belongs to the subprocess; only the Ray process enumeration is replaced, no real Ray starts."""
 
     def setUp(self):
-        """本组只测 Ray/socket 阶段；controller 的真实进程契约由 launch 回归覆盖。"""
+        """This group covers the Ray and socket stages only; the real controller process contract is covered by the launch regressions."""
         self.enterContext(patch.object(guard, "_controller_launch_running", return_value=True))
 
     def test_gcs_visible_before_bind_then_raylet_ready(self):
-        """缺进程、GCS 尚未监听、缺 Raylet 均明确 not-ready，最终才允许 ready。"""
+        """A missing process, a GCS that is not listening yet, and a missing raylet are all explicitly not-ready before ready is allowed."""
         with listener_child() as (child, port):
             address = f"127.0.0.1:{port}"
             processes = []
@@ -85,7 +85,8 @@ class StartupBoundaryTest(unittest.TestCase):
                 self.assertEqual(guard.local_member(address, 0)["node_id"], "owned-node")
 
     def test_foreign_listener_and_multiple_gcs_are_not_startup_not_ready(self):
-        """监听属于子进程而非声明的 GCS PID 时硬拒绝，缺 GCS 也不能放过旧监听。"""
+        """A listener owned by the subprocess rather than the declared GCS pid is rejected outright,
+        and a missing GCS cannot excuse a stale listener."""
         with listener_child() as (child, port):
             listen(child)
             address = f"127.0.0.1:{port}"
@@ -103,7 +104,7 @@ class StartupBoundaryTest(unittest.TestCase):
                     guard._owns_listener(str(child.pid), port)
 
     def test_foreign_raylet_and_proc_permission_errors_propagate(self):
-        """外来 GCS 地址和 /proc 权限错误不能通过重试掩盖。"""
+        """A foreign GCS address and a /proc permission error must not be masked by retries."""
         with patch.object(guard, "_ray_processes", return_value=[
             ("123", ["raylet", "--gcs-address=127.0.0.2:12345"]),
         ]):
@@ -116,10 +117,10 @@ class StartupBoundaryTest(unittest.TestCase):
 
 
 class AddressBoundaryTest(unittest.TestCase):
-    """真实 CLI 子进程只会导入测试 stub，绝不启动 Ray。"""
+    """The real CLI subprocess only imports the test stub and never starts Ray."""
 
     def test_invalid_targets_fail_before_importing_ray(self):
-        """local/auto/URI/IPv6/非法端口在导入 Ray 前拒绝，不能触发建群。"""
+        """local, auto, URI, IPv6, and an invalid port are rejected before Ray is imported, so no cluster can be created."""
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             marker = root / "ray-imported"
@@ -131,7 +132,9 @@ class AddressBoundaryTest(unittest.TestCase):
             env = dict(os.environ, PYTHONPATH=temp, RAY_TEST_MARKER=str(marker))
             for target in ("local", "auto", "", "127.0.0.1", "localhost:12345",
                            "ray://127.0.0.1:12345", "[::1]:12345", "127.0.0.1:0",
-                           "127.0.0.1:65536", "127.0.0.1:-1", "127.0.0.1:１２３４５",
+                           "127.0.0.1:65536", "127.0.0.1:-1",
+                           # Fullwidth digits U+FF11..U+FF15: int() accepts them, a port must not.
+                           "127.0.0.1:\uff11\uff12\uff13\uff14\uff15",
                            "0.0.0.0:12345", "224.0.0.1:12345"):
                 with self.subTest(target=target), subprocess.Popen(
                     [sys.executable, str(PROBE), "cluster", target], env=env,
@@ -144,7 +147,7 @@ class AddressBoundaryTest(unittest.TestCase):
                     self.assertFalse(marker.exists())
 
     def test_explicit_target_reaches_stub_and_overrides_stale_environment(self):
-        """合法地址原样传给只读 stub；旧 RAY_ADDRESS=local 也不能覆盖目标。"""
+        """A valid address is passed through to the read-only stub; a stale RAY_ADDRESS=local cannot override the target."""
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             marker = root / "ray-init"
@@ -165,10 +168,10 @@ class AddressBoundaryTest(unittest.TestCase):
 
 
 class DeadlineBoundaryTest(unittest.IsolatedAsyncioTestCase):
-    """可控业务时钟与真实 asyncio 计时分别验证截止时间和可取消等待。"""
+    """A controllable task clock and real asyncio timing separately cover the deadline and cancellable waits."""
 
     def setUp(self):
-        """业务时钟单独替换，避免改动 asyncio 自己的 monotonic 时钟。"""
+        """Only the task clock is replaced, leaving the asyncio monotonic clock alone."""
         self.clock = SimpleNamespace(now=0.0)
         self.fake_time = SimpleNamespace(monotonic=lambda: self.clock.now)
         self.calls = []
@@ -176,7 +179,7 @@ class DeadlineBoundaryTest(unittest.IsolatedAsyncioTestCase):
                       for pod in ("head", "worker")]
 
     def probe(self, durations):
-        """模拟每次远端等待，记录分配的剩余预算后推进业务时钟。"""
+        """Imitate every remote wait, recording the remaining budget handed out before advancing the task clock."""
         steps = iter(durations)
 
         async def invoke(environment, pod, operation, address, **kwargs):
@@ -188,12 +191,12 @@ class DeadlineBoundaryTest(unittest.IsolatedAsyncioTestCase):
         return invoke
 
     async def wait(self, budget=10):
-        """只执行隔离等待，不启动 controller 或任何服务。"""
+        """Runs the isolated wait only: no controller and no service is started."""
         await patch_eval._wait_for_ray_membership(object(), ["head", "worker"],
                                                    "127.0.0.1:12345", 8, budget)
 
     async def test_every_probe_receives_remaining_budget(self):
-        """十秒总预算按 10/7/4 递减，而非每个探针重新获得三十秒。"""
+        """A ten-second total budget decays 10/7/4 instead of granting each probe a fresh thirty seconds."""
         with patch.object(patch_eval, "time", self.fake_time), \
                 patch.object(patch_eval, "_ray_probe", side_effect=self.probe([3, 3, 3])):
             await self.wait()
@@ -201,7 +204,7 @@ class DeadlineBoundaryTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.clock.now, 9)
 
     async def test_late_member_or_cluster_success_is_rejected(self):
-        """即使异步替身忽略预算并返回成功，也不能在截止时间之后放行。"""
+        """Even when the async double ignores the budget and returns success, nothing may pass after the deadline."""
         for durations, count in (([11], 1), ([3, 3, 5], 3)):
             self.clock.now = 0
             self.calls.clear()
@@ -212,7 +215,7 @@ class DeadlineBoundaryTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(len(self.calls), count)
 
     async def test_deadline_is_checked_after_membership_validation(self):
-        """成功判定本身消耗完预算，也不得在末尾直接 return。"""
+        """A success verdict that itself exhausts the budget must not return at the very end."""
         def slow_validation(*args):
             self.clock.now += 10
             return True
@@ -223,7 +226,7 @@ class DeadlineBoundaryTest(unittest.IsolatedAsyncioTestCase):
                 await self.wait()
 
     async def test_true_async_timeout_cancels_ignored_exec_timeout(self):
-        """平台替身忽略 timeout_sec 时，总 asyncio 上限仍取消等待。"""
+        """When the platform double ignores timeout_sec, the overall asyncio ceiling still cancels the wait."""
         cancelled = asyncio.Event()
         captured = []
 
@@ -243,7 +246,7 @@ class DeadlineBoundaryTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(captured, [1])
 
     async def test_only_explicit_startup_reasons_and_missing_nodes_retry(self):
-        """三个明确启动原因及缺少预期节点可继续等，其余错误不转 not-ready。"""
+        """Three explicit startup reasons and a missing expected node may keep waiting; every other error stays not-ready."""
         for reason in ("gcs_process_missing", "gcs_listener_missing", "raylet_process_missing"):
             rounds, clusters, sleeps = 0, 0, []
             self.clock.now = 0
@@ -271,7 +274,7 @@ class DeadlineBoundaryTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(len(sleeps), 2)
 
     async def test_errors_and_unrecognized_not_ready_never_retry(self):
-        """权限、外来节点和非 owned 监听错误立即向上传播，不 sleep。"""
+        """Permission, foreign-node, and non-owned listener errors propagate immediately without sleeping."""
         for error in (PermissionError("denied"), RuntimeError("Foreign NodeID"), RuntimeError("not owned")):
             probe = AsyncMock(side_effect=error)
             with self.subTest(error=error), patch.object(patch_eval, "_ray_probe", probe), \
@@ -287,7 +290,7 @@ class DeadlineBoundaryTest(unittest.IsolatedAsyncioTestCase):
             sleep.assert_not_awaited()
 
     async def test_sleep_is_capped_by_remaining_budget(self):
-        """节点未齐时末尾 sleep 也只允许使用剩余的一秒。"""
+        """When the nodes are not all up, the trailing sleep may only use the one remaining second."""
         sleeps = []
 
         async def probe(*args, **kwargs):

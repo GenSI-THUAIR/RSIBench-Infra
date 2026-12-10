@@ -13,19 +13,24 @@ from scripts.release.check_repo_health import (
     CANARY,
     CHECKS,
     EXECUTABLE_MODE,
+    NON_ENGLISH_EXEMPTIONS,
     Repo,
     anchor_slug,
     check_canary,
     check_documented_paths,
+    check_language,
     check_links,
     check_run_configs,
     check_task,
     check_tasks,
     heading_anchors,
     main,
+    non_english_exemption,
+    path_matches,
     relative_link_targets,
     resolve_link,
     run_checks,
+    tracked_text_lines,
 )
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -432,6 +437,90 @@ def test_check_run_configs_reports_a_configuration_that_does_not_parse(tmp_path)
     (tmp_path / "configs/harbor-modal.yaml").write_text("tasks: [unterminated\n")
     assert check_run_configs(repo) == [
         "configs/harbor-modal.yaml: file does not load as a strict YAML mapping"]
+
+
+# --- English-only language check ---------------------------------------------------------------
+
+# One ideograph and one fullwidth digit, written as escapes so this file itself stays ASCII.
+IDEOGRAPH, FULLWIDTH = "\u4e2d", "\uff11"
+EXEMPTIONS = {"tasks/*/solution/solve.sh": "byte-frozen delivery protocol"}
+FROZEN = {"tasks/infer-demo-1b/solution/solve.sh": f"# {IDEOGRAPH}\n"}
+
+
+def language_repo(tmp_path, documents: dict[str, str]) -> Repo:
+    """Materialize a checkout of tracked text files for the English-only check."""
+    return fake_repo(tmp_path, {name: (text, REGULAR_MODE) for name, text in documents.items()})
+
+
+def test_check_language_accepts_english_text_and_latin_punctuation(tmp_path):
+    repo = language_repo(tmp_path, {
+        "README.md": "Title \u2014 caf\u00e9, 10\u00d7 speedup, \u2248 1.5 tokens/s.\n",
+        "verify/text/demo_eval.py": "LABEL = 'answer'\n",
+    })
+    assert check_language(repo, {}) == []
+
+
+@pytest.mark.parametrize("name, text, line", [
+    ("verify/text/demo_eval.py", f"# {IDEOGRAPH}\nvalue = 1\n", 1),
+    ("verify/text/demo_eval.py", f"value = 1\nLABEL = '{FULLWIDTH}'\n", 2),
+    ("docs/running.md", f"# Title\n\n{IDEOGRAPH}\n", 3),
+    ("configs/harbor-modal.yaml", f"jobs_dir: jobs\nnote: {IDEOGRAPH}\n", 2),
+])
+def test_check_language_reports_non_english_lines_outside_exemptions(tmp_path, name, text, line):
+    repo = language_repo(tmp_path, FROZEN | {name: text})
+    assert check_language(repo, EXEMPTIONS) == [
+        f"{name}:{line}: non-English text outside the documented exemptions; translate it or mark "
+        "the line with 'non-english-ok: <reason>'"]
+
+
+def test_check_language_accepts_an_escaped_line_and_an_exempt_path(tmp_path):
+    escaped = f"MARKER = '{IDEOGRAPH}'  # non-english-ok: frozen solve.sh text\n"
+    repo = language_repo(tmp_path, FROZEN | {"tests/test_demo.py": escaped})
+    assert check_language(repo, EXEMPTIONS) == []
+
+
+def test_check_language_reports_an_exemption_that_covers_nothing(tmp_path):
+    repo = language_repo(tmp_path, {"README.md": "English only.\n"})
+    assert check_language(repo, {"docs/legacy-*.md": "historical record"}) == [
+        "scripts/release/check_repo_health.py: non-English exemption 'docs/legacy-*.md' no longer "
+        "covers any tracked file; remove it from NON_ENGLISH_EXEMPTIONS"]
+
+
+def test_check_language_skips_binary_and_undecodable_blobs(tmp_path):
+    repo = language_repo(tmp_path, FROZEN)
+    for name, payload in (("tests/fixtures/demo.tar.gz", b"\x1f\x8b\x08\x00" + IDEOGRAPH.encode()),
+                          ("tests/fixtures/demo.bin", IDEOGRAPH.encode()[:2])):
+        path = tmp_path / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(payload)
+        repo.tracked[name] = REGULAR_MODE
+        assert tracked_text_lines(repo, name) is None
+    assert tracked_text_lines(repo, "tests/missing.py") is None
+    assert check_language(repo, EXEMPTIONS) == []
+
+
+@pytest.mark.parametrize("pattern, name, matches", [
+    ("tasks/*/solution/solve.sh", "tasks/infer-demo-1b/solution/solve.sh", True),
+    ("tasks/*/solution/solve.sh", "tasks/infer-demo-1b/environment/launch.sh", False),
+    ("tasks/*/solution/solve.sh", "tasks/a/b/solution/solve.sh", False),
+    ("tasks/*/runtimes/*.json", "tasks/demo/runtimes/baseline-history/old.json", False),
+    ("tasks/infer-museglimmer-30b/task.yaml", "tasks/infer-museglimmer-30b/task.yaml", True),
+])
+def test_path_matches_never_lets_a_star_cross_a_separator(pattern, name, matches):
+    assert path_matches(pattern, name) is matches
+    assert (non_english_exemption(name, {pattern: "reason"}) == pattern) is matches
+
+
+def test_real_exemptions_cover_the_frozen_protocol_files():
+    repo = Repo.from_git(ROOT)
+    for pattern, reason in NON_ENGLISH_EXEMPTIONS.items():
+        assert reason.strip(), pattern
+        assert any(path_matches(pattern, name) for name in repo.tracked), pattern
+    frozen = json.loads((ROOT / "assets/lite-protocol-sha256.json").read_text())
+    for task_id, entry in frozen.items():
+        for relative in entry["files"]:
+            name = f"tasks/{task_id}/{relative}"
+            assert non_english_exemption(name, NON_ENGLISH_EXEMPTIONS), name
 
 
 # --- Repository integration and command line ---------------------------------------------------

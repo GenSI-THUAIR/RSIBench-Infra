@@ -1,6 +1,6 @@
-"""真实本地解包/执行与篡改拒绝测试；不申请远端资源。
+"""Real local unpacking and execution plus tamper rejection; no remote resource is requested.
 
-示例：python -m pytest tests/test_trusted_bundle.py。
+Example: python -m pytest tests/test_trusted_bundle.py.
 """
 import asyncio
 import io

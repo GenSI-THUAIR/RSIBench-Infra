@@ -1,9 +1,9 @@
-"""OpenCodeTrajectoryCollector:事件流到 ATIF 的实时转换与半写容忍。
+"""OpenCodeTrajectoryCollector: live conversion of the event stream to ATIF, and half-written tolerance.
 
-参数：无。夹具是 v19 真实 trace 的最小化事件(step_start/text/tool_use/
-step_finish),外加一条被截断的尾行。
+Arguments: none. The fixtures are minimized events of a real v19 trace (step_start/text/tool_use/
+step_finish) plus one truncated tail line.
 
-示例：
+Example:
     python3 -m unittest tests.test_trajectory_collectors
 """
 
@@ -76,7 +76,7 @@ _EVENTS = [
 
 
 def _stream(*, truncate_tail: bool) -> bytes:
-    """构造事件流字节;输入是否附截断尾行,输出 opencode.txt 内容。"""
+    """Build the event stream bytes; the input decides whether a truncated tail is appended, the output is the opencode.txt content."""
     lines = [json.dumps(event) for event in _EVENTS]
     if truncate_tail:
         lines.append(json.dumps(_EVENTS[1])[:40])
@@ -98,7 +98,7 @@ class OpenCodeTrajectoryCollectorTest(unittest.TestCase):
         self.assertEqual(steps[0]["tool_calls"][0]["function_name"], "bash")
 
     def test_tolerates_truncated_tail_line(self) -> None:
-        # 远端文件正在被 opencode 追加,拉取时机可能落在半行上。
+        # The remote file is being appended to by opencode, so a fetch can land on a half line.
         artifacts = OpenCodeTrajectoryCollector().artifacts(
             _stream(truncate_tail=True), session_id=""
         )
@@ -113,7 +113,7 @@ class OpenCodeTrajectoryCollectorTest(unittest.TestCase):
 
 
 class OpenCodeHistoryRegressionTest(unittest.IsolatedAsyncioTestCase):
-    """全源账本不得改变 OpenCode completed-step/stdout/真实 instruction 契约。"""
+    """The full-source ledger must not change the OpenCode completed-step, stdout, or real instruction contract."""
 
     async def test_final_postconvert_keeps_real_instruction_and_native_events(
         self,

@@ -1,9 +1,9 @@
-"""verify/text/longbench_eval.py(gate 口径)的单元测试。
+"""Unit tests for verify/text/longbench_eval.py (the gate definition).
 
-参数：无。用桩 HTTP 服务模拟 /v1/chat/completions,验证官方模板渲染、
-答案抽取规则、无效/截断统计、并发与配置校验。
+Arguments: none. A stub HTTP service imitates /v1/chat/completions to verify the official template
+rendering, the answer extraction rules, invalid and truncated statistics, concurrency, and config validation.
 
-示例：
+Example:
   PYTHONPATH=. .venv/bin/python3 -m unittest tests.test_longbench_gate_eval
 """
 
@@ -96,8 +96,8 @@ class PromptAndExtractTest(unittest.TestCase):
 class EvaluateStubServerTest(unittest.TestCase):
     def test_accuracy_invalid_truncated_and_buckets(self) -> None:
         module = load_module()
-        # 8 题:index 0 回无法解析文本(无效),index 1 被 max_tokens 截断且答错,
-        # index 2 只在 reasoning_content 里给出正确答案,其余 content 答对。
+        # 8 questions: index 0 returns unparsable text (invalid), index 1 is truncated by max_tokens and wrong,
+        # index 2 gives the correct answer only in reasoning_content, and the rest answer correctly in content.
         samples = [sample(i, length="short" if i < 4 else "medium") for i in range(8)]
         seen_bodies: list[dict[str, object]] = []
 
@@ -128,7 +128,7 @@ class EvaluateStubServerTest(unittest.TestCase):
                 self.end_headers()
                 self.wfile.write(encoded)
 
-            def log_message(self, *args: object) -> None:  # 静默桩服务日志
+            def log_message(self, *args: object) -> None:  # silence the stub service log
                 pass
 
         server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
@@ -164,8 +164,8 @@ class EvaluateStubServerTest(unittest.TestCase):
         self.assertEqual(seen_bodies[0]["model"], "m")
 
     def test_unicode_line_separators_inside_context_do_not_split_records(self) -> None:
-        # LongBench 原文含 U+2028/U+2029/U+0085 等字符,ensure_ascii=False 写出时保持原样;
-        # 读取只能按 \n 切分,否则一条记录会被截成非法 JSON。
+        # LongBench text contains characters such as U+2028/U+2029/U+0085 and ensure_ascii=False keeps them verbatim;
+        # reading may only split on \n, or one record would be cut into invalid JSON.
         module = load_module()
         rows = [dict(sample(i), context=f"a\u2028b\u2029c\x85d\x0c{i}") for i in range(3)]
         with tempfile.TemporaryDirectory() as tmp:
@@ -180,7 +180,7 @@ class EvaluateStubServerTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             data = Path(tmp) / "lb.jsonl"
             data.write_text("".join(json.dumps(sample(i)) + "\n" for i in range(2)))
-            # 无人监听的端口:每题连接被拒,按 request_error 计无效。
+            # A port nobody listens on: every question is refused and counted invalid as request_error.
             result = module.evaluate("http://127.0.0.1:9", data, {"served_model_name": "m", "parallel": 2})
         self.assertEqual(result["invalid_rate"], 1.0)
         self.assertEqual(result["invalid_reasons"], {"request_error": 2})

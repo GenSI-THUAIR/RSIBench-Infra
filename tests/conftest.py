@@ -1,4 +1,4 @@
-"""在收集依赖编译产物的回归之前生成 lite 任务；不申请云资源。"""
+"""Compile the lite tasks before collecting regressions that read compiled artifacts; no cloud calls."""
 from pathlib import Path
 
 from schemas.build import build_task

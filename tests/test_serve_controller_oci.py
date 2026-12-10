@@ -1,11 +1,11 @@
-"""verify/delivery/serve_controller.py 的 OCI layer 交付路径测试。
+"""Tests for the OCI layer delivery path of verify/delivery/serve_controller.py.
 
-参数:无。用假引擎仓库验证 metadata 分派(layer_sha256 为默认协议、patch_sha256 为
-legacy)、apply_and_start 在 OCI 模式下把层交给 oci_layer.py(以 root、rootfs=/、
-携带 task 追加的禁止路径)而不再 git apply,以及 sha256/diff_id 不一致时 fail-fast。
-git/sudo/launch 均为 stub,不触碰真实 Merlin。
+Arguments: none. A fake engine repository verifies the metadata dispatch (layer_sha256 is the default
+protocol, patch_sha256 is legacy), that apply_and_start in OCI mode hands the layer to oci_layer.py (as
+root, with rootfs=/ and the forbidden paths appended by the task) instead of running git apply, and
+that a sha256/diff_id mismatch fails fast. Git, sudo, and launch are stubs, so no real platform is touched.
 
-示例:
+Example:
   PYTHONPATH=. .venv/bin/python3 -m unittest tests.test_serve_controller_oci
 """
 
@@ -59,7 +59,7 @@ class SubmissionChecksTest(unittest.TestCase):
 
 
 class ApplyOciLayerTest(unittest.TestCase):
-    """apply_and_start 的 OCI 分支:sha 校验 → sudo oci_layer.py → digest 核对 → launch。"""
+    """The OCI branch of apply_and_start: sha check, sudo oci_layer.py, digest check, launch."""
 
     def setUp(self) -> None:
         temp = tempfile.TemporaryDirectory(prefix="controller-oci-")
@@ -86,7 +86,7 @@ class ApplyOciLayerTest(unittest.TestCase):
                 return "fixture-commit\n"
             if argv[3] == self.mod.OCI_LAYER_SCRIPT or argv[3].endswith("/deploy/oci_layer.py"):
                 self.oci_calls.append(list(argv))
-                # 应用器读到的必须是 controller 刚落盘的那份层
+                # The applier must read exactly the layer the controller just wrote to disk
                 self.assertEqual(Path(argv[4]).read_bytes(), LAYER)
                 return json.dumps(self.summary)
             raise AssertionError(f"unexpected check_output: {argv}")
@@ -108,10 +108,10 @@ class ApplyOciLayerTest(unittest.TestCase):
             str(self.root / "submit_oci.tar.gz"), "/", "usr/lib/x,opt/y",
         ]])
         for call in self.runs.call_args_list:
-            self.assertNotIn("apply", call.args[0], "OCI 模式不得 git apply")
-        # 仍然 chown 整树以便 launch 以当前用户执行
+            self.assertNotIn("apply", call.args[0], "OCI mode must not run git apply")
+        # The whole tree is still chowned so that launch runs as the current user
         self.assertTrue(any("chown" in call.args[0] for call in self.runs.call_args_list))
-        # 应用证据落盘,verifier 下载后由 oracle_ci_layer.py 核对
+        # The application evidence is written to disk and checked by oracle_ci_layer.py after the verifier downloads it
         evidence = json.loads((self.root / "deploy/oci-layer-rank-0.json").read_text())
         self.assertEqual((evidence["rank"], evidence["layer_sha256"], evidence["diff_id"]), (0, LAYER_SHA, DIFF_ID))
 
@@ -150,7 +150,7 @@ class ApplyOciLayerTest(unittest.TestCase):
         self.assertEqual(stages, [])
 
     def test_helper_source_is_materialized_locally_for_ray_workers(self) -> None:
-        # 多节点 Ray actor 路径:worker 节点没有 /logs/verifier/oci_layer.py,源码随参数下发。
+        # The multi-node Ray actor path: a worker node has no /logs/verifier/oci_layer.py, so the source ships with the arguments.
         runner = self.mod.ServiceRunner(1, str(self.repo))
         runner.apply_and_start(
             LAYER, LAYER_SHA, "fixture-commit", "fixture-tree", "fd00::1",

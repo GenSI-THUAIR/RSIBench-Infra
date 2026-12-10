@@ -1,6 +1,6 @@
-"""验证评测启动命令真正脱离前台，成功/失败均保存实际退出码。
-参数：无。示例：.venv/bin/python -m unittest tests.test_infer_benchmark_launch
-使用真实本地shell和子进程，只写临时目录，不连接Merlin。
+"""Verify that the benchmark launch command really leaves the foreground and stores the real exit code on success and on failure.
+Arguments: none. Example: .venv/bin/python -m unittest tests.test_infer_benchmark_launch
+Uses a real local shell and subprocess, writes only to a temporary directory, and reaches no platform.
 """
 import os
 from pathlib import Path
@@ -38,7 +38,7 @@ class DetachedBenchmarkLaunchTest(unittest.TestCase):
                         capture_output=True, text=True, timeout=3,
                     )
                     self.assertEqual(launched.returncode, 0, launched.stderr)
-                    self.assertFalse(rc_path.exists(), "不能把启动rc当成评测rc")
+                    self.assertFalse(rc_path.exists(), "the launch rc must not be taken for the benchmark rc")
                     pid = int(pid_path.read_text())
                     os.kill(pid, 0)
                 finally:

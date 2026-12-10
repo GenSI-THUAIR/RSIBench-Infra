@@ -1,6 +1,8 @@
-"""验证Agent轨迹只由Agent实例采集，独立verifier/Serve不能污染同一trial账本。
+"""Verify that agent trajectories are collected by the agent instance only.
 
-参数：无。示例：python3 -m pytest tests/test_mlplatform_trajectory_scope.py。
+A standalone verifier or serve must not pollute the same trial ledger.
+
+Arguments: none. Example: python3 -m pytest tests/test_mlplatform_trajectory_scope.py.
 """
 import asyncio
 import tempfile

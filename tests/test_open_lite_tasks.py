@@ -1,4 +1,4 @@
-"""验证五题选集、真实任务编译及文本/视频标定边界，不申请云资源。"""
+"""Verify the five-task selection, real task compilation, and the text and video calibration boundaries; no cloud resource is requested."""
 from copy import deepcopy
 import io
 import json

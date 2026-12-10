@@ -1,4 +1,7 @@
-"""正式基线登记的负控：成功smoke、短测伪装标定、step失败都不得登记。"""
+"""Negative controls for formal baseline registration.
+
+A successful smoke run, a short run disguised as a calibration, and a failed step must never register.
+"""
 import json
 import hashlib
 from pathlib import Path
@@ -86,7 +89,7 @@ class BaselineAdmissionTest(unittest.TestCase):
         self.write(self.verifier/'inputs.json', {'files':[{'path':'/data/gate.jsonl','records':100}]})
         self.write(self.verifier/'runtime-lifecycle.json',
                    {'measurement_complete':True,'serve_terminal_status':137,'service_image_id':'im-frozen'})
-        # 源码与任务说明变化不作废已完成的标定；记录仍保留当时的 runtime ID。
+        # A source or task description change does not void a finished calibration; the record keeps the runtime ID of that time.
         with (source/'task.yaml').open('a') as stream:
             stream.write('# revised documentation\n')
         (source/'environment/launch.sh').write_text('# revised launch\n')

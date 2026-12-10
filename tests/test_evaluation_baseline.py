@@ -1,6 +1,6 @@
-"""验证显式基线先于候选 OCI 层应用，包含真实文件写入、覆写和 whiteout。
+"""Verify that the explicit baseline is applied before the candidate OCI layer, with real file writes, overwrites, and whiteouts.
 
-调用：python -m unittest tests.test_evaluation_baseline；无远端任务。
+Invocation: python -m unittest tests.test_evaluation_baseline; no remote job is created.
 """
 import hashlib
 import io

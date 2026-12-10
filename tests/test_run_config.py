@@ -1,4 +1,4 @@
-"""验证两层配置真实编译、启动和 SDK 资源传递；云端创建以本地替身拦截。"""
+"""Verify real two-layer config compilation, startup, and SDK resource passing; cloud creation is intercepted by a local double."""
 import asyncio
 from copy import deepcopy
 import json
@@ -50,7 +50,7 @@ def test_rejects_unsupported_or_unused_configuration(tmp_path,invalid):
     job=config()
     settings=job['runtime']['resources']
     if invalid=='storage':
-        settings['serve'].pop('storage_mb')  # 原题 50 GiB 不能静默丢失。
+        settings['serve'].pop('storage_mb')  # the 50 GiB of the real task must not be dropped silently.
     elif invalid=='typo':
         settings['agent']['cpu']=2
     elif invalid=='top-level':

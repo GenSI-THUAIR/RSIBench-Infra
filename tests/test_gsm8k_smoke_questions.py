@@ -1,8 +1,8 @@
-"""verify/text/gsm8k_eval.py 的 GSM8K_SMOKE_QUESTIONS 缩量开关测试。
+"""Tests for the GSM8K_SMOKE_QUESTIONS reduction switch of verify/text/gsm8k_eval.py.
 
-参数：无。只验证题数解析,不发真实请求。
+Arguments: none. Only the question-count parsing is verified; no real request is sent.
 
-示例：
+Example:
   PYTHONPATH=. .venv/bin/python3 -m unittest tests.test_gsm8k_smoke_questions
 """
 
@@ -42,7 +42,7 @@ class SmokeQuestionsTest(unittest.TestCase):
             self.assertEqual(module.resolve_num_questions(), 4)
 
     def test_smoke_capped_at_full_size(self) -> None:
-        """缩量开关不得放大题数(数据只保证 200 条口径)。"""
+        """The reduction switch must not enlarge the question count (the data only guarantees 200)."""
         module = load_module()
         with patch.dict(os.environ, {"GSM8K_SMOKE_QUESTIONS": "5000"}):
             self.assertEqual(module.resolve_num_questions(), 200)

@@ -1,4 +1,4 @@
-"""验证 8 道扩展 H20 开源推理任务的编译、清单完整性和双栈健康探测。"""
+"""Verify compilation, manifest completeness, and dual-stack health probing of the eight extended H20 open tasks."""
 from __future__ import annotations
 
 import hashlib

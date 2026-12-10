@@ -1,4 +1,4 @@
-"""测试通用 video-reference evaluator 的纯函数协议。"""
+"""Tests for the pure-function protocol of the generic video-reference evaluator."""
 
 from __future__ import annotations
 
@@ -20,7 +20,7 @@ _media_contract = payload_module("video_eval.py")._media_contract
 
 
 def synthetic_benchmark() -> dict:
-    """只供 CPU 单测的合成协议；数字和收据绝不可用于真实模型准入。"""
+    """A synthetic protocol for CPU unit tests only; these numbers and receipts must never admit a real model."""
     return {
         "mode": "video-only", "case_ids": ["a-42", "a-43", "b-42", "b-43"],
         "endpoint_path": "/v1/videos/sync", "timeout_sec": 5,
@@ -44,13 +44,13 @@ def synthetic_benchmark() -> dict:
 
 
 def synthetic_metrics() -> dict:
-    """返回只供协议单测使用的正控指标。"""
+    """Return positive-control metrics for protocol unit tests only."""
     return {"frame_count": 5, "lpips": 0.0, "lpips_worst_frame": 0.0,
             "temporal_delta_mae": 0.0, "temporal_delta_worst": 0.0, "motion_ratio": 1.0}
 
 
 def write_pool(root: Path, benchmark: dict, payload: bytes = b"synthetic-not-mp4") -> Path:
-    """生成可信资产绑定的合成池/收据，不能代表 GPU 标定。"""
+    """Build a synthetic pool and receipt bound to trusted assets; this is not a GPU calibration."""
     cases = []
     for i, case_id in enumerate(benchmark["case_ids"]):
         path = root / f"{case_id}.mp4"
@@ -122,12 +122,12 @@ class VideoEvalTest(unittest.TestCase):
 
 class VideoOnlyProtocolTest(unittest.TestCase):
     def test_audio_video_still_requires_audio(self) -> None:
-        """旧模式缺音频必须失败，不得退化为纯视频。"""
+        """The legacy mode must fail on missing audio instead of degrading to video only."""
         with self.assertRaisesRegex(ValueError, "audio"):
             _media_contract({"streams": [{"codec_type": "video"}]}, {}, {})
 
     def test_unadmitted_or_incomplete_config_rejected(self) -> None:
-        """纯视频不得用默认阈值或 pending 收据评分。"""
+        """Video-only must not be scored with the default thresholds or with a pending receipt."""
         benchmark = synthetic_benchmark()
         video.validate_video_only(benchmark)
         for key in video.VIDEO_ONLY_THRESHOLDS:
@@ -140,7 +140,7 @@ class VideoOnlyProtocolTest(unittest.TestCase):
             video.validate_video_only(benchmark)
 
     def test_unknown_mode_rejected(self) -> None:
-        """模式拼错不能默默进入默认音视频路径。"""
+        """A misspelled mode must not fall through to the default audio-video path."""
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             config = root / "config.json"
@@ -149,7 +149,7 @@ class VideoOnlyProtocolTest(unittest.TestCase):
                 video.evaluate("unused", root, root, config)
 
     def test_pool_requires_every_calibration_family(self) -> None:
-        """合成收据验证完整路径并确保缺负控不能准入。"""
+        """A synthetic receipt validates the full path and proves a missing negative control cannot be admitted."""
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             benchmark = synthetic_benchmark()
@@ -164,7 +164,7 @@ class VideoOnlyProtocolTest(unittest.TestCase):
                 video._load_video_pool(path, benchmark)
 
     def test_timed_pool_cannot_reuse_warmup_input(self) -> None:
-        """即使steps不同，也不允许计时输入复用warmup的prompt/seed。"""
+        """Even with a different step count, the timed input may not reuse the warmup prompt or seed."""
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             benchmark = synthetic_benchmark()
@@ -174,7 +174,7 @@ class VideoOnlyProtocolTest(unittest.TestCase):
                 video._load_video_pool(pool, benchmark)
 
     def test_negative_label_cannot_force_failure(self) -> None:
-        """负控必须被实际指标拒绝，不能只相信 family 标签。"""
+        """A negative control must be rejected by the actual metrics, not trusted because of its family label."""
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             benchmark = synthetic_benchmark()
@@ -194,7 +194,7 @@ class VideoOnlyProtocolTest(unittest.TestCase):
                 video._load_video_pool(path, benchmark)
 
     def test_reference_or_protocol_drift_rejected(self) -> None:
-        """参考内容、完整采样参数与阈值漂移都不能复用旧收据。"""
+        """Reference content, the full sampling parameters, and threshold drift all invalidate an old receipt."""
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             benchmark = synthetic_benchmark()
@@ -208,11 +208,11 @@ class VideoOnlyProtocolTest(unittest.TestCase):
                 video._load_video_pool(path, benchmark)
 
     def test_exact_reference_quality_is_not_execution_proof(self) -> None:
-        """相同正确输出通过数值质量；是否预录交OCI层校验/审查，不自造不可能负控。"""
+        """Identical correct output passes numeric quality; pre-recording is left to the OCI layer check."""
         self.assertTrue(all(video._quality_checks(synthetic_metrics(), synthetic_benchmark()["quality"]).values()))
 
     def test_nonfinite_metric_fails_closed(self) -> None:
-        """NaN/Inf 和静态高一致性均不能通过时间质量门。"""
+        """NaN/Inf and static high consistency must both fail the temporal quality gate."""
         quality = synthetic_benchmark()["quality"]
         for key in synthetic_metrics():
             if key == "frame_count":
@@ -226,7 +226,7 @@ class VideoOnlyProtocolTest(unittest.TestCase):
 
     @unittest.skipUnless(importlib.util.find_spec("numpy"), "requires numpy")
     def test_real_temporal_arrays_reject_repeat_padding_and_resize(self) -> None:
-        """真实数组负控：静态复帧、少帧补齐和缩小放大；不是模型阈值标定。"""
+        """Real array negative controls: static repeated frames, frame padding, and rescaling; not a threshold calibration."""
         import numpy as np
 
         rng = np.random.default_rng(42)
@@ -246,7 +246,7 @@ class VideoOnlyProtocolTest(unittest.TestCase):
 
     @unittest.skipUnless(importlib.util.find_spec("av"), "requires PyAV")
     def test_real_mp4_decode_and_workload_contract(self) -> None:
-        """实际编码/全解码 MP4，验证帧数、时长和时间轴，不使用伪元数据。"""
+        """Really encode and fully decode an MP4 to verify frame count, duration, and timeline without fake metadata."""
         import av
         import numpy as np
 
@@ -287,7 +287,7 @@ class VideoOnlyProtocolTest(unittest.TestCase):
             self.assertFalse(result["passed"])
 
     def test_media_failure_keeps_all_evidence_and_negative_gate(self) -> None:
-        """错误媒体工作量不补帧，仍回收整个工作集并形成负gate。"""
+        """A wrong media workload is not padded; the whole work set is still reclaimed and forms a negative gate."""
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             benchmark = synthetic_benchmark()
@@ -296,7 +296,7 @@ class VideoOnlyProtocolTest(unittest.TestCase):
             config.write_text(json.dumps({"video_benchmark": benchmark}))
 
             def generate(endpoint, endpoint_path, request, output, timeout):
-                """生成合成负控证据，媒体元数据由独立mock给出。"""
+                """Generate synthetic negative-control evidence, with media metadata from a separate mock."""
                 output.write_bytes(b"synthetic-short-video")
                 return 0.5
 
@@ -312,7 +312,7 @@ class VideoOnlyProtocolTest(unittest.TestCase):
             self.assertTrue((root / "output/video-evidence.json").is_file())
 
     def test_full_workset_timing_evidence_and_gate(self) -> None:
-        """真实运行 evaluator 编排，固定合成生成器/指标隔离协议与模型质量。"""
+        """Really run the evaluator orchestration with a fixed synthetic generator and metrics, isolating protocol from model quality."""
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             benchmark = synthetic_benchmark()
@@ -322,7 +322,7 @@ class VideoOnlyProtocolTest(unittest.TestCase):
             requests = []
 
             def generate(endpoint, endpoint_path, request, output, timeout):
-                """合成请求写出小证据文件，记录全部请求。"""
+                """A synthetic request writes a small evidence file and records every request."""
                 requests.append(request)
                 output.write_bytes(b"synthetic-generated")
                 return 0.5
@@ -345,10 +345,11 @@ class VideoOnlyProtocolTest(unittest.TestCase):
 
 
 class CompiledVideoReceiptTest(unittest.TestCase):
-    """真实compiler→task-local收据→生产loader回归；媒体用小字节fixture，不冒充模型标定。"""
+    """Real compiler to task-local receipt to production loader regression; media is a small byte fixture, not a calibration."""
 
     def test_compiled_float_protocol_and_all_reports_round_trip(self) -> None:
-        """重复build保持float，13文件真实hash链通过；整数化中间JSON或坏report必须拒绝。"""
+        """A repeated build stays float and the 13-file real hash chain passes;
+        an integerized intermediate JSON or a bad report is rejected."""
         from schemas.build import load_yaml
 
         repo = Path(__file__).resolve().parents[1]

@@ -1,17 +1,17 @@
-"""服务存活探测的契约：必须按 **pid** 判活，不能按进程名。
+"""Contract of the service liveness probe: liveness is judged by **pid**, never by process name.
 
-这条路径 2026-08-26 修过一次，两个方向的错都踩到了，所以固化下来：
+This path was broken once in both directions before it was fixed, so both are pinned here:
 
-1. `launch.sh` 结尾是 `exec`（rank 0 换成 server 进程，其余 rank 换成常驻
-   等待），exec 之后进程的 cmdline 不再含 `bash .../launch.sh` —— 按名字
-   pgrep **必然找不到**，看门狗会把健康的服务误判成已死。
-2. 反过来，远端执行的是 `bash -c '… pgrep -f "bash .../launch.sh" …'`，
-   模式串就在执行命令自己的 cmdline 里，pgrep 会 **self-match** 从而永远
-   报「活着」—— 看门狗变成彻底的空操作，于是服务早就死了却还要空等
-   `readiness.timeout_sec`（本题是 5400 秒）才报「未就绪」。
+1. `launch.sh` ends in `exec` (rank 0 becomes the server process and every other rank becomes
+   a resident wait), after which the process cmdline no longer contains `bash .../launch.sh`,
+   so a pgrep by name **can never match** and the watchdog declares a healthy service dead.
+2. In the other direction the remote command is `bash -c '... pgrep -f "bash .../launch.sh" ...'`,
+   so the pattern sits in the cmdline of the probe command itself, pgrep **self-matches**, and
+   the answer is always "alive": the watchdog becomes a complete no-op, and a service that died
+   long ago is waited on until `readiness.timeout_sec` (5400 s here) reports "not ready".
 
-exec 不改 pid，所以 controller 落一个 pid 文件、宿主机 `kill -0` 判活，
-对两种 rank 都成立，也不会 self-match。
+exec does not change the pid, so the controller writes a pid file and the host judges liveness
+with `kill -0`, which holds for both ranks and cannot self-match.
 """
 
 from __future__ import annotations
@@ -44,7 +44,7 @@ class FakeExecResult:
 
 @dataclass
 class FakeEnvironment:
-    """记录探测命令，并按脚本化的答案回应。"""
+    """Record the probe commands and reply with the scripted answers."""
 
     verdict: str = "alive"
     execs: list[tuple[str, str | None]] = field(default_factory=list)
@@ -62,7 +62,7 @@ class FakeEnvironment:
     ) -> FakeExecResult:
         self.execs.append((command, pod_name))
         if "tail -c" in command:
-            return FakeExecResult(stdout="…最后 3000 字节日志…")
+            return FakeExecResult(stdout="...last 3000 bytes of the log...")
         return FakeExecResult(stdout=f"{self.verdict}\n")
 
 
@@ -72,8 +72,8 @@ CONFIG = {
     "readiness": {"path": "/api/v1/healthz", "timeout_sec": 5400},
 }
 
-# 看门狗每 30 秒探一次;测试里把等待压成 0。必须先抓住**原始** asyncio.sleep，
-# 否则替身会调用被自己替换掉的那个 sleep，直接递归爆栈。
+# The watchdog probes every 30 seconds; the tests squeeze that wait to 0. The **original**
+# asyncio.sleep must be captured first, or the double calls the sleep it replaced and recurses.
 _REAL_SLEEP = asyncio.sleep
 
 
@@ -88,19 +88,19 @@ class ControllerPidFileTest(unittest.TestCase):
         self.assertEqual(
             runner.log_path.parent,
             runner.pid_path.parent,
-            "pid 与 log 必须同目录，收尾时按 rank 一起抓",
+            "the pid and the log must share a directory so both are collected per rank",
         )
 
     def test_stop_removes_pid_file(self) -> None:
         runner = serve_controller.ServiceRunner(0, "/skyrl-workspace/SkyRL")
-        # 没起过进程时 stop() 也不该因为 pid 文件不存在而抛。
+        # stop() must not raise just because no process was ever started and the pid file is absent.
         runner.pid_path = Path("/tmp/.harbor-test-rank-0.pid")
         runner.pid_path.write_text("4242\n")
         runner.stop()
         self.assertFalse(
-            runner.pid_path.exists(), "stop() 必须清掉 pid 文件，否则下一轮误判活着"
+            runner.pid_path.exists(), "stop() must delete the pid file, or the next round reads it as alive"
         )
-        runner.stop()  # 幂等：文件已不在，不能抛
+        runner.stop()  # idempotent: the file is already gone and this must not raise
 
 
 

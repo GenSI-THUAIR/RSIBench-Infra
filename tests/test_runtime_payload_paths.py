@@ -1,6 +1,6 @@
-"""通过本地异步替身执行 Modal 资源准备和部署接线，不创建云资源。
+"""Exercise Modal resource preparation and the deployment wiring through local async doubles; no cloud resource is created.
 
-示例：python3 -m pytest tests/test_runtime_payload_paths.py。
+Example: python3 -m pytest tests/test_runtime_payload_paths.py.
 """
 import hashlib
 import json

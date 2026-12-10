@@ -1,9 +1,9 @@
-"""infer_verifier 对已退出 launch 进程的 fail-fast 与 serve_controller rc 契约。
+"""The infer_verifier fail-fast on an already exited launch process, and the serve_controller rc contract.
 
-参数：无。rc 探测部分用假环境驱动 `_raise_if_launch_exited`;包装命令部分
-在临时目录真实执行 bash,验证 launch 退出后 rc 文件语义。
+Arguments: none. The rc probing part drives `_raise_if_launch_exited` with a fake environment; the
+wrapper command part really runs bash in a temporary directory to verify the rc file semantics after launch exits.
 
-示例：
+Example:
     python3 -m unittest tests.test_serve_failfast
 """
 
@@ -25,7 +25,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 
 
 def _load_serve_controller():
-    """按 verifier 上传方式以独立模块加载 serve_controller;输出模块对象。"""
+    """Load serve_controller as a standalone module the way the verifier uploads it; returns the module object."""
     path = payload_dir() / "serve_controller.py"
     spec = importlib.util.spec_from_file_location("serve_controller", path)
     module = importlib.util.module_from_spec(spec)
@@ -34,7 +34,10 @@ def _load_serve_controller():
 
 
 def _verifier_with_probe(*outputs: object) -> tuple[InferVerifier, MagicMock]:
-    """构造仅含 rc 探测依赖的 verifier;输入 exec 依次返回值,输出实例与环境。"""
+    """Build a verifier carrying only the rc probing dependencies.
+
+    exec returns the given values in order; the instance and the environment are returned.
+    """
     verifier = InferVerifier.__new__(InferVerifier)
     verifier.logger = MagicMock()
     environment = MagicMock()
@@ -50,7 +53,7 @@ def _verifier_with_probe(*outputs: object) -> tuple[InferVerifier, MagicMock]:
 
 
 class LaunchExitFailFastTest(unittest.IsolatedAsyncioTestCase):
-    """rc 文件出现且非零时立即抛根因,而不是等满 health 窗口。"""
+    """When the rc file appears with a non-zero value, raise the root cause immediately instead of waiting out the health window."""
 
     async def test_nonzero_rc_raises_with_log_tail(self) -> None:
         verifier, environment = _verifier_with_probe(
@@ -68,8 +71,8 @@ class LaunchExitFailFastTest(unittest.IsolatedAsyncioTestCase):
         environment.exec.assert_awaited_once()
 
     async def test_zero_rc_defers_to_health_poll(self) -> None:
-        # launch.sh 合法地允许 daemonize 后退出 0;此时服务可用性仍由
-        # health poll 判定,不能误判为部署失败。
+        # launch.sh is legitimately allowed to exit 0 after daemonizing; service availability is then
+        # decided by the health poll and must not be mistaken for a failed deployment.
         verifier, environment = _verifier_with_probe("0")
         await verifier._raise_if_launch_exited(environment)
         environment.exec.assert_awaited_once()
@@ -80,7 +83,7 @@ class LaunchExitFailFastTest(unittest.IsolatedAsyncioTestCase):
 
 
 class LaunchWrapperCommandTest(unittest.TestCase):
-    """serve_controller 包装命令的真实 bash 语义。"""
+    """The real bash semantics of the serve_controller wrapper command."""
 
     def test_failing_launch_writes_rc_and_log_survives(self) -> None:
         serve_controller = _load_serve_controller()
@@ -107,7 +110,7 @@ class LaunchWrapperCommandTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             work = Path(tmp)
             launch = work / "launch.sh"
-            # 模拟 oracle 姿势:exec 常驻服务进程,launch.sh 不返回。
+            # Imitate the oracle shape: exec a resident service process so launch.sh never returns.
             launch.write_text("#!/bin/bash\nexec sleep 5\n")
             rc_path = work / "rank-0.rc"
             command = serve_controller.launch_wrapper_command(launch, rc_path)
@@ -118,7 +121,7 @@ class LaunchWrapperCommandTest(unittest.TestCase):
                 start_new_session=True,
             )
             try:
-                # 服务存活期间 rc 不出现——健康路径不会被误判为退出。
+                # While the service is alive the rc never appears, so the healthy path cannot be mistaken for an exit.
                 self.assertIsNone(process.poll())
                 self.assertFalse(rc_path.exists())
             finally:

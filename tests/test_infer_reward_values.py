@@ -1,7 +1,9 @@
-"""验证推理吞吐评分拒绝非有限数值，正常公式及已有质量/成功率硬门不变。
+"""Verify that inference throughput scoring rejects non-finite values.
 
-参数：无。示例：.venv/bin/python -m unittest tests.test_infer_reward_values
-全部数值为离线负控fixture，不是任何题目的真实标定baseline。
+The normal formula and the existing quality and success-rate gates stay unchanged.
+
+Arguments: none. Example: .venv/bin/python -m unittest tests.test_infer_reward_values
+Every number is an offline negative-control fixture, not the calibrated baseline of any task.
 """
 import copy
 import json

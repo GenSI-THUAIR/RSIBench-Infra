@@ -1,9 +1,9 @@
-"""verify/delivery/serve_controller.py 的 --oracle 模式测试。
+"""Tests for the --oracle mode of verify/delivery/serve_controller.py.
 
-参数：无。用假 repo 与假 launch.sh 验证 argv 解析、分派与 oracle 启动路径,
-不触碰真实 Merlin/Ray。
+Arguments: none. A fake repo and a fake launch.sh cover argv parsing, dispatch, and the oracle
+startup path without reaching a real platform or Ray.
 
-示例：
+Example:
   PYTHONPATH=. .venv/bin/python3 -m unittest tests.test_serve_controller_oracle
 """
 
@@ -47,7 +47,7 @@ def write_config(directory: Path, node_count: int) -> Path:
 
 
 class OracleArgvTest(unittest.TestCase):
-    """--oracle 只需 config 路径,不读 patch/metadata。"""
+    """--oracle only needs a config path and reads no patch or metadata."""
 
     def test_multi_node_dispatch_passes_script(self) -> None:
         module = load_module()
@@ -95,12 +95,12 @@ class OracleArgvTest(unittest.TestCase):
     def test_oracle_requires_script_argument(self) -> None:
         module = load_module()
         with patch.object(sys, "argv", ["sc", "--oracle"]):
-            # argparse 对缺值的 --oracle 直接以用法错误退出(SystemExit)。
+            # argparse exits with a usage error (SystemExit) for a valueless --oracle.
             with self.assertRaises(SystemExit):
                 module.main()
 
     def test_patch_mode_still_reads_metadata(self) -> None:
-        """不带 --oracle 时仍按 patch/metadata/config 三参解析(既有行为)。"""
+        """Without --oracle the three patch/metadata/config arguments are still parsed (existing behaviour)."""
         module = load_module()
         seen: dict[str, object] = {}
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -138,7 +138,7 @@ class OracleArgvTest(unittest.TestCase):
 
 
 class OracleRunnerTest(unittest.TestCase):
-    """oracle 模式跳过三项校验,执行脚本后直接启动。"""
+    """Oracle mode skips the three validations and starts the service right after running the script."""
 
     def test_runs_script_then_launches(self) -> None:
         module = load_module()
@@ -161,7 +161,7 @@ class OracleRunnerTest(unittest.TestCase):
                 patch.object(module.subprocess, "run", side_effect=fake_run),
                 patch.object(runner, "_launch", return_value={"running": True}),
                 patch.object(module, "worktree_tree",
-                             side_effect=AssertionError("oracle 不应校验 tree")),
+                             side_effect=AssertionError("oracle must not validate the tree")),
             ):
                 result = runner.apply_and_start(
                     b"", "unused-sha", "unused-commit", "unused-tree",
@@ -171,15 +171,15 @@ class OracleRunnerTest(unittest.TestCase):
             self.assertEqual(result, {"running": True})
             joined = [" ".join(cmd) for cmd in ran]
             self.assertTrue(any(str(script) in text for text in joined),
-                            f"solve.sh 未被执行: {joined}")
+                            f"solve.sh was not executed: {joined}")
             self.assertTrue(any("chown" in text for text in joined),
-                            f"缺少 chown: {joined}")
+                            f"chown is missing: {joined}")
 
     def test_multi_node_tolerates_empty_metadata(self) -> None:
-        """oracle 模式 metadata 为空 dict:run_multi_node 不得 KeyError。
+        """Oracle-mode metadata is an empty dict: run_multi_node must not raise KeyError.
 
-        r11 实测:此前 metadata["patch_sha256"] 直接下标,oracle 走到这里即崩;
-        而 argv 测试 mock 掉了 run_multi_node 本身,恰好漏掉这一层。
+        Observed in practice: metadata["patch_sha256"] used to be subscripted directly, so oracle
+        crashed right here, while the argv test mocked run_multi_node itself and missed this layer.
         """
         module = load_module()
         sent: list[dict[str, object]] = []
@@ -236,14 +236,14 @@ class OracleRunnerTest(unittest.TestCase):
                 oracle_script="/tmp/solve.sh",
             )
 
-        self.assertEqual(len(sent), 2, "应向两个节点各派一次")
+        self.assertEqual(len(sent), 2, "each of the two nodes must be dispatched exactly once")
         for options in actor_options:
             self.assertEqual(options["runtime_env"]["env_vars"]["HARBOR_SERVICE_HOST"], "::")
         for call in sent:
             self.assertEqual(call["kwargs"], {"oracle_script": "/tmp/solve.sh", "oci": None})
 
     def test_multi_node_patch_mode_requires_metadata(self) -> None:
-        """patch 模式 metadata 缺字段应在入口 fail loud,而非到 actor 才崩。"""
+        """Patch-mode metadata with a missing field must fail loud at the entry point, not inside the actor."""
         module = load_module()
         with self.assertRaises(ValueError) as ctx:
             module.run_multi_node(b"x", {}, "/sgl-workspace/sglang", 2, 16)

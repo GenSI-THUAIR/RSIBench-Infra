@@ -1,7 +1,7 @@
-"""阶段预算和服务退出的真实本地进程回归；同套用例可在独立云端 CPU Job 运行。
+"""Real local process regressions for the phase budget and service exit; the same cases can run in a standalone cloud CPU job.
 
-参数：无。示例：python -m unittest tests.test_verifier_phases
-不加载模型，不生成 reward，不接触其他服务。
+Arguments: none. Example: python -m unittest tests.test_verifier_phases
+No model is loaded, no reward is produced, and no other service is touched.
 """
 from __future__ import annotations
 
@@ -131,7 +131,7 @@ class PhaseTest(unittest.IsolatedAsyncioTestCase):
     async def test_service_exit_reports_real_rc_and_cancels_driver(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            # Bash 模拟真实 launch wrapper，rc 与日志来自独立进程而非固定回执。
+            # Bash imitates the real launch wrapper, so the rc and the log come from a separate process instead of a canned reply.
             command = f"echo $$ > {root}/rank-0.pid; sleep .3; echo EADDRINUSE-fixture; echo 7 > {root}/rank-0.rc"
             with (root / "rank-0.log").open("wb") as log:
                 process = await asyncio.create_subprocess_exec("bash", "-c", command, stdout=log)

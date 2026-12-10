@@ -1,8 +1,9 @@
-"""纯 CPU 的固定窗口协议/真实 loopback HTTP 测试；不下载模型、不申请设备。
+"""CPU-only fixed-window protocol and real loopback HTTP tests; no model download and no device request.
 
-示例：python -m unittest discover -s tests -p test_fixed_window_benchmark.py
-可选离线 golden：显式设置 FIXED_WINDOW_GOLDEN_{MANIFEST,VOCAB,TRACE} 三个文件路径，
-用实际词表重编译归档的全部 prompt 并逐项比对；默认测试不依赖工作区归档文件。
+Example: python -m unittest discover -s tests -p test_fixed_window_benchmark.py
+Optional offline golden: set the three file paths FIXED_WINDOW_GOLDEN_{MANIFEST,VOCAB,TRACE} explicitly
+to recompile every archived prompt with the real vocabulary and compare item by item; by default the
+tests depend on no archived workspace file.
 """
 from __future__ import annotations
 
@@ -94,14 +95,14 @@ class Counters(unittest.TestCase):
 
     def test_split_sse_events(self):
         decoder = probe.SSEDecoder()
-        raw = ': comment\r\ndata: {"text":"中"}\r\n\r\ndata: [DONE]\n\n'.encode()
+        raw = ': comment\r\ndata: {"text":"€"}\r\n\r\ndata: [DONE]\n\n'.encode()
         events = []
         for byte in raw:
             events.extend(decoder.feed(bytes([byte])))
-        self.assertEqual(events, ['{"text":"中"}', '[DONE]'])
+        self.assertEqual(events, ['{"text":"€"}', '[DONE]'])
 
     def test_unicode_line_separators_in_json_are_not_sse_delimiters(self):
-        value = {"text": "合法\u0085\u2028\u2029文本"}
+        value = {"text": "valid\u0085\u2028\u2029text"}
         payload = ("data: " + json.dumps(value, ensure_ascii=False) + "\n\n").encode()
         for chunk_size in (1, 7, len(payload)):
             decoder, events = probe.SSEDecoder(), []
@@ -395,7 +396,7 @@ class HTTPFixture(unittest.IsolatedAsyncioTestCase):
                 await self.release.wait()
             return response
         except ConnectionResetError:
-            # 测试客户端在窗口/错误处主动断流；无 abort API，服务自行处理 disconnect。
+            # The test client aborts mid-stream at the window or on error; there is no abort API, so the server handles the disconnect.
             return response
         finally:
             self.active -= 1
@@ -403,7 +404,7 @@ class HTTPFixture(unittest.IsolatedAsyncioTestCase):
     async def run_window(self, duration=None):
         if duration is not None:
             self.config["bench_serving"]["window_duration_sec"] = duration
-        # 真正调用公开同步 API，服务仍运行在本测试线程的 loop 中。
+        # Really calls the public synchronous API while the server still runs on the loop of this test thread.
         return await asyncio.to_thread(probe.run_window, self.endpoint, self.output, self.config)
 
     async def idle(self, name="idle.json", *, engines=2, timeout=.1):
@@ -857,7 +858,7 @@ class StalledHTTPErrorWindow(HTTPFixture):
         response.content_length = 2048
         await response.prepare(request)
         self.error_headers_sent.set()
-        # 已发送明确的失败状态；整个窗口内不发送错误正文，也不结束响应。
+        # An explicit failure status was already sent; no error body is sent for the rest of the window and the response never ends.
         await self.release.wait()
         return response
 
@@ -1005,7 +1006,7 @@ class OfflineGolden(unittest.TestCase):
         self.assertEqual([probe.digest(probe.canonical(row.prompt)) for row in rows], [item["prompt_ids_sha256"] for item in expected])
         self.assertEqual([(row.timestamp, row.prompt_len, row.output_len) for row in rows],
                          [(item["trace_timestamp_ms"], item["requested_prompt_tokens"], item["requested_output_tokens"]) for item in expected])
-        # 只检查归档内部口径，不声称新 helper 已完成设备上的 Oracle/正确性验证。
+        # Checks the internal definition of the archive only; it claims no on-device oracle or correctness check by the new helper.
         summary = json.loads(manifest_path.with_name("summary.json").read_text())
         requests = [json.loads(line) for line in manifest_path.with_name("requests.jsonl").read_text().splitlines()]
         total = sum(item["got_output_tokens"] for item in requests)

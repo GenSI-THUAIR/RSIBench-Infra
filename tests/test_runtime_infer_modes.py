@@ -1,4 +1,7 @@
-"""区分协议smoke、真实质量标定与正式归一化评分，不把短测当基线。"""
+"""Separate a protocol smoke run, a real quality calibration, and formal normalized scoring.
+
+A short run must never be taken for a baseline.
+"""
 import unittest
 import asyncio
 import importlib.util

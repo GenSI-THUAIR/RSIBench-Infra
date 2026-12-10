@@ -1,7 +1,9 @@
-"""验证视频摘要模式不回传 MP4、指标一致，以及默认模式的不可变文件续传。
+"""Verify that the video summary mode does not transfer the MP4 back and that the metrics agree.
 
-参数：无。示例：PYTHONPATH=. .venv/bin/python -m unittest tests.test_video_evidence_transfer
-不创建远端资源，不启动模型。
+The default mode still resumes immutable files.
+
+Arguments: none. Example: PYTHONPATH=. .venv/bin/python -m unittest tests.test_video_evidence_transfer
+No remote resource is created and no model is started.
 """
 from __future__ import annotations
 

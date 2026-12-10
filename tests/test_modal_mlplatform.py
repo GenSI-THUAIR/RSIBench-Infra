@@ -1,4 +1,4 @@
-"""Modal 共用生命周期、创建取消与只读挂载的回归；不申请云资源。"""
+"""Regressions for the shared Modal lifecycle, create-cancel, and read-only mounts; no cloud resource is requested."""
 import asyncio
 import importlib.util
 import json

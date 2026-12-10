@@ -1,15 +1,16 @@
-"""服务端口归属校验：探针脚本双层判定 + verifier 接线。
+"""Service port ownership validation: the two-stage probe script plus the verifier wiring.
 
-参数：无。探针测试在本进程真实监听随机端口后以子进程运行脚本；接线测试用
-假 environment，不连接真实 Merlin。
+Arguments: none. The probe tests listen on a random port inside this process and then run the
+script as a subprocess; the wiring tests use a fake environment and never reach a real platform.
 
-为什么存在：Merlin GPU pod 用宿主机网络，health 200 可能来自同宿主机其它
-job 的服务（0902 llada 实录：自家实例 EADDRINUSE 秒退，gate/benchmark 给
-别人的 Qwen3 模型打了分且 deploy_success=1）。另外共享 netns 下
-/proc/net 是全机表、单次读取可能漏行（0902 深夜首版探针据此误杀健康部署），
-所以 nonce 端到端仲裁必须能在 socket 表未命中时救回 OWNED。
+Why this exists: GPU pods use host networking, so a health 200 can come from a different job on
+the same host (observed once: the local instance exited immediately with EADDRINUSE while the
+gate and the benchmark scored another job's model and still reported deploy_success=1). Under a
+shared netns /proc/net is also a host-wide table whose single read can miss rows (an early probe
+revision failed healthy deployments for exactly that reason), so end-to-end nonce arbitration
+must be able to rescue OWNED when the socket table misses.
 
-示例：
+Example:
   PYTHONPATH=. python3 -m unittest tests.test_serve_port_probe
 """
 
@@ -36,7 +37,7 @@ from verify.inference.infer_verifier import InferVerifier
 from verify.delivery.patch_eval import ForeignPortOwner, ServiceNotListening, PortProbeError, assert_port_owned
 
 PROBE = payload_dir() / "serve_port_probe.py"
-# 单测不需要对抗真实宿主机的表遍历竞态,把重试压到毫秒级。
+# The unit tests do not need to fight the real host table traversal race, so retries are in milliseconds.
 FAST_ENV = {
     **os.environ,
     "PORT_PROBE_TABLE_ATTEMPTS": "2",
@@ -59,7 +60,7 @@ def _run_probe(
 
 
 class ServePortProbeScriptTest(unittest.TestCase):
-    """脚本对真实 LISTEN socket 的双层判定。"""
+    """Both stages of the script decision for a real LISTEN socket."""
 
     def _pid_file(self, pid: int) -> Path:
         path = Path(self.enterContext(tempfile.TemporaryDirectory())) / "rank-0.pid"
@@ -73,7 +74,7 @@ class ServePortProbeScriptTest(unittest.TestCase):
         return child
 
     def test_owned_listener_ipv4(self) -> None:
-        """监听者在 pid 树内（本进程自己）→ OWNED、exit 0。"""
+        """The listener is inside the pid tree (this process itself): OWNED, exit 0."""
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
             sock.bind(("127.0.0.1", 0))
             sock.listen(1)
@@ -83,7 +84,7 @@ class ServePortProbeScriptTest(unittest.TestCase):
         self.assertIn("OWNED", proc.stdout)
 
     def test_owned_listener_ipv6(self) -> None:
-        """tcp6 表也要能解析（launch.sh 绑 [::]:8000 走这条）。"""
+        """The tcp6 table must parse too (launch.sh binding [::]:8000 takes this path)."""
         with socket.socket(socket.AF_INET6, socket.SOCK_STREAM) as sock:
             sock.bind(("::1", 0))
             sock.listen(1)
@@ -92,20 +93,20 @@ class ServePortProbeScriptTest(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
 
     def test_foreign_listener_fails_with_diag(self) -> None:
-        """监听者不在 pid 树内且无 nonce 仲裁 → FOREIGN、exit 3、附诊断。"""
+        """The listener is outside the pid tree and nonce arbitration is off: FOREIGN, exit 3, diagnostics."""
         child = self._sleep_child()
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
             sock.bind(("127.0.0.1", 0))
             sock.listen(1)
             port = sock.getsockname()[1]
-            # pid 树根指向 sleep 子进程；监听者（本进程)不在其树内。
+            # The pid tree root points at the sleep child; the listener (this process) is outside that tree.
             proc = _run_probe(port, self._pid_file(child.pid))
         self.assertEqual(proc.returncode, 3, proc.stdout + proc.stderr)
         self.assertIn("FOREIGN", proc.stdout)
         self.assertIn("DIAG", proc.stdout)
 
     def test_no_listener(self) -> None:
-        """端口无监听（health 后服务消失）且无仲裁 → exit 2。"""
+        """The port has no listener (the service vanished after health) and there is no arbitration: exit 2."""
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
             sock.bind(("127.0.0.1", 0))
             port = sock.getsockname()[1]
@@ -113,7 +114,7 @@ class ServePortProbeScriptTest(unittest.TestCase):
         self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
 
     def test_missing_pid_file(self) -> None:
-        """pid 文件缺失（controller 没启动过服务）→ exit 4。"""
+        """The pid file is missing (the controller never started a service): exit 4."""
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
             sock.bind(("127.0.0.1", 0))
             sock.listen(1)
@@ -122,14 +123,15 @@ class ServePortProbeScriptTest(unittest.TestCase):
         self.assertEqual(proc.returncode, 4, proc.stdout + proc.stderr)
 
     def _http_server(self, log_path: Path, *, route_only: bool = False) -> tuple[subprocess.Popen[bytes], int]:
-        """起一个把 access log 写进 *log_path* 的本地 HTTP 服务。
+        """Start a local HTTP service that writes its access log to *log_path*.
 
-        route_only=True 模拟 Ray Serve 形态:access log 只记 `<request-id> -- GET / 404`,不记原始路径。
+        route_only=True imitates the Ray Serve shape: the access log only records
+        `<request-id> -- GET / 404` and never the original path.
         """
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe_sock:
             probe_sock.bind(("127.0.0.1", 0))
             port = probe_sock.getsockname()[1]
-        log_file = open(log_path, "wb")  # noqa: SIM115 - 交给 addCleanup
+        log_file = open(log_path, "wb")  # noqa: SIM115 - handed to addCleanup
         self.addCleanup(log_file.close)
         if route_only:
             command = [sys.executable, "-c", _ROUTE_ONLY_SERVER, str(port)]
@@ -145,14 +147,15 @@ class ServePortProbeScriptTest(unittest.TestCase):
             except OSError:
                 time.sleep(0.1)
         else:
-            raise AssertionError("本地 HTTP 服务未就绪")
+            raise AssertionError("the local HTTP service never became ready")
         return server, port
 
     def test_nonce_arbitration_rescues_owned(self) -> None:
-        """socket 表未命中(pid 树根错位模拟漏行)时,nonce 落进服务日志应判 OWNED。
+        """When the socket table misses (a misplaced pid tree root imitates a dropped row), a nonce
+        that lands in the service log must still be judged OWNED.
 
-        这是 0902 深夜误杀事故的回归测试:共享宿主机 netns 下 /proc/net
-        单次读取漏掉自家 LISTEN 行,不能只凭表就定罪。
+        A regression test for a false-positive outage: under a shared host netns a single
+        /proc/net read can miss our own LISTEN row, so the table alone must not convict.
         """
         tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
         log_path = tmp / "rank-0.log"
@@ -170,9 +173,11 @@ class ServePortProbeScriptTest(unittest.TestCase):
         self.assertIn("via=nonce", proc.stdout)
 
     def test_nonce_in_request_id_header_rescues_route_only_access_log(self) -> None:
-        """access log 只记路由 + 请求 ID(Ray Serve 形态)时,X-Request-ID 里的 nonce 应判 OWNED。
+        """When the access log only records the route and a request ID (the Ray Serve shape), the
+        nonce carried in X-Request-ID must still be judged OWNED.
 
-        0910 verl-tinker 实录:Ray Serve 把探针请求记成 `GET / 404`,路径里的 nonce 永远不落日志。
+        Observed with Ray Serve: it records the probe request as `GET / 404`, so a nonce carried
+        in the path never reaches the log.
         """
         tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
         log_path = tmp / "rank-0.log"
@@ -191,7 +196,7 @@ class ServePortProbeScriptTest(unittest.TestCase):
         self.assertNotIn("harbor-port-probe", log_path.read_text().split("\n")[0].split(" -- ")[-1])
 
     def test_nonce_miss_confirms_foreign(self) -> None:
-        """应答方的 access log 不是我们的日志 → nonce 仲裁不过、FOREIGN。"""
+        """The responder's access log is not our log, so nonce arbitration fails: FOREIGN."""
         tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
         server_log = tmp / "other.log"
         our_log = tmp / "rank-0.log"
@@ -210,7 +215,7 @@ class ServePortProbeScriptTest(unittest.TestCase):
         self.assertIn("FOREIGN", proc.stdout)
 
 
-# 模拟 Ray Serve 的 access log:只记请求 ID 与匹配路由(固定 "/"),不记原始路径。
+# Imitates the Ray Serve access log: only the request ID and the matched route (a fixed "/"), never the original path.
 _ROUTE_ONLY_SERVER = """
 import sys
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -225,7 +230,7 @@ HTTPServer(("127.0.0.1", int(sys.argv[1])), H).serve_forever()
 
 
 class _FakeServeEnvironment:
-    """回放 exec 结果序列；记录上传与命令供断言。"""
+    """Replay a sequence of exec results; records uploads and commands for assertions."""
 
     def __init__(self, exec_results: list[ExecResult | Exception]) -> None:
         self.exec_results = list(exec_results)
@@ -247,7 +252,7 @@ _OWNED = ExecResult(
     stdout="OWNED port=8000 via=socket-table attempt=1", stderr="", return_code=0
 )
 _FOREIGN = ExecResult(
-    stdout="FOREIGN port=8000 nonce仲裁=nonce 请求失败（疑同宿主机其它 job）",
+    stdout="FOREIGN port=8000 nonce=request failed (likely a foreign job on the same host)",
     stderr="",
     return_code=3,
 )
@@ -257,7 +262,7 @@ _LOGGER = logging.getLogger(__name__)
 
 
 class AssertPortOwnedTest(unittest.IsolatedAsyncioTestCase):
-    """assert_port_owned 的通过/失败/瞬时抖动边界。"""
+    """The pass, fail, and transient-flake boundaries of assert_port_owned."""
 
     async def test_owned_passes_and_uploads_probe(self) -> None:
         environment = _FakeServeEnvironment([_OWNED])
@@ -267,7 +272,7 @@ class AssertPortOwnedTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             environment.uploads, ["/logs/verifier/serve_port_probe.py"]
         )
-        # nonce 仲裁参数必须透传到探针命令。
+        # The nonce arbitration arguments must reach the probe command.
         self.assertIn("serve_port_probe.py 8000", environment.commands[0])
         self.assertIn("--endpoint", environment.commands[0])
         self.assertIn("--log", environment.commands[0])
@@ -291,7 +296,7 @@ class AssertPortOwnedTest(unittest.IsolatedAsyncioTestCase):
 
 
 class VerifierWiringTest(unittest.TestCase):
-    """结构性锁定：归属校验必须接在就绪判定之后、打分之前,且带 endpoint。"""
+    """Structural lock: the ownership check runs after readiness and before scoring, with an endpoint."""
 
     def test_infer_probe_runs_after_health(self) -> None:
         source = inspect.getsource(InferVerifier._start_patched_service)
@@ -300,14 +305,15 @@ class VerifierWiringTest(unittest.TestCase):
             source.index("assert_port_owned"),
             source.rindex("_wait_for_health"),
         )
-        # nonce 仲裁依赖 endpoint;丢了它,表遍历漏行会重演 0902 误杀。
+        # Nonce arbitration depends on the endpoint; without it a dropped table row would again
+        # fail a healthy deployment.
         self.assertIn("endpoint=endpoint", source)
-        # 归属未知保留基础设施异常，不转成候选 reward=0。
+        # Unknown ownership stays an infrastructure error instead of a candidate reward of 0.
         self.assertIn("ServiceEndpointError", source)
 
 
     def test_probe_script_is_shipped(self) -> None:
-        """探针必须存在于可信 payload 清单(verifier_script 缺失即 fail loud)。"""
+        """The probe must exist in the trusted payload list (a missing verifier_script fails loud)."""
         self.assertTrue(
             patch_eval.verifier_script(patch_eval.PORT_PROBE_NAME).is_file()
         )

@@ -1,11 +1,12 @@
-"""verify/delivery/oci_layer.py 的 dummy OCI layer 往返测试。
+"""Round-trip tests of a dummy OCI layer through verify/delivery/oci_layer.py.
 
-参数：无。用 tarfile 生成符合 OCI layer.md 的 dummy 层(普通文件、目录、可执行位、
-符号链接、硬链接、whiteout、opaque),叠到临时 rootfs 上核对字节与元数据;并覆盖
-校验阶段的各类拒绝路径(禁止目录、绝对路径、`..`、设备、符号链接逃逸、根 opaque),
-且断言拒绝时 rootfs 未被写入。
+Arguments: none. tarfile builds a dummy layer that follows the OCI layer.md spec (regular file,
+directory, executable bit, symlink, hard link, whiteout, opaque) and applies it to a temporary
+rootfs to check bytes and metadata; the rejection paths of the validation stage are covered too
+(forbidden directory, absolute path, `..`, device, symlink escape, root opaque), and the rootfs
+is asserted untouched on every rejection.
 
-示例：
+Example:
   python3 -m unittest tests.test_oci_layer
 """
 
@@ -30,17 +31,17 @@ def load_module() -> ModuleType:
     spec = importlib.util.spec_from_file_location("oci_layer", SCRIPT)
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
-    sys.modules[spec.name] = module  # dataclass 解析注解需要模块已注册
+    sys.modules[spec.name] = module  # dataclass annotation resolution needs a registered module
     spec.loader.exec_module(module)
     return module
 
 
 def build_layer(path: Path, entries: list[tuple], mode: str = "w:gz") -> Path:
-    """按 (kind, name, payload) 序列生成 dummy layer。
+    """Build a dummy layer from a (kind, name, payload) sequence.
 
-    kind: file(payload=bytes 或 (bytes, mode))、dir、symlink(payload=目标)、
-          hardlink(payload=同层已出现的路径)、whiteout(name 为被删路径)、
-          opaque(name 为目录)、char(设备,用于负例)。
+    kind: file (payload=bytes or (bytes, mode)), dir, symlink (payload=target),
+          hardlink (payload=a path already present in the layer), whiteout (name is the
+          deleted path), opaque (name is a directory), char (a device, for negative cases).
     """
     with tarfile.open(path, mode) as tar:
         for kind, name, *rest in entries:
@@ -79,7 +80,7 @@ def build_layer(path: Path, entries: list[tuple], mode: str = "w:gz") -> Path:
 
 
 def snapshot(root: Path) -> dict[str, str]:
-    """rootfs 的可比较快照:路径 -> 类型/内容摘要。"""
+    """A comparable snapshot of the rootfs: path -> type and content digest."""
     result = {}
     for path in sorted(root.rglob("*")):
         rel = str(path.relative_to(root))
@@ -93,7 +94,7 @@ def snapshot(root: Path) -> dict[str, str]:
 
 
 class LowerRootfs(unittest.TestCase):
-    """每个用例一棵模拟基座 rootfs(等价于 serve pod 启动时的 /)。"""
+    """One imitated base rootfs per case (the equivalent of / when the serve pod starts)."""
 
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()
@@ -221,7 +222,7 @@ class ApplyDummyLayer(LowerRootfs):
         self.assertEqual((self.root / "opt/x").read_bytes(), b"x")
 
     def test_gnu_tar_root_dir_entry_is_noop(self) -> None:
-        # agent 最自然的打包姿势 `tar -czf submit_oci.tar.gz -C upper .` 会带 `./` 根条目。
+        # The most natural way for an agent to pack, `tar -czf submit_oci.tar.gz -C upper .`, adds a `./` root entry.
         upper = self.work / "upper"
         (upper / "sgl-workspace/sglang").mkdir(parents=True)
         (upper / "sgl-workspace/sglang/launch.sh").write_text("#!/bin/sh\n")
@@ -343,7 +344,7 @@ if __name__ == "__main__":
 
 
 class RealBuildahLayer(LowerRootfs):
-    """用 buildah 真实产出的层(tests/fixtures/oci)对拍:格式、whiteout、digest 口径。"""
+    """Compare against a layer really produced by buildah (tests/fixtures/oci): format, whiteout, digest."""
 
     FIXTURE = Path(__file__).resolve().parent / "fixtures/oci/buildah-whiteout-layer"
 
@@ -362,10 +363,12 @@ class RealBuildahLayer(LowerRootfs):
 
 
 class RegistryPublishedLayer(unittest.TestCase):
-    """a container registry 上真实推送/拉回的 sglang-pi05 示例层(含 whiteout + opaque + 符号链接 + 可执行位)。
+    """An example sglang-pi05 layer really pushed to and pulled back from a container registry
+    (with a whiteout, an opaque directory, a symlink, and an executable bit).
 
-    lower 按该层作用到的基座路径合成;E2E 对拍(与候选镜像 rootfs 逐字节一致)记录在
-    the original validation notes,这里固化 digest 口径与 whiteout/opaque 语义。
+    The lower tree is synthesized from the base paths the layer touches; the end-to-end comparison
+    (byte-identical to the candidate image rootfs) is recorded in the original validation notes,
+    while this test pins the digest definition and the whiteout/opaque semantics.
     """
 
     FIXTURE = Path(__file__).resolve().parent / "fixtures/oci/hub-sglang-pi05-demo-layer"

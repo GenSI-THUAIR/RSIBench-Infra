@@ -1,6 +1,8 @@
-"""窗口配置、单侧质量门和可信 staging/取证的定向回归，不连接 Merlin。
+"""Targeted regressions for the window configuration, the one-sided quality gate, and trusted staging and forensics.
 
-参数：无。示例：python -m unittest tests.test_infer_window_config
+No platform is contacted.
+
+Arguments: none. Example: python -m unittest tests.test_infer_window_config
 """
 from __future__ import annotations
 
@@ -28,7 +30,7 @@ MODULE = "verify.inference.infer_verifier"
 
 
 def payload():
-    """直接编译权威 YAML 到内存，避免依赖陈旧的根目录编译产物。"""
+    """Compile the authoritative YAML straight into memory, avoiding a dependency on stale compiled artifacts at the root."""
     cfg = load_yaml(ROOT / "tasks/infer-qwen3p8-27b/task.yaml")
     return json.loads(emit_verifier_config(_materialize(cfg)))
 
@@ -177,8 +179,8 @@ class WindowConfigTest(unittest.TestCase):
                 self.raw = copy.deepcopy(original)
                 self.raw["bench_serving"][key] = value
                 if key == "dataset_name":
-                    # arrival_mode 是 mooncake 专属字段,换数据集时一并移除,
-                    # 否则先撞上 arrival_mode 守卫,验不到这里要的后端/数据集守卫。
+                    # arrival_mode is a mooncake-only field and has to be removed together with the dataset,
+                    # or the arrival_mode guard fires first and the backend/dataset guard under test is never reached.
                     self.raw["bench_serving"].pop("arrival_mode", None)
                 with self.assertRaisesRegex(ValueError, "vllm/sglang/mooncake"):
                     self.load()

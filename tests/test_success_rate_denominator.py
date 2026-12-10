@@ -1,8 +1,8 @@
-"""verify/inference/clean_benchmark.py 里 request_success_rate 分母口径的测试。
+"""Tests for the request_success_rate denominator in verify/inference/clean_benchmark.py.
 
-参数：无。用合成 bench 配置与真实入库 trace 验证分母选取。
+Arguments: none. A synthetic bench config and a real stored trace validate the denominator choice.
 
-示例：
+Example:
   .venv/bin/python3 -m unittest tests.test_success_rate_denominator
 """
 
@@ -21,11 +21,11 @@ LLADA = REPO / "tasks/infer-llada2p1mini-16b/profile/agentic-trace-32k.jsonl"
 
 
 def _load_requested_count():
-    """加载 clean_benchmark 并取出 _requested_count。
+    """Load clean_benchmark and return _requested_count.
 
-    clean_benchmark.py 是上传到 pod 的平铺脚本,`import gpqa_eval` 这类同级
-    import 要求 平铺 payload 目录在 sys.path 上。测试自己补这一条,不要求调用方
-    (scripts/oracle_ci/oracle_ci.sh)带特殊 PYTHONPATH。
+    clean_benchmark.py is a flat script uploaded to the pod, so a sibling import such as
+    `import gpqa_eval` needs the flat payload directory on sys.path. The test adds that entry
+    itself instead of requiring the caller (scripts/oracle_ci/oracle_ci.sh) to set PYTHONPATH.
     """
     verifiers_dir = str(payload_dir())
     added = verifiers_dir not in sys.path
@@ -56,28 +56,28 @@ def bench(dataset: str, trace: Path | None, **extra) -> dict[str, object]:
 
 
 class SuccessRateDenominatorTest(unittest.TestCase):
-    """mooncake 回放的 num_prompts 只是上界,真实分母是 trace 行数。
+    """num_prompts of a mooncake replay is only an upper bound; the real denominator is the trace line count.
 
-    踩过:qwen3p8 的 193 条请求全部成功、llada21 的 140 条全部成功,却因为
-    算成 193/10000 与 140/10000 被 CI 判 FAIL,而两题的 baseline 恰恰是按
-    193/193 与 140/140 标定的。
+    Seen in practice: all 193 requests of qwen3p8 and all 140 requests of llada21 succeeded, yet
+    counting them as 193/10000 and 140/10000 made CI report FAIL even though both baselines were
+    calibrated as 193/193 and 140/140.
     """
 
     def test_mooncake_uses_trace_line_count(self) -> None:
         self.assertEqual(_requested_count(bench("mooncake", LLADA), 10000), 140)
 
     def test_num_prompts_still_caps_a_longer_trace(self) -> None:
-        """trace 比 num_prompts 长时只发前 num_prompts 条,分母随之收窄。"""
+        """A trace longer than num_prompts sends only the first num_prompts, so the denominator narrows."""
         self.assertEqual(_requested_count(bench("mooncake", LLADA), 20), 20)
 
     def test_non_mooncake_datasets_unaffected(self) -> None:
-        """random / random-ids 的 num_prompts 就是请求数,口径不得改变。"""
+        """For random and random-ids the request count is num_prompts, and that definition must not change."""
         for dataset in ("random", "random-ids", "image"):
             with self.subTest(dataset=dataset):
                 self.assertEqual(_requested_count(bench(dataset, None), 16), 16)
 
     def test_unreadable_trace_falls_back_to_num_prompts(self) -> None:
-        """trace 读不到时沿用旧口径,绝不凭空缩小分母把失败算成通过。"""
+        """An unreadable trace keeps the old definition; the denominator is never shrunk to turn failures into passes."""
         missing = Path("/nonexistent/never-written-trace.jsonl")
         self.assertEqual(_requested_count(bench("mooncake", missing), 10000), 10000)
         self.assertEqual(_requested_count(bench("mooncake", None), 10000), 10000)
@@ -97,14 +97,14 @@ class SuccessRateDenominatorTest(unittest.TestCase):
             self.assertEqual(_requested_count(bench("mooncake", trace), 10000), 3)
 
     def test_rate_reaches_one_for_a_fully_successful_replay(self) -> None:
-        """在役 trace 回归:140/140 与 202/202 必须算成 1.0。"""
+        """Regression on traces in service: 140/140 and 202/202 must both score 1.0."""
         for trace, completed in ((LLADA, 140),):
             with self.subTest(trace=trace.name):
                 denominator = _requested_count(bench("mooncake", trace), 10000)
                 self.assertEqual(completed / denominator, 1.0)
 
     def test_partial_failure_still_below_one(self) -> None:
-        """修正不得把真丢请求的跑法也算成通过。"""
+        """The fix must not score a run that really dropped requests as a pass."""
         denominator = _requested_count(bench("mooncake", LLADA), 10000)
         self.assertLess(120 / denominator, 1.0)
 

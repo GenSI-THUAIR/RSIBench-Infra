@@ -1,9 +1,9 @@
-"""verify.grading.grm 对 OCI layer 交付物的 judge 摘要测试。
+"""Tests for the judge summary that verify.grading.grm builds from an OCI layer deliverable.
 
-参数:无。生成一个含 whiteout 与 launch.sh 的 dummy layer,验证 _summarize_patch
-按 gzip 魔数分派到 layer 摘要:成员清单、whiteout 名、元数据与文本源码头部齐全。
+Arguments: none. A dummy layer containing a whiteout and launch.sh verifies that _summarize_patch
+dispatches on the gzip magic to the layer summary: member list, whiteout names, metadata, and the text source head.
 
-示例:
+Example:
   PYTHONPATH=. .venv/bin/python3 -m unittest tests.test_grm_layer_summary
 """
 

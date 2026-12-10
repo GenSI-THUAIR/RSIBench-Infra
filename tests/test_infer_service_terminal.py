@@ -1,6 +1,8 @@
-"""验证Serve/Benchmark的权威终态中止评测，暂态观察失败不伪报停止。
+"""Verify that an authoritative terminal state of serve or benchmark aborts the evaluation.
 
-示例：python3 -m pytest tests/test_infer_service_terminal.py；不申请平台资源。
+A transient observation failure must never report a false stop.
+
+Example: python3 -m pytest tests/test_infer_service_terminal.py; no platform resource is requested.
 """
 import unittest
 from types import SimpleNamespace
@@ -20,7 +22,7 @@ class InferServiceTerminalTest(unittest.IsolatedAsyncioTestCase):
         return verifier
 
     async def test_stopped_serve_does_not_poll_live_benchmark(self):
-        verifier = self.verifier(serve_reason='Merlin job serve entered terminal state STOPPED')
+        verifier = self.verifier(serve_reason='sandbox serve entered terminal state STOPPED')
         with self.assertRaisesRegex(RuntimeError, 'Benchmark aborted.*serve.*STOPPED'):
             await verifier._poll_benchmark_status()
         verifier.environment.exec.assert_not_awaited()

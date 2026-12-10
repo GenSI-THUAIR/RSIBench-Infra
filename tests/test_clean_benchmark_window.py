@@ -1,6 +1,6 @@
-"""固定窗口归一化及真实loopback SSE→idle→GSM链路；不使用NPU。
+"""Fixed-window normalization plus a real loopback SSE -> idle -> GSM chain; no accelerator is required.
 
-参数：无。示例：python -m unittest tests.test_clean_benchmark_window
+Arguments: none. Example: python -m unittest tests.test_clean_benchmark_window
 """
 from __future__ import annotations
 
@@ -168,7 +168,7 @@ class WindowHandler(BaseHTTPRequestHandler):
                              "usage": {"completion_tokens": 1}}
                     self.wfile.write(("data: " + json.dumps(event) + "\n\n").encode())
                     self.wfile.flush()
-                # 即使客户端截止，也保留一段后端收尾时间，验证gate确实等待idle。
+                # Keep some backend drain time even after the client deadline, to prove the gate really waits for idle.
                 time.sleep(.3)
             except (BrokenPipeError, ConnectionResetError):
                 pass

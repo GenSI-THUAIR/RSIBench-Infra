@@ -1,4 +1,4 @@
-"""核验锁定的官方发行包未被本仓修改；python3 -m unittest tests.test_upstream_dependencies。"""
+"""Check that the pinned official distributions were not modified here; python3 -m unittest tests.test_upstream_dependencies."""
 import base64
 import hashlib
 import inspect

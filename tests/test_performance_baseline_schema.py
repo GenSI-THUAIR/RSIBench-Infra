@@ -1,6 +1,6 @@
-"""验证基线单位、方向、训练换算及编译前拒绝，不运行模型。
+"""Verify baseline units, direction, training conversion, and pre-compilation rejection; no model is run.
 
-示例：PYTHONPATH=. .venv/bin/python3 -m unittest tests.test_performance_baseline_schema
+Example: PYTHONPATH=. .venv/bin/python3 -m unittest tests.test_performance_baseline_schema
 """
 import contextlib
 import copy

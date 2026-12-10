@@ -1,6 +1,6 @@
-"""真实子进程验证 CLI judge 重试；模型判分和聚合仍走官方 Reward Kit。
+"""Verify the CLI judge retry in a real subprocess; model grading and aggregation still run through the official Reward Kit.
 
-示例：PYTHONPATH=. .venv/bin/python3 -m unittest tests.test_rewardkit_runtime
+Example: PYTHONPATH=. .venv/bin/python3 -m unittest tests.test_rewardkit_runtime
 """
 import asyncio
 import json

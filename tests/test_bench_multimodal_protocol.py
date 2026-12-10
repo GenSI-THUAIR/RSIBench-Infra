@@ -1,7 +1,7 @@
-"""native 图文模板的 processor 桩与真实 loopback 请求体回归，不加载模型。
+"""Processor stub for the native image-text template plus a real loopback request-body regression; no model is loaded.
 
-参数：无。32 请求/并发 8/输出预算 256；只证明传输契约，不证明视觉塔实际参与。
-示例：PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests -p test_bench_multimodal_protocol.py
+Arguments: none. 32 requests, concurrency 8, output budget 256; proves the transport contract only, not that the vision tower ran.
+Example: PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests -p test_bench_multimodal_protocol.py
 """
 
 from __future__ import annotations
@@ -31,8 +31,8 @@ spec = importlib.util.spec_from_file_location("mm_bench_adapter", ADAPTER)
 adapter = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(adapter)
 
-# 保留 R1 镜像 create_mm_data_row 的计数与 raw/template 选择结构；省略无关模型兜底。
-# 图像对象及 data URI 都是桩，不将 loopback 成功冒充 JPEG/视觉模型正确性验证。
+# Keeps the counting and raw/template selection structure of create_mm_data_row from the R1 image; unrelated model fallbacks are omitted.
+# The image objects and data URIs are stubs, so a successful loopback is not passed off as JPEG or vision-model correctness.
 ROW_SOURCE = '''\
 from __future__ import annotations
 from dataclasses import dataclass
@@ -81,7 +81,7 @@ def create_mm_data_row(text_prompt, images, images_base64, output_len, processor
 
 
 class ProcessorStub:
-    """记录未展开模板；仅计数时模拟每图 2042 个视觉 token，不修改发送字符串。"""
+    """Record the unexpanded template; for counting only, each image is 2042 vision tokens and the sent string is unchanged."""
 
     image_token = "<|vision_start|><|image_pad|><|vision_end|>"
 
@@ -107,7 +107,7 @@ class ProcessorStub:
 
 
 def load_rows(*, corrected=True):
-    """编译 fixture，实际调用 adapter 修正，并保留 dataclass 的模块注册语义。"""
+    """Compile the fixture, really call the adapter fix-ups, and keep the module registration semantics of the dataclass."""
     with tempfile.TemporaryDirectory(prefix="mm-protocol-", dir=REPO / ".agents/workdir") as temp:
         script = Path(temp) / "bench.py"
         script.write_text(ROW_SOURCE)
@@ -120,7 +120,7 @@ def load_rows(*, corrected=True):
 
 
 def make_row(module, processor, *, backend="sglang", image_count=1, text="raw text"):
-    """用可辨别的附件桩构建 row；不生成或变更真实 benchmark 的图片。"""
+    """Build a row with distinguishable attachment stubs; no real benchmark image is produced or modified."""
     images = [object() for _ in range(image_count)]
     data = [f"data:image/jpeg;base64,fixture-{index}" for index in range(image_count)]
     return module.create_mm_data_row(text, images, data, 256, processor, backend)
@@ -213,7 +213,7 @@ if __name__ == "__main__":
 
 class MultimodalLoopbackTest(unittest.IsolatedAsyncioTestCase):
     async def test_32_native_requests_send_counted_unexpanded_template(self):
-        """真实 HTTP/SSE，processor/图像用桩；不证明真实服务已执行视觉推理。"""
+        """Real HTTP/SSE with a stubbed processor and images; this does not prove the real service ran vision inference."""
         bench = load_benchmark()
         module = load_rows()
         processors = [ProcessorStub() for _ in range(32)]

@@ -1,4 +1,4 @@
-"""公开源码扫描、无历史导出及完整 Modal 题面的真实本地验证。"""
+"""Real local verification of the public source scan, the history-free export, and the complete Modal task statement."""
 import io
 import gzip
 import hashlib

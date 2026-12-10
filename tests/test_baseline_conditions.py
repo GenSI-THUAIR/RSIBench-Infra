@@ -1,7 +1,9 @@
-"""验证基线随测量条件变化失效，源码、说明和工具路径变化不触发重新标定。
+"""Verify that a baseline is voided by a change of measurement conditions.
 
-参数：无。示例：python3 -m pytest tests/test_baseline_conditions.py。
-使用真实两题配置及生成器；不申请远端资源、不改写任务包。
+Source, documentation, and tool path changes must not trigger recalibration.
+
+Arguments: none. Example: python3 -m pytest tests/test_baseline_conditions.py.
+Uses the real configs and generators of two tasks; no remote resource is requested and no task bundle is rewritten.
 """
 from copy import deepcopy
 import json
@@ -20,7 +22,8 @@ TASK = ROOT / "tasks/infer-qwen3p8-27b"
 
 def generated():
     job=yaml.safe_load((ROOT/'configs/harbor-modal.yaml').read_text())
-    # 这些测试验证历史标定本身的严格匹配，显式重建当时的资源条件。
+    # These tests verify the strict matching of a historical calibration itself,
+    # so the resource conditions of that time are rebuilt explicitly.
     recorded=json.loads((TASK/'runtimes/modal-baseline.json').read_text())['performance_baseline']['baseline_conditions']['resources']
     for phase in ('agent','benchmark','serve'):
         target=job['runtime']['resources'][phase]
@@ -143,7 +146,7 @@ def test_explicit_resource_reuse_preserves_old_baseline_and_checks_workload():
     with pytest.raises(ValueError,match='Unknown baseline_policy'):
         check_baseline_policy(original,current,'ignore-everything')
     changed=deepcopy(current)
-    changed['resources']['backend']='merlin'
+    changed['resources']['backend']='another-platform'
     with pytest.raises(ValueError,match='cannot cross platforms'):
         check_baseline_policy(original,changed,'reuse_resources')
 

@@ -1,7 +1,7 @@
-"""用 mock 推理服务和 stub bench_serving 端到端运行共享 clean_benchmark。
+"""Run the shared clean_benchmark end to end with a mock inference service and a stub bench_serving.
 
-参数：无。
-示例：python3 -m unittest tests.test_clean_benchmark_e2e
+Arguments: none.
+Example: python3 -m unittest tests.test_clean_benchmark_e2e
 """
 
 from __future__ import annotations
@@ -34,9 +34,10 @@ INFER_VERIFIER = "verify.inference.infer_verifier:InferVerifier"
 
 
 def discover_task_tests() -> dict[str, tuple[Path, Path]]:
-    """自动覆盖所有走 clean_benchmark 的 verifier-config，不耦合具体 task 名称。
+    """Cover every verifier-config that runs clean_benchmark without hard-coding task names.
 
-    使用五题当前生成的评测配置，覆盖文本、视觉及视频分派。
+    Uses the evaluation configs compiled for the five tasks today, covering the text, vision,
+    and video dispatches.
     """
     discovered = {}
     config_paths = (REPO_ROOT / "tasks").glob("*/tests/verifier-config.json")
@@ -50,7 +51,8 @@ def discover_task_tests() -> dict[str, tuple[Path, Path]]:
         elif kind == "gpqa-diamond-openai-chat":
             data = REPO_ROOT / "datasets/gate/gpqa_diamond.jsonl"
         elif kind == "longbench-v2-openai-chat":
-            # 冻结档位 jsonl 只在 HDFS;本地用 40 题 mini fixture 走同一 evaluator。
+            # The frozen full-size jsonl is not redistributed; locally a 40-question mini
+            # fixture runs through the same evaluator.
             data = LONGBENCH_MINI
         else:
             data = DATA_PATH
@@ -61,7 +63,7 @@ def discover_task_tests() -> dict[str, tuple[Path, Path]]:
 TASK_TESTS = discover_task_tests()
 
 STUB_BENCH = '''\
-"""stub run_official_bench:记录 argv/env 并写出固定的 bench_serving 结果。"""
+"""Stub run_official_bench: records argv and env, then writes a fixed bench_serving result."""
 import json
 import os
 import sys
@@ -93,7 +95,7 @@ output_file.write_text(
 '''
 
 STUB_WINDOW = '''\
-"""只用于配置分派测试：固定窗口产物；真实SSE/时钟由独立loopback测试覆盖。"""
+"""Config dispatch only: fixed window artifacts; real SSE and clocks are covered by loopback tests."""
 import json
 from pathlib import Path
 
@@ -124,7 +126,7 @@ def wait_for_idle(endpoint, evidence_path, *, expected_engines, timeout_sec=180,
 '''
 
 STUB_VIDEO = '''\
-"""stub video_eval:不依赖 FFmpeg/LPIPS，写出固定的可信汇总。"""
+"""Stub video_eval: writes a fixed trusted summary without FFmpeg or LPIPS."""
 import json
 from pathlib import Path
 
@@ -206,11 +208,11 @@ def run(config, endpoint, out):
 
 
 class MockServiceHandler(BaseHTTPRequestHandler):
-    """返回请求中最后一道 GSM8K 问题的标准答案。
+    """Return the reference answer of the last GSM8K question in the request.
 
-    同时模拟两种被测服务 API:SGLang 原生 /generate(sglang_generate)和
-    OpenAI 兼容 /v1/chat/completions(openai_chat)。官方答案自带
-    '#### <number>' 结尾,两种提取路径都能命中。
+    Imitates both service APIs under test: the native SGLang /generate (sglang_generate) and
+    the OpenAI-compatible /v1/chat/completions (openai_chat). The reference answers end with
+    '#### <number>', so both extraction paths match.
     """
 
     answers: ClassVar[dict[str, str]] = {
@@ -241,18 +243,18 @@ class MockServiceHandler(BaseHTTPRequestHandler):
     }
 
     def do_GET(self) -> None:
-        """模拟 health 接口。"""
+        """Imitate the health endpoint."""
         self.send_response(200 if self.path == "/health" else 404)
         self.end_headers()
 
     def do_POST(self) -> None:
-        """按请求路径模拟 /generate、/v1/chat/completions 。"""
+        """Imitate /generate and /v1/chat/completions by request path."""
         length = int(self.headers["Content-Length"])
         request = json.loads(self.rfile.read(length))
         if self.path == "/v1/chat/completions":
             content = request["messages"][-1]["content"]
             if isinstance(content, list):
-                # mmmu-openai-chat:图片 + 文本内容块,按题干前缀查答案字母
+                # mmmu-openai-chat: image plus text content blocks, answer letter keyed by the question prefix
                 text = next(
                     part["text"] for part in content if part.get("type") == "text"
                 )
@@ -261,14 +263,14 @@ class MockServiceHandler(BaseHTTPRequestHandler):
             elif content in self.answers:
                 reply = self.answers[content]
             elif content.startswith("Please read the following text"):
-                # longbench-v2-openai-chat:官方 0shot 版式,题干跟在固定问句之后
+                # longbench-v2-openai-chat: the official 0-shot layout, question after a fixed prompt
                 question = content.split(
                     "What is the correct answer to this question: ", 1
                 )[1].split("\n", 1)[0]
                 reply = f"The correct answer is ({self.longbench_answers[question]})"
             else:
-                # gpqa-diamond-openai-chat:simple-evals 版式,题干位于指令段
-                # 与选项块之间
+                # gpqa-diamond-openai-chat: the simple-evals layout, question between the
+                # instruction block and the option block
                 question = content.split("\n\n", 1)[1].rsplit("\n\nA) ", 1)[0]
                 reply = f"Answer: {self.gpqa_answers[question]}"
             payload = {
@@ -291,21 +293,21 @@ class MockServiceHandler(BaseHTTPRequestHandler):
         self.wfile.write(response)
 
     def log_message(self, format: str, *args: object) -> None:
-        """关闭 mock HTTP server 的逐请求日志。"""
+        """Silence the per-request log of the mock HTTP server."""
         return
 
 
 class Ipv6ThreadingHttpServer(ThreadingHTTPServer):
-    """在 IPv6 loopback 上运行 mock HTTP 服务。"""
+    """Run the mock HTTP service on the IPv6 loopback."""
 
     address_family = socket.AF_INET6
-    # evaluator 以 64 并发无重试直连;默认 backlog(5)偶发拒绝连接,
-    # 造成 suite 约 1/6 概率 flaky。
+    # The evaluator connects directly with 64 concurrent requests and no retry; the default
+    # backlog (5) occasionally refuses a connection and made the suite flaky about 1 run in 6.
     request_queue_size = 128
 
 
 def make_mock_server() -> tuple[ThreadingHTTPServer, str]:
-    """优先使用 IPv6，sandbox 禁止时退回本地 IPv4 mock endpoint。"""
+    """Prefer IPv6 and fall back to a local IPv4 mock endpoint when the sandbox forbids it."""
     try:
         server = Ipv6ThreadingHttpServer(("::1", 0), MockServiceHandler)
     except OSError:
@@ -321,10 +323,10 @@ def make_mock_server() -> tuple[ThreadingHTTPServer, str]:
 
 
 class CleanBenchmarkE2eTest(unittest.TestCase):
-    """clean_benchmark 在每道 task 的 config 下产出可直接进 reward 的汇总。"""
+    """clean_benchmark produces a directly scoreable summary under every task config."""
 
     def test_summary_feeds_build_rewards(self) -> None:
-        """GSM8K 走 mock 服务、bench 走 stub,汇总喂给 _build_rewards。"""
+        """GSM8K runs against the mock service and the bench against the stub; the summary feeds _build_rewards."""
         server, endpoint = make_mock_server()
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
@@ -408,8 +410,8 @@ class CleanBenchmarkE2eTest(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
             if raw_config.get("agentic_rollout"):
-                # rollout reward 模式:Benchmark Job 只出可信 gate,
-                # 性能与正确性由 verifier host 侧 rollout 给出(单测另行覆盖)。
+                # rollout reward mode: the benchmark job only emits the trusted gate, while
+                # performance and correctness come from the verifier-side rollout (covered separately).
                 summary = json.loads(
                     (output_dir / "benchmark-summary.json").read_text()
                 )
@@ -474,7 +476,7 @@ class CleanBenchmarkE2eTest(unittest.TestCase):
         workdir: Path,
         config: VerifierConfig,
     ) -> None:
-        """video-reference 分支走 stub evaluator 并产出可打分 artifact。"""
+        """The video-reference branch runs the stub evaluator and produces a scoreable artifact."""
         output_dir = workdir / "out"
         result = subprocess.run(
             [
@@ -512,7 +514,7 @@ class CleanBenchmarkE2eTest(unittest.TestCase):
         workdir: Path,
         config: VerifierConfig,
     ) -> None:
-        """tts-c1-wer 分支走 stub evaluator 并产出可打分 artifact。"""
+        """The tts-c1-wer branch runs the stub evaluator and produces a scoreable artifact."""
         output_dir = workdir / "out"
         result = subprocess.run(
             [
@@ -548,7 +550,7 @@ if __name__ == "__main__":
 
 
 class DeploymentFailureRewardTest(unittest.TestCase):
-    """部署失败按协议判 0(deploy_success=0),不是裸异常。"""
+    """A failed deployment scores 0 by protocol (deploy_success=0) instead of raising a bare error."""
 
     def test_deployment_failed_maps_to_zero_reward(self) -> None:
         from verify.inference.infer_verifier import (
@@ -556,14 +558,14 @@ class DeploymentFailureRewardTest(unittest.TestCase):
             _deployment_failure_rewards,
         )
 
-        exc = DeploymentFailed("服务进程启动失败：rank-0 rc=1")
+        exc = DeploymentFailed("service process failed to start: rank-0 rc=1")
         self.assertIsInstance(exc, RuntimeError)
         rewards = _deployment_failure_rewards(exc)
         self.assertEqual(rewards, {"reward": 0.0, "deploy_success": 0})
 
 
 class RolloutRewardTest(unittest.TestCase):
-    """online rollout 模式的 reward 合成。"""
+    """Reward synthesis of the online rollout mode."""
 
     def _verdict(self, solved, tput):
         return {"solved": solved, "n_tasks": 12,

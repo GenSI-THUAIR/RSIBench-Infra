@@ -19,9 +19,13 @@ Check groups:
   configs  Every Harbor run configuration points at tracked task directories, importable
            environment and verifier modules, and a relative jobs directory.
   canary   The contamination canary stays in the documents and in all compiled instructions.
+  language Every tracked text file keeps the English-only rule of CONTRIBUTING.md: no CJK or
+           fullwidth characters outside the exemptions documented in NON_ENGLISH_EXEMPTIONS or a
+           line carrying a `non-english-ok: <reason>` marker. Exemptions that no longer cover any
+           file are reported too, so the allowlist shrinks as translations land.
 
 Arguments:
-  --only  Run a single check group (links, paths, tasks, configs, canary); default runs all.
+  --only  Run a single check group (links, paths, tasks, configs, canary, language); default runs all.
 
 Problems are printed one per line as `<path>[:<line>]: <description>` and the exit code is 1 when
 any group reports a problem, so continuous integration and the contributor checklist can gate on it.
@@ -30,6 +34,7 @@ Example: python scripts/release/check_repo_health.py
 from __future__ import annotations
 
 import argparse
+import fnmatch
 import hashlib
 import json
 from pathlib import Path, PurePosixPath
@@ -62,6 +67,20 @@ DOCUMENTED_PATH = re.compile(
 )
 TASK_YAML = re.compile(r"tasks/([^/]+)/task\.yaml$")
 RUN_CONFIG = re.compile(r"configs/harbor-[\w.-]+\.ya?ml$")
+# CJK punctuation, ideographs, compatibility ideographs, and fullwidth forms. Latin-1 punctuation
+# such as an em dash stays allowed, so prose and author names in the documents are untouched.
+NON_ENGLISH = re.compile("[\u3000-\u303f\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uff00-\uffef]")
+NON_ENGLISH_ESCAPE = "non-english-ok:"
+NON_ENGLISH_EXEMPTIONS = {
+    "tasks/*/environment/launch.sh": "byte-frozen baseline protocol (assets/lite-protocol-sha256.json)",
+    "tasks/*/solution/solve.sh": "byte-frozen delivery protocol (assets/lite-protocol-sha256.json)",
+    "tasks/*/runtimes/*.json": "recorded calibration evidence with frozen digests",
+    "tasks/*/runtimes/baseline-history/*.json": "recorded calibration evidence with frozen digests",
+    "tasks/infer-museglimmer-30b/task.yaml": "published task statement compiled into instruction.md",
+    "tasks/*/prepare/*.py": "offline preparation tooling, translation pending",
+    "tasks/*/prepare/images/*/install.sh": "offline image recipes, translation pending",
+    "tasks/*/profile/*.py": "profiling asset mirrored on the public data volume, translation pending",
+}
 
 
 def anchor_slug(title: str) -> str:
@@ -452,12 +471,66 @@ def check_canary(repo: Repo) -> list[str]:
     return problems
 
 
+def path_matches(pattern: str, name: str) -> bool:
+    """Return whether a repository path matches a glob whose `*` never crosses a path separator."""
+    expected, actual = pattern.split("/"), name.split("/")
+    return len(expected) == len(actual) and all(
+        fnmatch.fnmatchcase(part, spec) for spec, part in zip(expected, actual))
+
+
+def non_english_exemption(name: str, exemptions: dict[str, str]) -> str | None:
+    """Return the exemption pattern covering a path, or None when the English-only rule applies."""
+    return next((pattern for pattern in exemptions if path_matches(pattern, name)), None)
+
+
+def tracked_text_lines(repo: Repo, name: str) -> list[str] | None:
+    """Return the decoded lines of a tracked file, or None when it is binary or unreadable."""
+    try:
+        raw = repo.read_bytes(name)
+    except OSError:
+        return None
+    if b"\0" in raw:
+        return None
+    try:
+        return raw.decode().splitlines()
+    except UnicodeDecodeError:
+        return None
+
+
+def check_language(repo: Repo, exemptions: dict[str, str] | None = None) -> list[str]:
+    """Report tracked text lines that keep non-English characters outside the exemptions."""
+    exemptions = NON_ENGLISH_EXEMPTIONS if exemptions is None else exemptions
+    problems: list[str] = []
+    covered: set[str] = set()
+    for name in sorted(repo.tracked):
+        lines = tracked_text_lines(repo, name)
+        if lines is None:
+            continue
+        numbers = [number for number, line in enumerate(lines, start=1)
+                   if NON_ENGLISH.search(line) and NON_ENGLISH_ESCAPE not in line]
+        if not numbers:
+            continue
+        pattern = non_english_exemption(name, exemptions)
+        if pattern is None:
+            problems.extend(
+                f"{name}:{number}: non-English text outside the documented exemptions; translate it"
+                f" or mark the line with '{NON_ENGLISH_ESCAPE} <reason>'" for number in numbers)
+        else:
+            covered.add(pattern)
+    problems.extend(
+        f"scripts/release/check_repo_health.py: non-English exemption '{pattern}' no longer covers"
+        " any tracked file; remove it from NON_ENGLISH_EXEMPTIONS"
+        for pattern in sorted(set(exemptions) - covered))
+    return problems
+
+
 CHECKS = {
     "links": check_links,
     "paths": check_documented_paths,
     "tasks": check_tasks,
     "configs": check_run_configs,
     "canary": check_canary,
+    "language": check_language,
 }
 
 
