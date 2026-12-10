@@ -188,8 +188,8 @@ Each directory below carries a guide describing what it owns and where its contr
 | [`harbor_envs/`](harbor_envs/README.md) | Modal execution and lifecycle helpers |
 | [`verify/`](verify/README.md) | Trusted deployment, quality checks, measurement, and grading |
 | [`scripts/`](scripts/README.md) | Execution, preparation, calibration, analysis, and release tools |
-| `docs/evidence/sol/` | Numerical SOL results and reproducible calculation inputs |
-| `tests/` | Protocol, execution, scoring, and release checks |
+| [`docs/evidence/sol/`](docs/evidence/sol/README.md) | Numerical SOL results and reproducible calculation inputs |
+| [`tests/`](tests/README.md) | Protocol, execution, scoring, and release checks |
 
 Audit a checkout offline — documentation links, quoted paths, task contracts, run configurations,
 and the contamination canary — without cloud credentials or a GPU:

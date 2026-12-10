@@ -26,6 +26,9 @@ python scripts/release/export_source.py
 python scripts/release/check_repo_health.py
 ```
 
+[tests/README.md](tests/README.md) maps the suite to its areas and explains how to run one module or
+one topic, which fixtures are committed, and which cases skip when an optional dependency is absent.
+
 The health check is the fastest way to catch documentation and contract rot: it resolves every
 relative documentation link, anchor, and quoted repository path, and re-reads each task contract for
 pinned digests, public mount prefixes, a positive baseline denominator, and an intact contamination

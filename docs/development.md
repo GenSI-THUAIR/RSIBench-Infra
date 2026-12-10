@@ -31,6 +31,8 @@ directory you are about to change before changing it:
 | [scripts/README.md](../scripts/README.md) | Run, preparation, calibration, analysis, and release entry points |
 | [verify/README.md](../verify/README.md) | The trusted verifier: deployment, gates, measurement, and grading |
 | [harbor_envs/README.md](../harbor_envs/README.md) | Modal execution, lifecycle, and trajectory collection |
+| [tests/README.md](../tests/README.md) | The offline check suite: areas, selectors, fixtures, and optional requirements |
+| [docs/evidence/sol/README.md](evidence/sol/README.md) | Analytical SOL inputs and receipts, and what binds them to the scorer |
 
 `tests/test_directory_readmes.py` keeps the guides honest: it fails when a documented module,
 script, or run configuration is missing from its guide, or when a guide lists one that no longer

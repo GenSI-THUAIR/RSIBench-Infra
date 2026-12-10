@@ -55,9 +55,9 @@ Its analytical totals are 89.257349 seconds on H20 and 54.350958 seconds on H200
 
 ## Reproduce
 
-The [numerical inputs](evidence/sol/) include model geometry, hardware models,
-anonymous workload aggregates, and source hashes. They contain no prompts or
-private runtime locations. H20 control costs are reproduced before reporting
+The [numerical inputs](evidence/sol/README.md) include model geometry, hardware
+models, anonymous workload aggregates, and source hashes. They contain no prompts
+or private runtime locations. H20 control costs are reproduced before reporting
 H200 results.
 
 For LLaDA, Python and PyYAML suffice to evaluate retained operator budgets and

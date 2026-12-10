@@ -1,0 +1,90 @@
+# Test suite
+
+Every check in this directory runs offline on a CPU: no GPU, no cloud credentials, no model or
+dataset download, and no network traffic beyond the loopback interface. A check that needs an
+inference service starts a local stub, and a check that needs a platform job starts a local double.
+The suite is the first gate of the [contributor checklist](../CONTRIBUTING.md#local-validation-checklist).
+
+```bash
+python -m pytest tests -q                       # the whole suite
+python -m pytest tests/test_repo_health.py -q   # one module
+python -m pytest tests -q -k "window or serve"  # one topic
+python -m pytest tests -q -rs                   # also report what this environment skipped
+python -m unittest tests.test_upstream_dependencies  # one unittest module without pytest
+```
+
+`conftest.py` compiles every `tasks/*/task.yaml` before collection, so the modules that read
+`task.toml`, `instruction.md`, or `tests/verifier-config.json` see fresh artifacts and a plain
+`python -m pytest tests` needs no preceding build step. It also creates `.agents/workdir`, the
+scratch directory the launcher doubles expect. Everything else a check writes goes to a temporary
+directory.
+
+Both frameworks are in use: pytest functions and `unittest.TestCase` or
+`unittest.IsolatedAsyncioTestCase` classes, several of which report per-case `subTest` results. Both
+run under `python -m pytest`.
+
+## Areas
+
+| Area | What the checks hold in place | Modules |
+| --- | --- | --- |
+| Task contracts and compilation | `task.yaml` loads strictly, the Lite and extended task selections compile, a run configuration merges without widening resources, and a baseline is registered or voided on its recorded conditions | `test_open_lite_tasks.py`, `test_h20_open_tasks.py`, `test_run_config.py`, `test_modal_local_mode.py`, `test_performance_baseline_schema.py`, `test_baseline_conditions.py`, `test_harbor_baseline.py`, `test_modal_video_calibration.py` |
+| SOL references and scoring | Analytical references stay bound to their evidence, hardware, and baseline; speedup, reward, and `sol_score` recompute from a recorded result; a non-finite throughput is rejected | `test_sol_presets.py`, `test_sol_score.py`, `test_llada_routing_sol.py`, `test_audit_sol.py`, `test_infer_reward_values.py` |
+| Layer delivery and service deployment | The agent OCI layer is packed, applied, and audited; the trusted controller starts, probes, and fails fast on an exited service; Ray stays inside its boundaries; phase budgets and terminal states abort the evaluation | `test_oci_layer.py`, `test_solve_oci_packing.py`, `test_evaluation_baseline.py`, `test_trusted_bundle.py`, `test_serve_controller_oci.py`, `test_serve_controller_oracle.py`, `test_serve_controller_env.py`, `test_serve_port_probe.py`, `test_serve_liveness.py`, `test_serve_failfast.py`, `test_ray_isolation_boundaries.py`, `test_verifier_phases.py`, `test_infer_service_terminal.py`, `test_infer_benchmark_launch.py`, `test_runtime_payload_paths.py` |
+| Measurement protocol | The fixed measurement window, token and request accounting, the success-rate denominator, and the retry behaviour that together decide a reported throughput | `test_fixed_window_benchmark.py`, `test_clean_benchmark_e2e.py`, `test_clean_benchmark_window.py`, `test_bench_generation_accounting.py`, `test_bench_multimodal_protocol.py`, `test_success_rate_denominator.py`, `test_infer_window_config.py`, `test_runtime_infer_modes.py`, `test_retry.py` |
+| Correctness gates and grading | The text, video, service-identity, and GRM gates, including the rubric contract, the judge runtime, and the evidence a gate transfers back | `test_gsm8k_eval.py`, `test_gsm8k_smoke_questions.py`, `test_longbench_gate_eval.py`, `test_grm_gate.py`, `test_grm_layer_summary.py`, `test_grm_model_metadata.py`, `test_rewardkit_runtime.py`, `test_video_eval.py`, `test_video_evidence_transfer.py`, `test_service_identity.py` |
+| Execution environment and trajectories | The platform lifecycle and read-only mounts, agent trajectory collection and conversion to ATIF, the broken-pipe exit tolerance, and the integrity of the pinned upstream distributions | `test_modal_mlplatform.py`, `test_mlplatform_trajectory_scope.py`, `test_trajectory_collectors.py`, `test_agent_trajectory_collectors.py`, `test_trajectory_chunked_transfer.py`, `test_trajectory_archive_race.py`, `test_agent_exit_tolerance.py`, `test_upstream_dependencies.py` |
+| Standalone evaluation, packaging, and task tooling | The standalone bundle and its per-pod multi-node evaluator, the Harbor Hub dataset packager, the released verifier sources, and the per-task preparation and profiling tools | `test_standalone_bundle.py`, `test_standalone_multinode.py`, `test_standalone_boundaries.py`, `test_harbor_dataset.py`, `test_verify_resources.py`, `test_task_prepare_tooling.py` |
+| Repository hygiene | The public source scan, the offline health check, the directory guides, and the community metadata | `test_public_release.py`, `test_repo_health.py`, `test_directory_readmes.py`, `test_community_metadata.py` |
+
+`tests/test_directory_readmes.py` compares this table with the tracked modules, so a new module
+needs a row entry and a removed one must leave the table.
+
+## Fixtures
+
+Committed fixtures are small, public-safe, and read-only. Larger inputs — OCI layers, traces, job
+directories — are synthesized per test into a temporary directory.
+
+| Fixture | Contents | Read by |
+| --- | --- | --- |
+| `tests/fixtures/longbench-mini.jsonl` | A reduced LongBench sample for the gate replay | `tests/test_clean_benchmark_e2e.py` |
+| `tests/fixtures/mmmu-mini.jsonl` | A reduced multimodal sample with inline images | `tests/test_clean_benchmark_e2e.py` |
+| `tests/fixtures/oci/buildah-whiteout-layer.tar.gz` | A real buildah layer that deletes a file, so whiteout handling is checked against a produced archive rather than a hand-written one | `tests/test_oci_layer.py` |
+| `tests/fixtures/oci/buildah-whiteout-layer.json` | The recorded media type, descriptor digest, diff ID, and size of that layer | `tests/test_oci_layer.py` |
+| `tests/fixtures/oci/hub-sglang-pi05-demo-layer.tar.gz` | A frozen delivery layer of a served demo image | `tests/test_oci_layer.py` |
+| `tests/fixtures/oci/hub-sglang-pi05-demo-layer.json` | The recorded identity of that layer | `tests/test_oci_layer.py` |
+
+## Optional requirements
+
+No module fails because an optional dependency is absent; the affected cases skip with a reason that
+`-rs` prints. The default development environment (`uv sync --frozen --extra modal`) satisfies every
+import below except PyAV.
+
+| Module | Optional requirement | Effect when absent |
+| --- | --- | --- |
+| `tests/test_modal_mlplatform.py` | The `modal` extra | The whole module skips |
+| `tests/test_runtime_infer_modes.py` | `python_socks`, from the `modal` extra | The proxied-mode cases skip |
+| `tests/test_video_eval.py` | `numpy` and PyAV | The array and container cases skip separately |
+| `tests/test_grm_gate.py` | `rewardkit` | The rubric-parser case skips; the gate logic still runs |
+| `tests/test_grm_model_metadata.py` | A non-empty ATIF file in `GRM_TEST_ATIF_PATH` | The extra trimming case skips; the committed fixture case always runs |
+| `tests/test_solve_oci_packing.py` | Passwordless `sudo` | The real packing and collect case skips |
+| `tests/test_fixed_window_benchmark.py` | `FIXED_WINDOW_GOLDEN_MANIFEST`, `FIXED_WINDOW_GOLDEN_VOCAB`, and `FIXED_WINDOW_GOLDEN_TRACE` | The offline golden export case skips; providing only some of the three is an error |
+| `tests/test_clean_benchmark_window.py`, `tests/test_h20_open_tasks.py` | A usable IPv4 or IPv6 loopback | The affected probe cases skip |
+
+## Contract boundaries
+
+- A check stays offline. No cloud API call, no registry pull, no model or dataset download, and no
+  outbound socket: services and platform jobs are replaced by local stubs bound to the loopback
+  interface.
+- A check never mutates tracked task sources. The generated per-task artifacts that `conftest.py`
+  compiles are the only writes inside `tasks/`, and they are ignored by Git.
+- New or changed executable logic arrives with a targeted check in the matching area, and the
+  reverse direction is verified too: a deliberately broken input must fail the new check.
+- Workload identity, model precision, calibrated thresholds, and baseline denominators are asserted,
+  not relaxed. A check that needs a cheaper workload builds its own fixture instead of weakening a
+  task contract.
+- Everything here is English, including comments and skip reasons; the `language` group of
+  `scripts/release/check_repo_health.py` enforces it.
+
+See [Development](../docs/development.md) and [CONTRIBUTING.md](../CONTRIBUTING.md) for the
+surrounding workflow, and [verify/README.md](../verify/README.md) for the verifier most of these
+checks cover.

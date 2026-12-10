@@ -63,7 +63,9 @@ EXTERNAL_LINK = ("http://", "https://", "mailto:", "tel:")
 LINK = re.compile(r"\]\(\s*([^)\s]*)(?:\s+\"[^\"]*\")?\s*\)")
 DOCUMENTED_PATH = re.compile(
     r"(?<![\w./-])((?:assets|configs|datasets|docs|harbor_envs|schemas|scripts|tasks|tests|verify)"
-    r"/[\w./-]+\.(?:py|sh|ya?ml|json|jsonl|md|tmpl|toml|cff))"
+    # Longest extension first, and the match must end the path: '.jsonl' is not a '.json' file, and
+    # a compound suffix such as '.json.gz' names neither, so it stays out of this group entirely.
+    r"/[\w./-]+\.(?:jsonl|json|py|sh|ya?ml|md|tmpl|toml|cff))(?![\w-]|\.\w)"
 )
 TASK_YAML = re.compile(r"tasks/([^/]+)/task\.yaml$")
 RUN_CONFIG = re.compile(r"configs/harbor-[\w.-]+\.ya?ml$")

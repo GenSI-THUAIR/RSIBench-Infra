@@ -213,6 +213,26 @@ def test_check_documented_paths_accepts_tracked_and_compiled_task_artifacts(tmp_
     assert check_documented_paths(repo) == []
 
 
+def test_check_documented_paths_reads_the_whole_extension_of_a_quoted_path(tmp_path):
+    """A '.jsonl' fixture is not a '.json' file, and '.json.gz' names neither: no phantom problem."""
+    repo = fake_repo(tmp_path, task_files() | {
+        "README.md": ("Fixtures live in `tests/fixtures/mmmu-mini.jsonl`, aggregates in\n"
+                      "`docs/evidence/sol/demo-workload.json.gz`, and prose may end on a path\n"
+                      "such as `scripts/release/check_repo_health.py`.\n", REGULAR_MODE),
+        "tests/fixtures/mmmu-mini.jsonl": ("{}\n", REGULAR_MODE),
+        "scripts/release/check_repo_health.py": ("print('demo')\n", REGULAR_MODE),
+    })
+    assert check_documented_paths(repo) == []
+
+
+def test_check_documented_paths_still_reports_a_missing_jsonl_fixture(tmp_path):
+    repo = fake_repo(tmp_path, task_files() | {
+        "README.md": ("Fixtures live in `tests/fixtures/gone-mini.jsonl`.\n", REGULAR_MODE),
+    })
+    assert check_documented_paths(repo) == [
+        "README.md:1: documented path is not tracked by Git: tests/fixtures/gone-mini.jsonl"]
+
+
 def test_check_documented_paths_reports_renamed_scripts_and_configs(tmp_path):
     repo = fake_repo(tmp_path, task_files() | {
         "docs/running.md": ("Run `scripts/run/removed_runner.py` with `configs/harbor-gone.yaml`.\n",
