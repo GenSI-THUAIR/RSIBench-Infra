@@ -28,8 +28,12 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from harbor.agents.factory import AgentFactory
+from harbor.agents.installed.acp_registry import is_acp_registry_shorthand
 from harbor.agents.installed.base import NonZeroAgentExitCodeError
 from harbor.agents.installed.opencode import OpenCode
+from harbor.models.agent.name import AgentName
+from harbor.utils.import_path import import_class
 
 if TYPE_CHECKING:
     from harbor.environments.base import BaseEnvironment
@@ -46,6 +50,16 @@ METADATA_KEY = "agent_exit_tolerance"
 GZIP_MAGIC = "1f8b"
 PROBE_TIMEOUT_SEC = 120
 MESSAGE_LIMIT = 2000
+# How a run opts into the tolerance, and the reminder the launcher prints when it does not. The
+# tolerant subclass is not a default: see strict_opencode_notice for why the choice stays explicit.
+TOLERANT_IMPORT_PATH = "harbor_envs.agents:ExitTolerantOpenCode"
+STRICT_EXIT_NOTICE = (
+    "notice: the selected agent is upstream OpenCode, which fails a trial when the agent CLI "
+    "exits non-zero on a broken pipe after it has already delivered its submission layer. "
+    f"Rerun with --agent {TOLERANT_IMPORT_PATH} to tolerate exactly that exit; see "
+    '"Tolerate a broken-pipe agent exit" in docs/running.md. The strict handling stays the '
+    "default so results stay comparable with previously published runs."
+)
 # Paths are interpolated into a shell command that prints JSON, so they stay quoting-free.
 SAFE_PATH = re.compile(r"[A-Za-z0-9_./-]+")
 # Recognized failure families. Only a lone "pipe" match is tolerable: every other family names a
@@ -316,3 +330,79 @@ class ExitTolerantOpenCode(ExitToleranceMixin, OpenCode):
     the handling of a non-zero exit differs. A tolerated exit is visible in the trial's
     ``exit-tolerance.json`` and in the agent context metadata of ``result.json``.
     """
+
+
+def resolve_agent_class(name: str | None, import_path: str | None) -> type | None:
+    """Resolve one Harbor agent selection to its class, mirroring the agent factory's precedence.
+
+    Returns None when the selection cannot be resolved locally: an ACP registry shorthand (which
+    runs the ACP agent, not an installed one), an unregistered name, or a module that fails to
+    import. A genuinely broken selection is reported by Harbor itself, so callers stay quiet.
+    """
+    # `--agent` is unified upstream, so a name carrying a colon is really an import path.
+    if (
+        import_path is None
+        and name is not None
+        and ":" in name
+        and not is_acp_registry_shorthand(name)
+    ):
+        import_path, name = name, None
+    if name is not None:
+        if is_acp_registry_shorthand(name) or name not in AgentName.values():
+            return None
+        try:
+            return AgentFactory.get_agent_class(AgentName(name))
+        except Exception:
+            return None
+    if import_path is None:
+        return None
+    try:
+        return import_class(import_path, label="agent")
+    except Exception:
+        return None
+
+
+def selects_strict_opencode(name: str | None, import_path: str | None) -> bool:
+    """Return whether a selection resolves to OpenCode without broken-pipe exit tolerance."""
+    agent_class = resolve_agent_class(name, import_path)
+    return (
+        agent_class is not None
+        and issubclass(agent_class, OpenCode)
+        and not issubclass(agent_class, ExitToleranceMixin)
+    )
+
+
+def effective_agent_selections(
+    config: dict[str, Any],
+    agent_name: str | None = None,
+    agent_import_path: str | None = None,
+) -> tuple[tuple[str | None, str | None], ...]:
+    """Return the ``(name, import_path)`` pairs a run will actually use.
+
+    Mirrors ``harbor run``: a command-line agent selection replaces every agent listed in the run
+    configuration, and ``--agent`` wins over the deprecated ``--agent-import-path``.
+    """
+    if agent_name is not None or agent_import_path is not None:
+        return ((agent_name, None if agent_name is not None else agent_import_path),)
+    return tuple(
+        (entry.get("name"), entry.get("import_path"))
+        for entry in config.get("agents") or []
+        if isinstance(entry, dict)
+    )
+
+
+def strict_opencode_notice(
+    config: dict[str, Any],
+    agent_name: str | None = None,
+    agent_import_path: str | None = None,
+) -> str | None:
+    """Return a launch-time reminder when a run selects OpenCode without exit tolerance.
+
+    The tolerant subclass is deliberately not a default: tolerating an exit code changes which
+    trials count as attempts, and the published OpenCode results were produced with the strict
+    upstream handling. A reminder keeps the choice explicit without changing any run's behavior.
+    """
+    selections = effective_agent_selections(config, agent_name, agent_import_path)
+    if any(selects_strict_opencode(name, path) for name, path in selections):
+        return STRICT_EXIT_NOTICE
+    return None

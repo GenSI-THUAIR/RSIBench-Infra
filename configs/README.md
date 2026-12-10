@@ -21,6 +21,18 @@ bash scripts/run/run_task.sh --config configs/harbor-modal-smoke.yaml \
 [Choose a run mode](../docs/running.md#choose-a-run-mode) for the operator procedure and
 [Evaluation](../docs/evaluation.md) for what each mode is allowed to report.
 
+## Agent selection
+
+Every configuration here selects the `oracle` reference agent, which applies the task's own
+reference solution. A coding agent is selected per run with `--agent` and `--model`, so no
+configuration silently decides which agent — or which exit-code handling — a scored run uses. For
+OpenCode, `--agent harbor_envs.agents:ExitTolerantOpenCode` adds broken-pipe exit tolerance, and
+the launcher reminds you when a run selects the strict upstream agent instead; see
+[Why the tolerance is opt-in](../docs/running.md#why-the-tolerance-is-opt-in). Pinning a coding
+agent in a configuration is supported through `agents[].import_path`, but keep such a copy out of
+the calibration path: `scripts/calibration/record_harbor_baseline.py` records a baseline only from
+an unmodified `oracle` run.
+
 ## Contract boundaries
 
 - Resources inherit from `task.yaml`. A configuration may override only `nodes`, `gpus`,

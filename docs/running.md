@@ -150,6 +150,28 @@ Agent options are passed with Harbor's `--ak KEY=VALUE`: `--ak tolerate_pipe_exi
 strict upstream behavior while still recording the ruling, and `--ak submission_dir=...` or
 `--ak layer_artifact=...` follow a task that delivers its layer elsewhere.
 
+#### Why the tolerance is opt-in
+
+Tolerating an exit code changes which trials count as scored attempts, so making it implicit would
+make new numbers incomparable with results produced under the strict upstream handling. The
+tolerance therefore stays a per-run choice: every configuration in `configs/` keeps selecting the
+`oracle` reference agent, and the strict agent is never substituted behind your back. To keep the
+choice from being made by accident, the launcher prints a one-line reminder on standard error
+whenever a run selects upstream OpenCode — by the `opencode` name, by its upstream import path, or
+through a run configuration — and stays silent for every other agent, for the tolerant subclass,
+and for an ACP registry shorthand, which runs a different agent implementation.
+
+For repeated experiments, pin the agent in a copy of a run configuration instead of retyping the
+import path:
+
+```yaml
+agents:
+- import_path: harbor_envs.agents:ExitTolerantOpenCode
+```
+
+`--model` still overrides the model of the single configured agent, and `agents[].kwargs` accepts
+the same options as `--ak`.
+
 ### Agent trajectory collection
 
 While an agent runs, its native session logs are polled over the sandbox exec channel and archived

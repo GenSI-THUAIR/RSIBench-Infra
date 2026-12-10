@@ -16,6 +16,7 @@ import yaml
 from harbor.cli.config_sources import load_config_source
 from harbor.cli.jobs import start
 from harbor.cli.jobs import parse_kwargs
+from harbor_envs.agents import strict_opencode_notice
 from harbor_envs.modal.network import configure_job_network
 from schemas.run_config import prepare_run
 from schemas.build import load_yaml
@@ -119,6 +120,12 @@ def main(harbor_bin: str, args: list[str]) -> None:
                 stream.flush()
                 # Append last so Harbor CLI applies the derived config via its last---config-wins rule.
                 override = ["--config", stream.name]
+            # Advisory only: the strict upstream exit handling remains whatever the run selected.
+            notice = strict_opencode_notice(
+                config, params["agent_name"], params["agent_import_path"]
+            )
+            if notice is not None:
+                print(notice, file=sys.stderr)
             raise SystemExit(subprocess.call([harbor_bin, "run", *forwarded, *override]))
 
     app = typer.Typer(context_settings={"help_option_names": ["-h", "--help"]})

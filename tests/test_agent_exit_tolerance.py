@@ -4,10 +4,11 @@ A Node-based agent CLI can exit non-zero on its final stdout write after the sub
 complete, which makes Harbor attach ``exception_info`` to an otherwise scoreable trial. These
 tests pin the tolerance gates (exception type, failure family, submission evidence), the
 read-only shell probe that measures the submitted layer, and the audit record every ruling
-leaves behind.
+leaves behind. They also pin how a run selects the tolerance: the tolerant subclass stays an
+explicit opt-in, so the launcher only reminds an operator who selected the strict upstream agent.
 
-Fixtures are temporary directories and a local shell; no remote platform, GPU, agent CLI, or
-network access is involved.
+Fixtures are temporary directories, a local shell, and a stub launcher target; no remote
+platform, GPU, agent CLI, or network access is involved.
 
 Example:
     python -m pytest tests/test_agent_exit_tolerance.py -q
@@ -21,11 +22,13 @@ import json
 import logging
 import os
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import MagicMock
 
+import yaml
 from harbor.agents.installed.base import (
     ApiRateLimitError,
     AgentAuthenticationError,
@@ -42,16 +45,23 @@ from harbor_envs.agents import (
     METADATA_KEY,
     OUTPUT_DIR_ENV,
     RECORD_FILENAME,
+    STRICT_EXIT_NOTICE,
     SUBMISSION_DIR,
+    TOLERANT_IMPORT_PATH,
     ExitToleranceMixin,
     ExitTolerantOpenCode,
+    effective_agent_selections,
     failure_families,
     matched_signatures,
     parse_probe,
     probe_command,
+    resolve_agent_class,
+    selects_strict_opencode,
+    strict_opencode_notice,
     submission_rejection,
 )
 
+REPO = Path(__file__).resolve().parents[1]
 # The exit-stage failure this tolerance exists for, as the installed agent reports it.
 _EPIPE_DETAIL = (
     "Command failed (exit 1): . ~/.nvm/nvm.sh; opencode --model=provider/model run\n"
@@ -449,6 +459,154 @@ class OpenCodeIntegrationTest(unittest.TestCase):
                 "opencode run", ExecResult(stdout="Error: write EPIPE", stderr="", return_code=1)
             )
             self.assertIs(type(classified), NonZeroAgentExitCodeError)
+
+
+class AgentSelectionTest(unittest.TestCase):
+    """Which agent a run resolves to, and when that resolution deserves a reminder."""
+
+    def test_the_opt_in_constant_matches_the_shipped_class(self):
+        self.assertEqual(TOLERANT_IMPORT_PATH, ExitTolerantOpenCode.import_path())
+        self.assertIs(resolve_agent_class(None, TOLERANT_IMPORT_PATH), ExitTolerantOpenCode)
+
+    def test_the_registered_name_resolves_to_the_strict_upstream_agent(self):
+        self.assertIs(resolve_agent_class("opencode", None), OpenCode)
+        self.assertTrue(selects_strict_opencode("opencode", None))
+        self.assertFalse(selects_strict_opencode(None, TOLERANT_IMPORT_PATH))
+
+    def test_a_name_carrying_an_import_path_is_resolved_as_one(self):
+        # Harbor unified --agent, so both spellings of the subclass have to be recognized.
+        self.assertFalse(selects_strict_opencode(TOLERANT_IMPORT_PATH, None))
+        self.assertTrue(selects_strict_opencode("harbor.agents.installed.opencode:OpenCode", None))
+
+    def test_other_agents_are_never_reported_as_strict_opencode(self):
+        for name in ("oracle", "nop", "codex", "claude-code", "terminus-2"):
+            with self.subTest(name=name):
+                self.assertFalse(selects_strict_opencode(name, None))
+
+    def test_an_acp_registry_shorthand_is_left_to_harbor(self):
+        # An ACP shorthand runs the ACP agent, which this tolerance does not wrap.
+        self.assertIsNone(resolve_agent_class("acp:opencode@1.3.9", None))
+        self.assertFalse(selects_strict_opencode("acp:opencode@1.3.9", None))
+
+    def test_unresolvable_selections_are_ignored_rather_than_guessed(self):
+        for name, import_path in (
+            ("not-a-registered-agent", None),
+            (None, "harbor_envs.agents:NoSuchAgent"),
+            (None, "harbor_envs.no_such_module:Agent"),
+            (None, "missing-separator"),
+            (None, None),
+        ):
+            with self.subTest(name=name, import_path=import_path):
+                self.assertIsNone(resolve_agent_class(name, import_path))
+                self.assertFalse(selects_strict_opencode(name, import_path))
+
+    def test_a_command_line_selection_replaces_the_configured_agents(self):
+        config = {"agents": [{"name": "oracle"}]}
+        self.assertEqual(
+            effective_agent_selections(config, "opencode", None), (("opencode", None),)
+        )
+        self.assertEqual(strict_opencode_notice(config, "opencode", None), STRICT_EXIT_NOTICE)
+        strict = {"agents": [{"name": "opencode"}]}
+        self.assertEqual(effective_agent_selections(strict, "oracle", None), (("oracle", None),))
+        self.assertIsNone(strict_opencode_notice(strict, "oracle", None))
+
+    def test_the_deprecated_import_path_option_loses_to_a_name(self):
+        # Harbor drops --agent-import-path as soon as --agent carries a name.
+        self.assertEqual(
+            effective_agent_selections({}, "oracle", TOLERANT_IMPORT_PATH), (("oracle", None),)
+        )
+        self.assertEqual(
+            effective_agent_selections({}, None, TOLERANT_IMPORT_PATH),
+            ((None, TOLERANT_IMPORT_PATH),),
+        )
+        self.assertEqual(
+            strict_opencode_notice({}, None, "harbor.agents.installed.opencode:OpenCode"),
+            STRICT_EXIT_NOTICE,
+        )
+
+    def test_configured_agents_are_read_without_a_command_line_selection(self):
+        self.assertEqual(
+            effective_agent_selections({"agents": [{"import_path": TOLERANT_IMPORT_PATH}]}),
+            ((None, TOLERANT_IMPORT_PATH),),
+        )
+        self.assertIsNone(
+            strict_opencode_notice({"agents": [{"import_path": TOLERANT_IMPORT_PATH}]})
+        )
+        self.assertEqual(
+            strict_opencode_notice({"agents": [{"name": "oracle"}, {"name": "opencode"}]}),
+            STRICT_EXIT_NOTICE,
+        )
+
+    def test_missing_or_malformed_agent_lists_do_not_raise(self):
+        for config in ({}, {"agents": None}, {"agents": []}, {"agents": ["opencode"]}):
+            with self.subTest(config=config):
+                self.assertEqual(effective_agent_selections(config), ())
+                self.assertIsNone(strict_opencode_notice(config))
+
+    def test_the_notice_points_at_the_opt_in_and_at_a_real_documentation_heading(self):
+        self.assertIn(f"--agent {TOLERANT_IMPORT_PATH}", STRICT_EXIT_NOTICE)
+        self.assertIn("docs/running.md", STRICT_EXIT_NOTICE)
+        headings = {
+            line.lstrip("#").strip()
+            for line in (REPO / "docs/running.md").read_text().splitlines()
+            if line.startswith("#")
+        }
+        self.assertIn("Tolerate a broken-pipe agent exit", headings)
+        self.assertIn('"Tolerate a broken-pipe agent exit"', STRICT_EXIT_NOTICE)
+
+
+class RunConfigurationAgentTest(unittest.TestCase):
+    """The shipped run configurations keep the reference agent, so tolerance stays per-run."""
+
+    def test_every_run_configuration_selects_the_reference_agent(self):
+        configurations = sorted((REPO / "configs").glob("harbor-*.yaml"))
+        self.assertTrue(configurations, "no run configurations were found")
+        for path in configurations:
+            with self.subTest(configuration=path.name):
+                config = yaml.safe_load(path.read_text())
+                self.assertEqual(
+                    [entry.get("name") for entry in config["agents"]],
+                    ["oracle"],
+                    "a run configuration must select the oracle reference agent",
+                )
+                self.assertIsNone(strict_opencode_notice(config))
+
+
+class LauncherNoticeTest(unittest.TestCase):
+    """End-to-end behavior of the launcher reminder, with a stub standing in for `harbor run`."""
+
+    def launch(self, *arguments: str) -> tuple[int, str, list[str]]:
+        """Run the launcher against a stub `harbor` binary and report what each side observed."""
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            forwarded = directory / "forwarded.txt"
+            stub = directory / "harbor"
+            stub.write_text(f'#!/usr/bin/env bash\nprintf "%s\\n" "$@" > {forwarded}\n')
+            stub.chmod(0o755)
+            config = directory / "run.yaml"
+            config.write_text("jobs_dir: jobs\nagents:\n- name: opencode\ntasks: []\n")
+            completed = subprocess.run(
+                [sys.executable, str(REPO / "scripts/run/run_task_model.py"), str(stub),
+                 "--config", str(config), *arguments],
+                capture_output=True, text=True, cwd=REPO,
+                env={**os.environ, "PYTHONPATH": str(REPO)},
+            )
+            observed = forwarded.read_text().splitlines() if forwarded.is_file() else []
+            return completed.returncode, completed.stderr, observed
+
+    def test_a_configured_strict_agent_is_reported_before_the_run_starts(self):
+        code, stderr, forwarded = self.launch()
+        self.assertEqual(code, 0)
+        self.assertIn(STRICT_EXIT_NOTICE, " ".join(stderr.split()))
+        self.assertEqual(forwarded[:2], ["run", "--config"])
+
+    def test_selecting_the_tolerant_agent_keeps_the_launcher_quiet(self):
+        code, stderr, forwarded = self.launch(
+            "--agent", TOLERANT_IMPORT_PATH, "--model", "provider/model"
+        )
+        self.assertEqual(code, 0)
+        self.assertNotIn("notice:", stderr)
+        self.assertIn(TOLERANT_IMPORT_PATH, forwarded)
 
 
 if __name__ == "__main__":

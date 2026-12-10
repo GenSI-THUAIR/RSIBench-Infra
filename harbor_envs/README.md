@@ -20,3 +20,9 @@ signature and no other failure family, and only after a read-only probe finds a 
 gzip-framed layer; the collect hook and the verifier remain the authoritative validators. Each
 ruling is recorded in `<trial>/agent/exit-tolerance.json` and in the agent context metadata. See
 [Tolerate a broken-pipe agent exit](../docs/running.md#tolerate-a-broken-pipe-agent-exit).
+
+The subclass is never substituted automatically. `strict_opencode_notice` resolves the agents a run
+will actually use — a command-line selection replaces the configured ones, exactly as Harbor does —
+and returns a reminder when one of them is OpenCode without the tolerance; `scripts/run/run_task.sh`
+prints it on standard error before handing off to `harbor run`, and changes nothing else. See
+[Why the tolerance is opt-in](../docs/running.md#why-the-tolerance-is-opt-in).
