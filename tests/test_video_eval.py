@@ -80,6 +80,41 @@ def write_pool(root: Path, benchmark: dict, payload: bytes = b"synthetic-not-mp4
     return path
 
 
+def patch_manifest(benchmark: dict, pool: Path, mutate) -> None:
+    """Apply one change to the reference manifest and rebind its hash, as a trusted publisher would."""
+    manifest = json.loads(pool.read_text())
+    mutate(manifest)
+    pool.write_text(json.dumps(manifest))
+    benchmark["reference_manifest_sha256"] = video._sha256(pool)
+
+
+def patch_receipt(benchmark: dict, mutate) -> None:
+    """Apply one change to the calibration receipt and rebind its hash."""
+    path = Path(benchmark["calibration"]["path"])
+    receipt = json.loads(path.read_text())
+    mutate(receipt)
+    path.write_text(json.dumps(receipt))
+    benchmark["calibration"]["sha256"] = video._sha256(path)
+
+
+def patch_report(benchmark: dict, index: int, mutate) -> None:
+    """Apply one change to a single calibration run report and rebind the report and receipt hashes."""
+    receipt_path = Path(benchmark["calibration"]["path"])
+    runs = json.loads(receipt_path.read_text())["runs"]
+    report_path = receipt_path.parent / runs[index]["report"]
+    report = json.loads(report_path.read_text())
+    mutate(report)
+    report_path.write_text(json.dumps(report))
+    digest = video._sha256(report_path)
+    patch_receipt(benchmark, lambda receipt: receipt["runs"][index].update({"sha256": digest}))
+
+
+def fail_every_case(report: dict) -> None:
+    """Make every case of one calibration report fail the temporal quality threshold."""
+    for case in report["cases"]:
+        case["video"]["temporal_delta_mae"] = 0.8
+
+
 class VideoEvalTest(unittest.TestCase):
     def test_form_value_encodes_nested_extra_params(self) -> None:
         self.assertEqual(
@@ -342,6 +377,207 @@ class VideoOnlyProtocolTest(unittest.TestCase):
             evidence = json.loads((root / "output/video-evidence.json").read_text())
             self.assertEqual([r["id"] for r in evidence["cases"]], benchmark["case_ids"])
             self.assertEqual(len(list((root / "output/video-outputs").glob("*.mp4"))), 4)
+
+    def test_corrupt_trusted_reference_fails_before_timing(self) -> None:
+        """A reference that breaks the media contract stops the run instead of becoming the quality target."""
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            benchmark = synthetic_benchmark()
+            pool = write_pool(root, benchmark)
+            with patch.object(video, "_run_request") as request, patch.object(
+                video, "_video_only_contract", return_value={"passed": False}
+            ):
+                with self.assertRaisesRegex(ValueError, "Reference failed media contract: a-42"):
+                    video._evaluate_video_only("unused", pool, root / "output", benchmark)
+            request.assert_not_called()
+
+    def test_non_positive_elapsed_time_cannot_be_scored(self) -> None:
+        """A clock that does not advance would divide by zero videos/hour, so the run fails instead."""
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            benchmark = synthetic_benchmark()
+            pool = write_pool(root, benchmark)
+
+            def generate(endpoint, endpoint_path, request, output, timeout):
+                """A synthetic request writes a small evidence file so only the timing is under test."""
+                output.write_bytes(b"synthetic-generated")
+                return 0.5
+
+            with patch.object(video, "_run_request", side_effect=generate), patch.object(
+                video, "_video_only_contract", return_value={"passed": True}
+            ), patch.object(video.time, "perf_counter", side_effect=[100.0, 100.0]):
+                with self.assertRaisesRegex(ValueError, "Invalid elapsed time"):
+                    video._evaluate_video_only("unused", pool, root / "output", benchmark)
+
+    @unittest.skipUnless(importlib.util.find_spec("numpy"), "requires numpy")
+    def test_temporal_metrics_require_comparable_frame_stacks(self) -> None:
+        """Temporal quality compares consecutive frame deltas, so mismatched or single-frame stacks fail."""
+        import numpy as np
+
+        reference = np.zeros((5, 8, 8, 3), dtype=np.float32)
+        for candidate in (np.zeros((4, 8, 8, 3), dtype=np.float32), np.zeros((5, 4, 4, 3), dtype=np.float32)):
+            with self.subTest(shape=candidate.shape), self.assertRaisesRegex(ValueError, "matching shapes"):
+                video._temporal_metrics(reference, candidate)
+        single = np.zeros((1, 8, 8, 3), dtype=np.float32)
+        with self.assertRaisesRegex(ValueError, "at least 2 frames"):
+            video._temporal_metrics(single, single)
+
+
+class VideoOnlyAdmissionTest(unittest.TestCase):
+    """Each admission rule of the video-only protocol must reject its own kind of unadmitted configuration."""
+
+    def test_every_admission_rule_rejects_its_own_violation(self) -> None:
+        """One field changes per case, so each rule is proven by the message it raises instead of a neighbour."""
+        rules = (
+            ("mode falls back to audio-video", lambda b: b.update({"mode": "audio-video"}),
+             ValueError, "explicit mode=video-only"),
+            ("case_ids is not a list", lambda b: b.update({"case_ids": "a-42"}),
+             ValueError, "at least 4 unique safe request IDs"),
+            ("case_ids is too small to be diverse", lambda b: b.update({"case_ids": b["case_ids"][:3]}),
+             ValueError, "at least 4 unique safe request IDs"),
+            ("a case ID is not filesystem safe", lambda b: b.update({"case_ids": ["a 42", "a-43", "b-42", "b-43"]}),
+             ValueError, "at least 4 unique safe request IDs"),
+            ("a case ID is repeated", lambda b: b.update({"case_ids": ["a-42", "a-42", "b-42", "b-43"]}),
+             ValueError, "at least 4 unique safe request IDs"),
+            ("the manifest digest is not a hash", lambda b: b.update({"reference_manifest_sha256": "pending"}),
+             ValueError, "reference_manifest_sha256 must be a valid SHA256 hex digest"),
+            ("the calibration digest is not a hash", lambda b: b["calibration"].update({"sha256": "pending"}),
+             ValueError, "calibration.sha256 must be a valid SHA256 hex digest"),
+            ("the calibration path is relative", lambda b: b["calibration"].update({"path": "receipt.json"}),
+             ValueError, "calibration.path must be an absolute path"),
+            ("identity is not an object", lambda b: b.update({"identity": ["synthetic"]}),
+             TypeError, "video identity must be a JSON object"),
+            ("an identity field is blank", lambda b: b["identity"].update({"engine_commit": ""}),
+             ValueError, "identity.engine_commit cannot be empty"),
+            ("a threshold is a boolean", lambda b: b["quality"].update({"lpips_max": True}),
+             TypeError, "quality.lpips_max must be a calibrated numeric threshold"),
+            ("a threshold is a string", lambda b: b["quality"].update({"lpips_max": "0.01"}),
+             TypeError, "quality.lpips_max must be a calibrated numeric threshold"),
+            ("a threshold is not finite", lambda b: b["quality"].update({"lpips_max": float("nan")}),
+             ValueError, "quality.lpips_max must be a finite non-negative number"),
+            ("a threshold is negative", lambda b: b["quality"].update({"lpips_max": -0.01}),
+             ValueError, "quality.lpips_max must be a finite non-negative number"),
+            ("static videos are admitted", lambda b: b["quality"].update({"motion_ratio_min": 0.0}),
+             ValueError, "Motion ratio bounds"),
+            ("the motion bounds are inverted", lambda b: b["quality"].update({"motion_ratio_min": 1.2}),
+             ValueError, "Motion ratio bounds"),
+            ("the frame rate is zero", lambda b: b["quality"].update({"expected_fps": 0}),
+             ValueError, "quality.expected_fps must be a finite positive number"),
+            ("a tolerance is not finite", lambda b: b["quality"].update({"timestamp_tolerance_sec": float("inf")}),
+             ValueError, "quality.timestamp_tolerance_sec must be a finite positive number"),
+            ("a single frame is requested", lambda b: b["quality"].update({"expected_frame_count": 1}),
+             ValueError, "at least 2 frames"),
+            ("the video codec is not frozen", lambda b: b["quality"].update({"expected_video_codec": ""}),
+             ValueError, "expected_video_codec must be frozen"),
+            ("an audio gate parameter leaks in", lambda b: b["quality"].update({"audio_rms_ratio_min": 0.5}),
+             ValueError, "does not accept audio gate parameters"),
+            ("the shared request carries a prompt", lambda b: b["request"].update({"prompt": "shared"}),
+             ValueError, "cannot include per-case prompt or seed"),
+            ("the shared request carries a seed", lambda b: b["request"].update({"seed": 42}),
+             ValueError, "cannot include per-case prompt or seed"),
+            ("the warmup carries extra parameters", lambda b: b["warmup"].update({"num_frames": 5}),
+             ValueError, "explicit independent prompt and integer seed"),
+            ("the warmup prompt is blank", lambda b: b["warmup"].update({"prompt": "   "}),
+             ValueError, "explicit independent prompt and integer seed"),
+            ("the warmup seed is a boolean", lambda b: b["warmup"].update({"seed": True}),
+             ValueError, "explicit independent prompt and integer seed"),
+            ("a request dimension is zero", lambda b: b["request"].update({"width": 0}),
+             ValueError, "video request.width must be positive"),
+            ("the request frame rate disagrees", lambda b: b["request"].update({"fps": 30}),
+             ValueError, "disagree with media quality contract"),
+            ("the request frame count disagrees", lambda b: b["request"].update({"num_frames": 7}),
+             ValueError, "disagree with media quality contract"),
+            ("the request timeout is zero", lambda b: b.update({"timeout_sec": 0}),
+             ValueError, "timeout_sec and warmup_num_inference_steps must be positive"),
+            ("the warmup step count is zero", lambda b: b.update({"warmup_num_inference_steps": 0}),
+             ValueError, "timeout_sec and warmup_num_inference_steps must be positive"),
+        )
+        self.assertIsNone(video.validate_video_only(synthetic_benchmark()))
+        for label, mutate, error, pattern in rules:
+            benchmark = synthetic_benchmark()
+            mutate(benchmark)
+            with self.subTest(rule=label), self.assertRaisesRegex(error, pattern):
+                video.validate_video_only(benchmark)
+
+
+class VideoOnlyPoolBindingTest(unittest.TestCase):
+    """The frozen pool and its receipt must stay bound to the protocol and controls they were admitted with."""
+
+    def test_every_pool_and_receipt_rule_rejects_its_own_violation(self) -> None:
+        """Each case rebinds the hashes it did not mean to break, so the targeted rule is the one that fires."""
+        rules = (
+            ("the manifest content drifted", lambda b, pool: b.update({"reference_manifest_sha256": "a" * 64}),
+             "Reference manifest hash mismatch"),
+            ("the manifest schema is unknown",
+             lambda b, pool: patch_manifest(b, pool, lambda m: m.update({"schema": "video-reference-pool/2"})),
+             "Reference pool is not bound"),
+            ("the manifest sampling drifted",
+             lambda b, pool: patch_manifest(b, pool, lambda m: m["request"].update({"num_inference_steps": 8})),
+             "Reference pool is not bound"),
+            ("the pool is not a list",
+             lambda b, pool: patch_manifest(b, pool, lambda m: m.update({"cases": {}})),
+             "at least 4 cases"),
+            ("the pool is too small",
+             lambda b, pool: patch_manifest(b, pool, lambda m: m.update({"cases": m["cases"][:3]})),
+             "at least 4 cases"),
+            ("a case ID is not filesystem safe",
+             lambda b, pool: patch_manifest(b, pool, lambda m: m["cases"][0].update({"id": "a 42"})),
+             "Invalid or duplicate reference case ID"),
+            ("a case ID is repeated",
+             lambda b, pool: patch_manifest(b, pool, lambda m: m["cases"][1].update({"id": m["cases"][0]["id"]})),
+             "Invalid or duplicate reference case ID"),
+            ("a case prompt is blank",
+             lambda b, pool: patch_manifest(b, pool, lambda m: m["cases"][0].update({"prompt": "  "})),
+             "Invalid reference case prompt or seed"),
+            ("a case seed is a boolean",
+             lambda b, pool: patch_manifest(b, pool, lambda m: m["cases"][0].update({"seed": True})),
+             "Invalid reference case prompt or seed"),
+            ("the pool order disagrees with the protocol",
+             lambda b, pool: patch_manifest(b, pool, lambda m: m.update({"cases": m["cases"][::-1]})),
+             "case IDs or ordering disagree"),
+            ("the pool repeats one input",
+             lambda b, pool: patch_manifest(b, pool, lambda m: [
+                 case.update({"prompt": "scene-a", "seed": 42}) for case in m["cases"]]),
+             "Frozen pool must have unique"),
+            ("the pool uses a single prompt",
+             lambda b, pool: patch_manifest(b, pool, lambda m: [
+                 case.update({"prompt": "scene-a", "seed": 40 + index}) for index, case in enumerate(m["cases"])]),
+             "Frozen pool must have unique"),
+            ("the receipt content drifted", lambda b, pool: b["calibration"].update({"sha256": "b" * 64}),
+             "Calibration receipt hash mismatch"),
+            ("a run ID is blank",
+             lambda b, pool: patch_receipt(b, lambda r: r["runs"][0].update({"run_id": ""})),
+             "run_id must be non-empty and unique"),
+            ("a run ID is repeated",
+             lambda b, pool: patch_receipt(b, lambda r: r["runs"][1].update({"run_id": r["runs"][0]["run_id"]})),
+             "run_id must be non-empty and unique"),
+            ("a report was measured under another protocol",
+             lambda b, pool: patch_report(b, 0, lambda report: report.update({"protocol_sha256": "c" * 64})),
+             "report protocol hash mismatch"),
+            ("a report is not a list of cases",
+             lambda b, pool: patch_report(b, 0, lambda report: report.update({"cases": {}})),
+             "must cover the entire reference pool"),
+            ("a report skipped a case",
+             lambda b, pool: patch_report(b, 0, lambda report: report["cases"].pop()),
+             "must cover the entire reference pool"),
+            ("a baseline control missed the thresholds",
+             lambda b, pool: patch_report(b, 0, fail_every_case),
+             "Positive calibration control failed"),
+            ("a baseline control broke the media contract",
+             lambda b, pool: patch_report(b, 0, lambda report: report["cases"][0]["contract"].update({"passed": False})),
+             "Positive calibration control failed"),
+            ("a run claims an unknown family",
+             lambda b, pool: patch_receipt(b, lambda r: r["runs"][0].update({"family": "hand-tuned"})),
+             "Unknown calibration family"),
+        )
+        for label, mutate, pattern in rules:
+            with tempfile.TemporaryDirectory() as directory, self.subTest(rule=label):
+                benchmark = synthetic_benchmark()
+                pool = write_pool(Path(directory), benchmark)
+                self.assertEqual(len(video._load_video_pool(pool, benchmark)), 4)
+                mutate(benchmark, pool)
+                with self.assertRaisesRegex(ValueError, pattern):
+                    video._load_video_pool(pool, benchmark)
 
 
 class CompiledVideoReceiptTest(unittest.TestCase):
