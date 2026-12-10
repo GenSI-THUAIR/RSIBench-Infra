@@ -125,6 +125,8 @@ def main() -> None:
     for tier, context in TIERS.items():
         cap = int(context * PROMPT_RATIO)
         chosen = select_tier(samples, cap)
+        if not chosen:
+            raise ValueError(f"No question fits the {tier} prompt cap of {cap} tokens")
         path = args.out_dir / f"longbench_v2-gate-{tier}-{VERSION}.jsonl"
         body = "".join(json.dumps(s, ensure_ascii=False) + "\n" for s in chosen)
         path.write_text(body)

@@ -31,6 +31,24 @@ def validate_manifest(manifest):
         raise ValueError("Asset total_bytes does not match the file list")
 
 
+def validate_ready_marker(raw, manifest_sha256):
+    """Parse a published readiness marker and confirm it attests one manifest digest.
+
+    The marker is the only record a later run reads to decide that a volume already holds verified
+    assets, so an unreadable or truncated marker is refused by name here instead of surfacing as a
+    decoding failure, and a marker that is not a JSON object cannot reach the field lookups.
+    """
+    try:
+        marker = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise ValueError("Volume readiness marker is not valid JSON") from exc
+    if not isinstance(marker, dict):
+        raise ValueError(f"Volume readiness marker must be a JSON object, got {type(marker).__name__}")
+    if marker.get("verified") is not True or marker.get("manifest_sha256") != manifest_sha256:
+        raise ValueError("Volume readiness marker attests a different or unverified manifest")
+    return marker
+
+
 def verify_assets(manifest, root: Path, progress=None):
     validate_manifest(manifest)
     root = root.resolve(strict=True)

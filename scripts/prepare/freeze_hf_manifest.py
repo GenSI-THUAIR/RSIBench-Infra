@@ -3,20 +3,34 @@
 Args: repository ID, revision (branch or commit), and output JSON path; output pins the exact commit SHA.
 Example: python3 scripts/prepare/freeze_hf_manifest.py inclusionAI/LLaDA2.1-mini main manifest.json
 Reads LFS SHA-256 metadata for large files and verifies Git blob SHA-1 for files up to 32 MiB.
+The written manifest is checked against the same rules the Modal publishers apply, so a listing
+they would reject fails here instead of after the digest is pinned in a task contract.
 """
 import argparse
 import hashlib
 import json
 from pathlib import Path
+import re
+import sys
+
+ROOT = Path(__file__).resolve().parents[2]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
 
 import requests
 from huggingface_hub import HfApi, hf_hub_url
 
+from harbor_envs.modal.asset_verify import validate_manifest
+
 
 def freeze(repository, revision):
     info = HfApi().model_info(repository, revision=revision, files_metadata=True)
+    if not re.fullmatch(r'[0-9a-f]{40}', str(info.sha)):
+        raise ValueError(f'Revision did not resolve to an immutable 40-digit commit: {info.sha!r}')
     files = []
     for entry in sorted(info.siblings, key=lambda item: item.rfilename):
+        if type(entry.size) is not int or entry.size < 0:
+            raise ValueError(f'Repository listing reports no usable file size: {entry.rfilename}')
         if entry.lfs is not None:
             digest = entry.lfs.sha256
         else:
@@ -32,8 +46,10 @@ def freeze(repository, revision):
         files.append({'path': entry.rfilename, 'bytes': entry.size, 'sha256': digest})
     if not files:
         raise ValueError('Empty model repository')
-    return {'repository': repository, 'revision': info.sha, 'files': files,
-            'total_bytes': sum(item['bytes'] for item in files)}
+    manifest = {'repository': repository, 'revision': info.sha, 'files': files,
+                'total_bytes': sum(item['bytes'] for item in files)}
+    validate_manifest(manifest)
+    return manifest
 
 
 if __name__ == '__main__':

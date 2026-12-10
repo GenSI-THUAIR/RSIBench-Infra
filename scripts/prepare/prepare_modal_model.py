@@ -21,7 +21,7 @@ if str(ROOT) not in sys.path:
 
 import modal
 from schemas.build import load_yaml
-from harbor_envs.modal.asset_verify import validate_manifest
+from harbor_envs.modal.asset_verify import validate_manifest, validate_ready_marker
 
 READY_FILE = ".rsibench-ready.json"
 PREPARE_CODE = '''import hashlib, json, os, sys
@@ -66,9 +66,7 @@ async def prepare(args):
     except FileNotFoundError:
         existing = None
     if existing is not None:
-        data = json.loads(existing)
-        if data.get("manifest_sha256") != manifest_sha or data.get("verified") is not True:
-            raise ValueError("Volume already has a different or invalid asset manifest")
+        data = validate_ready_marker(existing, manifest_sha)
         receipt.update(stage="already prepared", readiness=data)
         (args.output / "receipt.json").write_text(json.dumps(receipt, indent=2) + "\n")
         print(json.dumps(receipt, indent=2))
@@ -123,9 +121,11 @@ async def prepare(args):
             receipt["finished_at"] = time.time()
             (args.output / "receipt.json").write_text(json.dumps(receipt, indent=2) + "\n")
     async with asyncio.timeout(90):
-        readiness = json.loads(b"".join([chunk async for chunk in volume.read_file.aio(READY_FILE)]))
-    if readiness.get("verified") is not True or readiness.get("manifest_sha256") != manifest_sha:
-        raise RuntimeError("Published volume readiness did not match the frozen manifest")
+        published = b"".join([chunk async for chunk in volume.read_file.aio(READY_FILE)])
+    try:
+        readiness = validate_ready_marker(published, manifest_sha)
+    except ValueError as exc:
+        raise RuntimeError(f"Published volume readiness did not match the frozen manifest: {exc}") from exc
     receipt.update(stage="verified", readiness=readiness)
     (args.output / "receipt.json").write_text(json.dumps(receipt, indent=2) + "\n")
     print(json.dumps(receipt, indent=2), flush=True)

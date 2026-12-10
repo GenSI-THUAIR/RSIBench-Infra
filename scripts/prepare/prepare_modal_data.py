@@ -15,8 +15,10 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
 import modal
-from harbor_envs.modal.asset_verify import validate_manifest
+from harbor_envs.modal.asset_verify import validate_manifest, validate_ready_marker
 from schemas.build import load_yaml
+
+READY_FILE = '.rsibench-ready.json'
 
 
 def checked_buffer(stream, item):
@@ -45,12 +47,11 @@ def prepare(task, source):
         raise ValueError('Data exceeds the bounded 128 MiB transfer allowance')
     volume = modal.Volume.from_name(descriptor['volume'], create_if_missing=True)
     try:
-        marker = json.loads(b''.join(volume.read_file('.rsibench-ready.json')))
+        published = b''.join(volume.read_file(READY_FILE))
     except FileNotFoundError:
-        marker = None
-    if marker is not None:
-        if marker.get('verified') is not True or marker.get('manifest_sha256') != digest:
-            raise ValueError('Volume contains a different or invalid manifest')
+        published = None
+    if published is not None:
+        validate_ready_marker(published, digest)
         print(json.dumps({'volume': descriptor['volume'], 'status': 'already prepared'}))
         return
     for item in manifest['files']:
@@ -72,8 +73,8 @@ def prepare(task, source):
     marker = {'verified': True, 'manifest_sha256': digest,
               'file_count': len(manifest['files']), 'total_bytes': manifest['total_bytes']}
     with volume.batch_upload() as batch:
-        batch.put_file(io.BytesIO((json.dumps(marker) + '\n').encode()), '.rsibench-ready.json')
-    if json.loads(b''.join(volume.read_file('.rsibench-ready.json'))) != marker:
+        batch.put_file(io.BytesIO((json.dumps(marker) + '\n').encode()), READY_FILE)
+    if json.loads(b''.join(volume.read_file(READY_FILE))) != marker:
         raise ValueError('Published readiness marker differs')
     print(json.dumps({'volume': descriptor['volume'], **marker}))
 
