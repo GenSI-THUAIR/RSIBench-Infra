@@ -4,6 +4,9 @@ The trusted benchmark driver writes `gate-result.json` and the `gate` key of
 `benchmark-summary.json` from one sandbox-side object for every gate kind, so the verifier
 reconciles them while collecting artifacts instead of leaving it to the post-hoc audit.
 
+The pod serving those artifacts is `tests/verifier_pod.py`, so each copy is answered by its own
+remote path and a copy a check withheld is absent the way the real transport reports it.
+
 Arguments: none. Example: PYTHONPATH=. .venv/bin/python -m unittest tests.test_gate_copy_reconciliation
 No remote resource is created and no model is started.
 """
@@ -15,8 +18,8 @@ from pathlib import Path
 import tempfile
 from types import SimpleNamespace
 import unittest
-from unittest.mock import AsyncMock
 
+from tests.verifier_pod import VerifierPod
 from verify.inference.infer_verifier import InferVerifier, _published_gate_matches
 
 
@@ -44,19 +47,16 @@ def _texts(gate: object, summary: object) -> dict[str, str]:
 
 
 async def _collect(root: Path, texts: dict[str, str], gate_kind: str):
-    """Drive the artifact collection step with stub downloads serving `texts` by file name."""
+    """Drive the artifact collection step against a pod serving `texts` by remote path.
 
-    async def download(source: str, target: Path) -> None:
-        name = Path(source).name
-        if name not in texts:
-            raise FileNotFoundError(source)
-        Path(target).write_text(texts[name])
-
+    The copies are published as bytes rather than through `publish_benchmark`, because every check
+    here needs to name the copy it edits - including one that is not valid JSON at all.
+    """
+    pod = VerifierPod()
+    for name, text in texts.items():
+        pod.publish(name, text.encode())
     verifier = SimpleNamespace(
-        environment=SimpleNamespace(
-            exec=AsyncMock(return_value=SimpleNamespace(stdout="done", stderr="")),
-            download_file=download,
-        ),
+        environment=pod,
         trial_paths=SimpleNamespace(verifier_dir=root),
         logger=SimpleNamespace(info=lambda *args: None),
     )

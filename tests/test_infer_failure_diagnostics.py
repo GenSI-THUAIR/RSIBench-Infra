@@ -14,6 +14,8 @@ the command that failed, only to say why - and those reads are what these checks
   shell never leaves an operator with the literal word `None` where the failure reason belongs.
 
 The tail protocol itself is covered in `test_patch_eval.py`; here each verifier call site is driven.
+The pod they are driven against is `tests/verifier_pod.py`, so a programmed failure - a tail that
+cannot be fetched, an artifact that was never published - fails the way the real transport does.
 
 Arguments: none. Example: python -m pytest tests/test_infer_failure_diagnostics.py -q
 Everything runs offline against doubles: no pod, service, or model is started.
@@ -21,18 +23,17 @@ Everything runs offline against doubles: no pod, service, or model is started.
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
 import tempfile
 import unittest
-from dataclasses import dataclass
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, patch
 
 from harbor.environments.base import ExecResult
 
+from tests.verifier_pod import VerifierPod, raising
 from verify.delivery.patch_eval import ForeignPortOwner, ServiceNotListening
 from verify.inference import infer_verifier
 from verify.inference.infer_verifier import (
@@ -53,76 +54,19 @@ SERVE_CONFIG = SimpleNamespace(
 )
 
 
-@dataclass(frozen=True)
-class Call:
-    """One recorded remote command."""
+def stage_submission(root: Path) -> None:
+    """Write the three local files the deployment path uploads beside the trusted controller.
 
-    command: str
-    cwd: str | None
-    timeout_sec: float | None
-    pod_name: str | None
-
-
-class PodEnvironment:
-    """A recording stand-in for a verifier-facing pod: answers execs and serves published files.
-
-    Commands are answered by the first handler whose needle appears in the command, so a check
-    programs only the evidence it cares about and every other command exits clean. A handler value
-    is returned as-is, or called with the command when it is callable - the way `raising` answers.
+    The pod refuses a source it cannot read, the way the real environment refuses one, so a check
+    that reaches an upload has to have written what the agent and the contract contribute.
     """
-
-    service_port = 30000
-
-    def __init__(self) -> None:
-        self.calls: list[Call] = []
-        self.uploads: list[str] = []
-        self.downloads: list[str] = []
-        self._handlers: list[tuple[str, Any]] = []
-        self._files: dict[str, str] = {}
-
-    def respond(self, needle: str, result: Any) -> None:
-        """Answer every exec containing *needle* with an `ExecResult` or a raising callable."""
-        self._handlers.append((needle, result))
-
-    def publish(self, name: str, payload: object) -> None:
-        """Register the JSON a downloaded artifact of that file name hands back."""
-        self._files[name] = json.dumps(payload)
-
-    def commands(self, needle: str) -> list[Call]:
-        return [call for call in self.calls if needle in call.command]
-
-    async def exec(self, command, cwd=None, timeout_sec=None, user=None, pod_name=None):
-        self.calls.append(Call(command, cwd, timeout_sec, pod_name))
-        for needle, result in self._handlers:
-            if needle in command:
-                return result(command) if callable(result) else result
-        return ExecResult(return_code=0, stdout="", stderr="")
-
-    async def upload_file(self, source, destination, pod_name=None):
-        self.uploads.append(str(destination))
-
-    async def download_file(self, remote, local, pod_name=None):
-        self.downloads.append(str(remote))
-        name = PurePosixPath(str(remote)).name
-        if name not in self._files:
-            raise FileNotFoundError(remote)
-        Path(local).parent.mkdir(parents=True, exist_ok=True)
-        Path(local).write_text(self._files[name])
-
-    async def service_endpoint(self, port):
-        return f"http://serve-pod-0.cluster:{port}"
+    root.mkdir(parents=True, exist_ok=True)
+    (root / "submission.tar.gz").write_bytes(b"submission-layer")
+    (root / "metadata.json").write_text('{"layer_sha256": "%s"}' % ("c" * 64))
+    (root / "verifier-config.json").write_text('{"gate_kind": "gsm8k-openai-chat"}')
 
 
-def raising(error: BaseException):
-    """Answer an exec by raising, the way a dropped transport or a deleted pod would."""
-
-    def answer(command: str) -> ExecResult:
-        raise error
-
-    return answer
-
-
-def host(environment: PodEnvironment, root: Path, **extra: Any) -> SimpleNamespace:
+def host(environment: VerifierPod, root: Path, **extra: Any) -> SimpleNamespace:
     """Build the verifier attributes the diagnostics paths read, plus any method a check replaces."""
     return SimpleNamespace(
         environment=environment,
@@ -140,7 +84,7 @@ class CleanBenchmarkTailTest(unittest.IsolatedAsyncioTestCase):
         self._tmp = tempfile.TemporaryDirectory()
         self.root = Path(self._tmp.name) / "verifier"
         self.addCleanup(self._tmp.cleanup)
-        self.environment = PodEnvironment()
+        self.environment = VerifierPod()
 
     async def collect(self, benchmark_rc: int) -> Any:
         return await InferVerifier._collect_clean_benchmark(
@@ -151,8 +95,8 @@ class CleanBenchmarkTailTest(unittest.IsolatedAsyncioTestCase):
         return (self.root / "clean-benchmark.tail.log").read_text()
 
     def publish_artifacts(self) -> None:
-        self.environment.publish("gate-result.json", GATE)
-        self.environment.publish("benchmark-summary.json", SUMMARY)
+        """Publish what the driver leaves behind: the summary and the gate copy beside it."""
+        self.environment.publish_benchmark(SUMMARY)
 
     async def test_a_tail_fetch_that_cannot_run_does_not_void_a_passing_run(self) -> None:
         """Regression: the tail was fetched with a raising exec before the exit code was read, so a
@@ -216,7 +160,7 @@ class ServeLogTailTest(unittest.IsolatedAsyncioTestCase):
         self._tmp = tempfile.TemporaryDirectory()
         self.root = Path(self._tmp.name) / "verifier"
         self.addCleanup(self._tmp.cleanup)
-        self.environment = PodEnvironment()
+        self.environment = VerifierPod()
         # The rc file the detached launch wrapper leaves behind, read before the tail.
         self.environment.respond("rank-0.rc", ExecResult(return_code=0, stdout="1\n"))
 
@@ -267,7 +211,8 @@ class PortOwnershipTailTest(unittest.IsolatedAsyncioTestCase):
         self._tmp = tempfile.TemporaryDirectory()
         self.root = Path(self._tmp.name) / "verifier"
         self.addCleanup(self._tmp.cleanup)
-        self.environment = PodEnvironment()
+        self.environment = VerifierPod()
+        stage_submission(self.root)
 
     async def start(self, ownership_error: BaseException) -> BaseException:
         """Start a patched service whose readiness passes and whose port probe raises."""
@@ -314,7 +259,8 @@ class SilentExecVerdictTest(unittest.IsolatedAsyncioTestCase):
         self._tmp = tempfile.TemporaryDirectory()
         self.root = Path(self._tmp.name) / "verifier"
         self.addCleanup(self._tmp.cleanup)
-        self.environment = PodEnvironment()
+        self.environment = VerifierPod()
+        stage_submission(self.root)
 
     async def start(self, **extra: Any) -> BaseException:
         with self.assertRaises(DeploymentFailed) as raised:

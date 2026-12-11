@@ -19,6 +19,9 @@ from verify.resources import payload_dir, payload_file
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
+from harbor.environments.base import ExecResult
+
+from tests.verifier_pod import VerifierPod
 from verify.inference.infer_verifier import (
     CONFIG_NAME, InferVerifier, WINDOW_EVIDENCE_FILES,
     _build_rewards, _build_rollout_rewards, _load_verifier_config,
@@ -271,22 +274,13 @@ class WindowStagingTest(unittest.IsolatedAsyncioTestCase):
                 ])
                 verifier._download_window_evidence = AsyncMock()
 
-                async def download(source, destination):
-                    document = summary(0.975)
-                    # The gate document the driver publishes separately must agree with the summary.
-                    if Path(source).name == "gate-result.json":
-                        document = document["gate"]
-                    destination.write_text(json.dumps(document))
-
-                env = SimpleNamespace(
-                    upload_file=AsyncMock(), download_file=AsyncMock(side_effect=download),
-                    exec=AsyncMock(side_effect=[
-                        SimpleNamespace(stdout="", return_code=0),
-                        SimpleNamespace(stdout=f"DONE {rc}", return_code=0),
-                        SimpleNamespace(stdout="benchmark diagnostic", return_code=0),
-                    ]),
-                )
-                verifier.environment = env
+                pod = VerifierPod()
+                # The driver publishes the summary and the gate copy beside it; the staged scripts
+                # and the optional performance files are whatever this run actually produced.
+                pod.publish_benchmark(summary(0.975))
+                pod.respond("echo DONE", ExecResult(return_code=0, stdout=f"DONE {rc}"))
+                pod.respond("tail -c", ExecResult(return_code=0, stdout="benchmark diagnostic"))
+                verifier.environment = pod
                 with patch(f"{MODULE}.asyncio.sleep", new_callable=AsyncMock), patch(
                     f"{MODULE}._verifier_script", side_effect=lambda name: payload_dir() / name
                 ):
@@ -296,11 +290,14 @@ class WindowStagingTest(unittest.IsolatedAsyncioTestCase):
                                 "http://serve", {"base_commit": "commit", "baseline_tree": "tree"}, config
                             )
                     else:
-                        await verifier._run_clean_benchmark(
+                        collected = await verifier._run_clean_benchmark(
                             "http://serve", {"base_commit": "commit", "baseline_tree": "tree"}, config
                         )
-                env.upload_file.assert_any_await(
-                    payload_file('fixed_window_benchmark.py'), "/logs/verifier/fixed_window_benchmark.py"
+                        # Both published copies of the gate agree, so the summary is collected whole.
+                        self.assertEqual(collected, summary(0.975))
+                self.assertEqual(
+                    pod.uploads["/logs/verifier/fixed_window_benchmark.py"],
+                    payload_file('fixed_window_benchmark.py').read_bytes(),
                 )
                 self.assertEqual(verifier._download_window_evidence.await_count, int(window))
 
