@@ -65,7 +65,7 @@ number must not silently replace that evidence for every audited directory.
 | `baseline_direction` | A task contract baseline is not `higher_is_better` | A published preset supplies the baseline |
 | `correctness_gate` | The recomputed verdict contradicts the recorded `accuracy_within_tolerance`, or a training result's recorded verdict contradicts its gate result or is not scorable | Neither a gate accuracy nor a training gate result is available |
 | `gate_failure_count` | A training result's recorded failure count differs from the one its gate result names, or a failing verdict names no failure at all | The task has a scalar gate, or the result records no gate result |
-| `gate_accuracy_evidence` | The accuracy in an inference result's `gate-result.json` differs from the scored accuracy, the file names no usable accuracy, or it records one the receipt never published | The task gates a curve, the result records no gate result, or it records a failed deployment |
+| `gate_accuracy_evidence` | Any published copy of an inference result's gate document differs from the scored accuracy, names no usable accuracy, or records one the receipt never published | The task gates a curve, the result records no published gate document, or it records a failed deployment |
 | `rollout_gate` | The recorded rollout verdict contradicts the solved-episode counts | The task configures no agentic rollout |
 | `sol_reference_identity` | The run's frozen SOL reference differs from the current repository preset | The result carries no frozen reference |
 | `sol_reference_sha256` | The frozen reference disagrees with the digest in `runtime.json` | The result carries no runtime snapshot |
@@ -86,13 +86,18 @@ When no gate accuracy is available, the tool reports `assumed pass` and prices
 the throughput as if the correctness gate had passed. That is a pricing
 convenience, not a verdict: a formal score requires the recorded gate outcome.
 
-The scored accuracy has an independent published copy. Every inference gate
-writes its summary to `gate-result.json`, the `gate` block of
-`benchmark-summary.json` is that same object, and `gate_accuracy` in the reward
-record is derived from it, so `gate_accuracy_evidence` reconciles the gate
-document with the accuracy the audit priced. A receipt edited in one file but not
-the other is a failure. Scoring already rejects a disagreement between those two
-files before it computes a reward
+The scored accuracy has several independent published copies. Every inference
+gate writes its summary to `gate-result.json`, the `gate` block of
+`benchmark-summary.json` is that same object, a standalone run records a third
+copy inside the `summary` block of `eval-summary.json`, and `gate_accuracy` in
+the reward record is derived from it. `gate_accuracy_evidence` reconciles every
+copy the result recorded with the accuracy the audit priced, so editing any one
+of them is a failure; reconciling a single copy would leave the others editable
+without consequence. A copy the run never recorded is not reconciled, and the
+passing detail names the copies that did corroborate the accuracy, so a reviewer
+can see how much corroboration a receipt carries. Scoring already rejects a
+disagreement between the two copies a benchmark run publishes before it computes
+a reward
 ([verifier phases](../verify/README.md#verifier-phases-and-infrastructure-receipts)),
 so this check covers a receipt edited after the run was published. The check
 compares only the accuracy: the reference gates

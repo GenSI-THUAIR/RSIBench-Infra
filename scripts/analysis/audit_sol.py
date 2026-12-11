@@ -206,52 +206,77 @@ def _curve_gate_checks(gate: dict, recorded: dict,
     return _curve_verdict(passed, status, total), checks
 
 
-def _gate_accuracy_evidence(accuracy: float | None, recorded: dict,
-                            gate_result: object) -> dict:
-    """Reconcile the gate document an inference benchmark published with the scored accuracy.
+def _listed(labels: list[str]) -> str:
+    """Join copy labels for a report line: `a`, `a and b`, `a, b and c`."""
+    return ' and '.join(part for part in (', '.join(labels[:-1]), labels[-1]) if part)
 
-    Every inference gate writes its summary to `gate-result.json` beside `reward.json`,
-    and the `gate` block of `benchmark-summary.json` is that same object, so the accuracy
-    the reward record was derived from always has an independent published copy. The
-    verifier only reconciles the two for the video gate, so without this check a receipt
-    whose accuracy was edited in one file but not the other audits clean.
+
+def _published_accuracy(label: str, document: object) -> tuple[float | None, str | None]:
+    """Read one published gate copy's accuracy, or name why it corroborates none."""
+    if not isinstance(document, dict):
+        return None, f'{label} is not a JSON object'
+    published = document.get('accuracy')
+    if published is None:
+        return None, f'{label} publishes no accuracy to reconcile'
+    if (isinstance(published, bool) or not isinstance(published, (int, float))
+            or not math.isfinite(published)):
+        return None, f'{label} accuracy {published!r} is not a finite number'
+    return float(published), None
+
+
+def _gate_accuracy_evidence(accuracy: float | None, recorded: dict,
+                            copies: tuple[tuple[str, object], ...]) -> dict:
+    """Reconcile every published copy of an inference gate document with the scored accuracy.
+
+    A benchmark driver publishes the gate object it measured as `gate-result.json` and as
+    the `gate` block of `benchmark-summary.json`; a standalone run records a third copy
+    inside `eval-summary.json`, and `gate_accuracy` in the reward record is derived from
+    that same object. The scored accuracy is read from the reward record whenever it
+    records one, so each copy is independent evidence of it, and reconciling only one copy
+    would leave the others editable without consequence. A copy that was not recorded is
+    not reconciled: the detail names the copies that were, so a reviewer can see how much
+    corroboration a result carries.
     """
     name = 'gate_accuracy_evidence'
-    if gate_result is None:
-        return _check(name, SKIPPED, 'no gate result recorded with this result')
+    published = [(label, document) for label, document in copies if document is not None]
+    if not published:
+        return _check(name, SKIPPED, 'no published gate document recorded with this result')
     if recorded.get('deploy_success') == 0:
         # A deployment failure publishes no accuracy, and the benchmark driver may have
         # left a gate document behind before the run failed; that is diagnostic evidence
         # of a non-scoring run, not a quantity the receipt claims.
         return _check(name, SKIPPED, 'result records a failed deployment')
-    if not isinstance(gate_result, dict):
-        return _check(name, FAILED, 'gate result is not a JSON object')
-    published = gate_result.get('accuracy')
-    if published is None:
-        return _check(name, FAILED, 'gate result publishes no accuracy to reconcile')
-    if (isinstance(published, bool) or not isinstance(published, (int, float))
-            or not math.isfinite(published)):
-        return _check(name, FAILED,
-                      f'gate result accuracy {published!r} is not a finite number')
+    problems, values = [], []
+    for label, document in published:
+        value, problem = _published_accuracy(label, document)
+        if problem is None:
+            values.append((label, value))
+        else:
+            problems.append(problem)
     if accuracy is None:
-        return _check(name, FAILED, f'gate result records accuracy {published} but the '
-                                    'result published none')
-    if _close(published, accuracy):
-        return _check(name, OK, f'gate result accuracy {published} matches the scored accuracy')
-    return _check(name, FAILED,
-                  f'gate result accuracy {published} vs scored accuracy {accuracy}')
+        problems.extend(f'{label} records accuracy {value} but the result published none'
+                        for label, value in values)
+    else:
+        problems.extend(f'{label} accuracy {value} vs scored accuracy {accuracy}'
+                        for label, value in values if not _close(value, accuracy))
+    if problems:
+        return _check(name, FAILED, '; '.join(problems))
+    return _check(name, OK, f'scored accuracy {accuracy} matches '
+                            f'{_listed([label for label, _ in values])}')
 
 
 def audit(task_id: str, throughput: float, *, hardware: str | None = None, root: Path = ROOT,
           accuracy: float | None = None, scoring: dict | None = None,
           rewards: dict | None = None, runtime: dict | None = None,
-          gate_result: object = None,
+          gate_result: object = None, summary_gates: tuple[tuple[str, object], ...] = (),
           mode: str = 'manual', source: str = 'measured throughput') -> dict:
     """Price one measurement and audit it against the repository contract.
 
     `scoring`, `rewards`, `runtime`, and `gate_result` carry a recorded run's frozen
     verifier configuration, emitted rewards, runtime snapshot, and gate result; they are
-    omitted when a reviewer prices a throughput by hand. Recorded values are reproduced,
+    omitted when a reviewer prices a throughput by hand. `summary_gates` carries the
+    labelled gate block of every benchmark summary the result recorded, which an inference
+    gate publishes as further copies of `gate_result`. Recorded values are reproduced,
     never trusted.
     """
     cfg = load_task_config(task_id, root)
@@ -330,7 +355,8 @@ def audit(task_id: str, throughput: float, *, hardware: str | None = None, root:
                                  f"recomputed {'pass' if gate_passed else 'fail'} vs recorded "
                                  f"accuracy_within_tolerance={recorded['accuracy_within_tolerance']} "
                                  f'for {threshold}'))
-        checks.append(_gate_accuracy_evidence(accuracy, recorded, gate_result))
+        checks.append(_gate_accuracy_evidence(
+            accuracy, recorded, (('gate-result.json', gate_result), *summary_gates)))
 
     # Tasks that configure an agentic rollout also zero the reward when too few
     # episodes are solved; recompute that verdict from the recorded episode counts.
@@ -461,6 +487,19 @@ def _resolve_task(directory: Path, known: set[str]) -> str | None:
     return None
 
 
+def _summary_gates(embedded: object, published: object) -> tuple[tuple[str, object], ...]:
+    """Label the gate block of every benchmark summary one result directory recorded.
+
+    A standalone run records the summary twice, as `benchmark-summary.json` and inside the
+    `summary` block of `eval-summary.json`; a Harbor trial carries only the first. A
+    summary that is not an object, or that records no gate block, contributes no copy.
+    """
+    return tuple((f'the {label} gate', summary.get('gate'))
+                 for label, summary in (('benchmark-summary.json', published),
+                                        ('eval-summary.json summary', embedded))
+                 if isinstance(summary, dict))
+
+
 def collect_results(path: Path, *, root: Path = ROOT, task_id: str | None = None,
                     hardware: str | None = None) -> list[dict]:
     """Audit every verifier result directory found under a Harbor job or standalone output path."""
@@ -485,7 +524,8 @@ def collect_results(path: Path, *, root: Path = ROOT, task_id: str | None = None
             raise ValueError(f'{directory}: missing or malformed verifier-config.json; the '
                              'frozen scoring contract is required to audit a result')
         runtime = _read_json(directory / 'runtime.json') or {}
-        summary = document.get('summary') or _read_json(directory / 'benchmark-summary.json') or {}
+        published = _read_json(directory / 'benchmark-summary.json')
+        summary = document.get('summary') or published or {}
         resolved = task_id or _resolve_task(directory, known)
         if resolved is None:
             raise ValueError(f'{directory}: cannot identify the task; pass --task')
@@ -512,7 +552,8 @@ def collect_results(path: Path, *, root: Path = ROOT, task_id: str | None = None
             root=root,
             accuracy=rewards.get('gate_accuracy', summary.get('gate', {}).get('accuracy')),
             scoring=scoring, rewards=rewards, runtime=runtime,
-            gate_result=_read_json(directory / 'gate-result.json'), mode=mode,
+            gate_result=_read_json(directory / 'gate-result.json'),
+            summary_gates=_summary_gates(document.get('summary'), published), mode=mode,
             source=str(directory)))
     return records
 

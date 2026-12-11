@@ -63,8 +63,8 @@ before a reward is computed: a copy that was tampered with or truncated on the w
 trial instead of being priced. A `gate-result.json` that is not a readable JSON object is refused by
 name for the same reason. The video-only mode additionally requires the per-case verdicts inside the
 gate to match the `video-evidence.json` manifest. The [SOL audit](../docs/sol-audit.md#checks)
-repeats the accuracy comparison on a published result, which is where a receipt edited after the run
-is caught.
+repeats the accuracy comparison on every copy a published result recorded, which is where a receipt
+edited after the run is caught.
 
 ## Training gate verdicts
 

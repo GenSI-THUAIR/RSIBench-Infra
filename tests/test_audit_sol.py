@@ -436,7 +436,9 @@ def test_an_inference_gate_result_is_not_read_as_a_curve_verdict(tmp_path):
     # two copies must agree exactly.
     assert rewards['gate_accuracy'] == summary['gate']['accuracy']
     assert statuses(record)['gate_accuracy_evidence'] == audit_sol.OK
-    assert 'matches the scored accuracy' in details(record)['gate_accuracy_evidence']
+    assert details(record)['gate_accuracy_evidence'] == (
+        f"scored accuracy {summary['gate']['accuracy']} matches gate-result.json and "
+        'the benchmark-summary.json gate')
     assert failures(record) == []
 
 
@@ -452,7 +454,7 @@ def test_rejects_an_inference_receipt_that_contradicts_its_gate_result(tmp_path)
     [record] = audit_sol.collect_results(directory, root=ROOT)
     assert failures(record) == ['gate_accuracy_evidence']
     assert details(record)['gate_accuracy_evidence'] == (
-        f'gate result accuracy {scored - 0.05} vs scored accuracy {scored}')
+        f'gate-result.json accuracy {scored - 0.05} vs scored accuracy {scored}')
     # The verdict itself is unchanged: the recomputed gate still agrees with the record.
     assert statuses(record)['correctness_gate'] == audit_sol.OK
     assert audit_sol.main(['--result-dir', str(directory)]) == 1
@@ -460,10 +462,10 @@ def test_rejects_an_inference_receipt_that_contradicts_its_gate_result(tmp_path)
     # Evidence that cannot corroborate an inference gate, including a curve gate document,
     # which publishes a verdict and failure families but no accuracy.
     for index, (gate_result, expected) in enumerate((
-            (['not an object'], 'gate result is not a JSON object'),
-            (curve_gate_result(), 'gate result publishes no accuracy to reconcile'),
-            ({'accuracy': 'high'}, "gate result accuracy 'high' is not a finite number"),
-            ({'accuracy': True}, 'gate result accuracy True is not a finite number'))):
+            (['not an object'], 'gate-result.json is not a JSON object'),
+            (curve_gate_result(), 'gate-result.json publishes no accuracy to reconcile'),
+            ({'accuracy': 'high'}, "gate-result.json accuracy 'high' is not a finite number"),
+            ({'accuracy': True}, 'gate-result.json accuracy True is not a finite number'))):
         directory = harbor_result(tmp_path / f'malformed-{index}', scoring, rewards, summary,
                                   runtime)
         (directory / 'gate-result.json').write_text(json.dumps(gate_result))
@@ -480,14 +482,65 @@ def test_rejects_an_inference_receipt_that_contradicts_its_gate_result(tmp_path)
     assert statuses(record)['correctness_gate'] == audit_sol.SKIPPED
     assert failures(record) == ['gate_accuracy_evidence']
     assert details(record)['gate_accuracy_evidence'] == (
-        f'gate result records accuracy {scored} but the result published none')
+        f'gate-result.json records accuracy {scored} but the result published none')
+
+
+def test_rejects_an_inference_receipt_whose_benchmark_summary_was_edited(tmp_path):
+    """The summary copy is the one a reviewer reads, so it is reconciled like the others."""
+    scoring, reference, summary, rewards, runtime = complete_score_run(tmp_path, speedup=1.5)
+    scored = float(summary['gate']['accuracy'])
+
+    # The gate document and the reward record still agree; only the summary was edited,
+    # which leaves the published score untouched and the receipt no longer reproducible.
+    edited = {**summary, 'gate': {**summary['gate'], 'accuracy': scored - 0.05}}
+    directory = harbor_result(tmp_path / 'edited', scoring, rewards, edited, runtime)
+    (directory / 'gate-result.json').write_text(json.dumps(summary['gate']))
+    [record] = audit_sol.collect_results(directory, root=ROOT)
+    assert failures(record) == ['gate_accuracy_evidence']
+    assert details(record)['gate_accuracy_evidence'] == (
+        f'the benchmark-summary.json gate accuracy {scored - 0.05} vs scored accuracy {scored}')
+    assert statuses(record)['correctness_gate'] == audit_sol.OK
+    assert audit_sol.main(['--result-dir', str(directory)]) == 1
+
+    # A standalone run records a third copy inside eval-summary.json; every copy must
+    # agree, and the detail names each one that corroborated the scored accuracy.
+    standalone = standalone_result(tmp_path / 'standalone', scoring, rewards, summary)
+    (standalone / 'benchmark-summary.json').write_text(json.dumps(summary))
+    (standalone / 'gate-result.json').write_text(json.dumps(summary['gate']))
+    [record] = audit_sol.collect_results(standalone, root=ROOT)
+    assert failures(record) == []
+    assert details(record)['gate_accuracy_evidence'] == (
+        f'scored accuracy {scored} matches gate-result.json, the benchmark-summary.json '
+        'gate and the eval-summary.json summary gate')
+
+    drifted = standalone_result(tmp_path / 'drifted', scoring, rewards, edited)
+    (drifted / 'benchmark-summary.json').write_text(json.dumps(summary))
+    (drifted / 'gate-result.json').write_text(json.dumps(summary['gate']))
+    [record] = audit_sol.collect_results(drifted, root=ROOT)
+    assert failures(record) == ['gate_accuracy_evidence']
+    assert details(record)['gate_accuracy_evidence'] == (
+        f'the eval-summary.json summary gate accuracy {scored - 0.05} vs scored accuracy '
+        f'{scored}')
 
 
 def test_prices_an_inference_result_that_published_no_gate_result(tmp_path):
     scoring, reference, summary, rewards, runtime = complete_score_run(tmp_path, speedup=1.5)
     directory = harbor_result(tmp_path / 'absent', scoring, rewards, summary, runtime)
     [record] = audit_sol.collect_results(directory, root=ROOT)
+    # The summary still publishes the gate object, so one copy corroborates the score.
+    assert statuses(record)['gate_accuracy_evidence'] == audit_sol.OK
+    assert details(record)['gate_accuracy_evidence'] == (
+        f'scored accuracy {summary["gate"]["accuracy"]} matches '
+        'the benchmark-summary.json gate')
+    assert failures(record) == []
+
+    # A receipt that records no gate document at all has nothing to reconcile.
+    bare = harbor_result(tmp_path / 'bare', scoring, rewards,
+                         {'performance': summary['performance']}, runtime)
+    [record] = audit_sol.collect_results(bare, root=ROOT)
     assert statuses(record)['gate_accuracy_evidence'] == audit_sol.SKIPPED
+    assert details(record)['gate_accuracy_evidence'] == (
+        'no published gate document recorded with this result')
     assert failures(record) == []
     # Manual pricing has no recorded evidence to reconcile either.
     assert statuses(audit_sol.audit(LITE_TASK, 1.0))['gate_accuracy_evidence'] == audit_sol.SKIPPED
