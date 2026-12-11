@@ -1,0 +1,253 @@
+# Train on your own H20 cluster
+
+The two H20 training tasks are scored on a cluster you supply. Neither inference route reaches
+them: they declare no `platforms` section, so `scripts/release/build_standalone_bundle.py` refuses
+to bundle them, and the Modal lite provider is refused by name because it does not implement H20
+training environments. Instead a run configuration declares a `runtime.training` section,
+`schemas/training_run.py` compiles it into an isolated task snapshot, and
+`verify/training/train_verifier.py` grades that snapshot through two isolated experiment branches.
+
+This page is the operator procedure for that route: what your environment provider has to
+implement, what the run configuration may and may not set, what the compiler checks before
+anything is dispatched, and what the verifier leaves behind. `tasks/<task>/task.yaml` is still the
+contract; where this page disagrees with it, this page is the defect.
+
+## Task requirements
+
+| Requirement | `train-mimo-7b-sft-fp8` | `train-qwen3-4b-longctxgrpo` |
+| --- | --- | --- |
+| Training kind | `sft` | `rl` |
+| Curve gate protocol | `train-curve/1` | `rl-curve/5` |
+| Nodes per experiment | `1` | `2` |
+| GPUs per node | `8` | `8` |
+| Gate driver | `train_curve_driver.py` | `rl_curve_driver.py` |
+| Performance driver | `sft_perf_driver.py` | `rl_perf_driver.py` |
+| Readiness budget, seconds | `1800` | `5400` |
+| Driver budget, seconds | `14400` | `43200` |
+| Baseline denominator, step/hour | `1788.3229785674812` | `3.2572579510865967` |
+| Timed steps behind the denominator | `106` | `3` |
+| `parallel_experiments` | `true` (the default) | `false` |
+
+Both tasks allocate `NVIDIA_H20` GPUs, serve the SkyRL Tinker API from an engine tree at
+`/skyrl-workspace/SkyRL` inside the container, become ready on `GET /api/v1/healthz` answering HTTP
+200, and are handed the candidate's work as the OCI layer `submit_oci.tar.gz` that
+`solution/solve.sh` packs. Each branch runs in its own training job: the gate branch replays a
+frozen optimizer curve and decides correctness, the performance branch runs the timed workload and
+decides throughput, and neither can borrow the other's result. The per-task contracts, pinned
+revisions, and asset digests live in `tasks/train-mimo-7b-sft-fp8/README.md` and
+`tasks/train-qwen3-4b-longctxgrpo/README.md`.
+
+## 1. Implement a cluster environment provider
+
+`environment.import_path` names a subclass of `MLPlatformEnvironment`
+(`harbor_envs/abstract_mlplat/mlplatform_base.py`). This repository ships no provider that can run
+these tasks: the cluster request, container image, asset mounts, and credentials are yours, and
+none of them belongs in a public contract.
+
+Beyond the ordinary exec channel, `TrainVerifier` asks the provider for exactly one thing — a
+second, unstarted environment that hosts the training job of one experiment branch:
+
+```python
+def create_evaluation_environment(self, *, task, trial_paths, logger,
+                                  profile=None, mode='score', runtime=None, scoring=None):
+    """Return an unstarted training environment sized for this experiment profile."""
+```
+
+`profile` is the `ExperimentConfig` the task declared, and it carries everything the provider needs
+to size and label the job:
+
+| Field | What the provider does with it |
+| --- | --- |
+| `name` | `gate` or `performance`; label the job with it, because both branches can be alive at once |
+| `nodes`, `gpus_per_node` | Size the job; the verifier recounts the topology through `role_pod_names()` and aborts the branch when the platform reports a different one |
+| `environment_request_env` | The name of the variable your provider reads its own cluster create request from |
+| `readiness_timeout_sec`, `driver_timeout_sec` | Verifier phase budgets; a provider neither shortens nor extends them |
+| `overrides` | Already merged into the per-branch verifier configuration; the provider ignores them |
+
+The contract never carries a cluster request — it only names the variable that does. Both published
+tasks declare `environment_request_env: HARBOR_TRAIN_CREATE_REQUEST`, and what that variable holds
+is entirely your platform's business.
+
+Everything else is the ordinary platform surface: `start(force_build=False)`,
+`service_endpoint(port)`, `role_pod_names()` on a multi-node branch, `exec`, `upload_file`,
+`download_file`, and `stop(delete=True)`. Teardown also tries to download each branch's rank-0
+deployment log; a failure there is logged and never blocks teardown, so it costs evidence rather
+than the run.
+
+Mounts are pinned by absolute path, not by volume name. The model path, the dataset path, the
+checkpoint root, and the three `gate_policy.assets` paths are hashed into the workload and
+candidate configuration fingerprints the gate compares, so your job has to make those exact
+absolute paths resolve. Mounting the same bytes elsewhere and rewriting the path changes the
+fingerprint, and the gate reports the mismatch instead of the speedup.
+
+## 2. Write the run configuration
+
+```yaml
+jobs_dir: jobs
+n_attempts: 1
+n_concurrent_trials: 1
+agents:
+- name: oracle
+environment:
+  import_path: your_cluster_provider:H20TrainingEnvironment
+  delete: true
+tasks:
+- path: tasks/train-mimo-7b-sft-fp8
+runtime:
+  training:
+    driver_env:
+      HARBOR_TRAIN_CREATE_REQUEST: '{"image": "your-registry/skyrl-h20:pinned", "mounts": ["your-volume:/mnt/assets"]}'
+    task_env:
+      NCCL_SOCKET_IFNAME: your-interface
+```
+
+Keep this file out of `configs/`. The `configs` group of
+`scripts/release/check_repo_health.py` requires every configuration tracked there to name an
+environment module that is tracked too, and your provider is not part of this repository. `jobs/`
+is ignored by Git and is a good place for it.
+
+| Section | Owner | Contents |
+| --- | --- | --- |
+| `environment.import_path` | you | The provider module and attribute; a value without `:` is refused, and so is the Modal lite provider |
+| `runtime.training.driver_env` | you | Variables merged into `verifier.environment.env` — the trusted verifier environment, which creates the training jobs and runs the drivers |
+| `runtime.training.task_env` | you | Variables merged into `environment.env` — the training job's own environment |
+| `tasks` | you | Exactly one local task path; a second entry, an extra key such as `name`, or a `datasets` list is refused |
+| `verifier` | the task | Only `verify.training.train_verifier:TrainVerifier`, with no `kwargs`; this route has no smoke or calibration mode |
+| `environment.override_*` | the task | Refused: training hardware must match `task.yaml` |
+| `runtime.resources`, `runtime.baseline_policy`, `runtime.evaluation_mode` | the task | Refused: on this route `runtime` may hold only the `training` section |
+
+Both variable blocks are string-to-string mappings, and neither may replace a variable the contract
+already declares: a collision is refused by name instead of quietly changing the graded run. Only
+the key names are recorded afterwards, because a value may carry a credential.
+
+## 3. Compile the run offline
+
+```bash
+bash scripts/run/run_task.sh --config jobs/h20-training.yaml \
+  --path tasks/train-mimo-7b-sft-fp8 --print-config
+```
+
+`scripts/run/run_task.sh` passes the Modal inference configuration first and the Harbor CLI applies
+the last `--config`, so your file decides the run. `--print-config` resolves everything and
+dispatches nothing, which is the cheapest way to see what the compiler produced.
+
+Every rejection is raised before the snapshot directory exists, so a refused configuration leaves
+nothing behind. A configuration that compiles writes two things:
+
+| Path | Contents |
+| --- | --- |
+| `<work>/tasks/<task>/` | The snapshot: `task.yaml` with your variables merged in, copies of `environment/`, `solution/`, and `tests/`, and the artifacts `schemas/build.py` compiles from them |
+| `<work>/sources.json` | The provenance record: source path, SHA-256 of the source and of the compiled `task.yaml`, snapshot path, provider import path, training kind, whether verification is disabled, and the injected key names |
+
+`<work>` defaults to `jobs/.compiled-training/training-<random>` under the run root, so the task
+tree is only read and hashed, never written to.
+
+Compilation also loads the compiled `tests/verifier-config.json` through the verifier's own strict
+loader. A contract defect — a driver name the protocol does not expect, a readiness block with no
+acceptable status, a gate and performance pair whose critical configuration fingerprints differ, or
+a recipe still pending real-cluster calibration — is therefore reported here rather than hours into
+a cluster run.
+
+## 4. Launch the scored run
+
+Drop `--print-config` to dispatch. Before either branch starts, the verifier collects the
+candidate's `submit_oci.tar.gz` and `patch-metadata.json` and verifies the clean baseline of the
+engine tree, so a submission that rewrote tracked engine sources is rejected before any GPU is
+held. Each branch then opens its own phases, every one of which is recorded under
+`<trial>/verifier/phases/` as a `verifier-phase/1` record:
+
+| Phase | Budget | What happens |
+| --- | --- | --- |
+| `<profile>-environment` | the enclosing verifier phase | The training job is created and started, while the trusted driver bundle is uploaded to `/logs/verifier/<profile>` in parallel |
+| `<profile>-network-preflight` | `network_preflight.timeout_sec` | Only when the contract declares the optional block; no published task does |
+| `<profile>-readiness` | `readiness_timeout_sec` | The patched service is started and polled until it answers the readiness path, then port ownership is asserted |
+| `<profile>-driver` | `driver_timeout_sec` | The trusted driver runs detached against the service endpoint |
+| `<profile>-artifact` | 600 seconds | The driver's output file is downloaded to the host |
+| `<profile>-teardown` | 180 seconds | Rank-0 logs are collected and the training job is stopped and deleted |
+
+The gate branch validates the admitted curve assets before its training job starts, so an asset
+that is not admitted fails fast. A nested phase can only shorten the deadline it inherits from the
+enclosing `verifier` phase; see
+[Verifier phases and infrastructure receipts](../verify/README.md#verifier-phases-and-infrastructure-receipts).
+
+## 5. Read what the verifier recorded
+
+| Path | Contents |
+| --- | --- |
+| `reward.json` | The score record |
+| `gate-result.json` | The gate verdict, including `performance_contract_failures` when the performance branch contradicted the contract |
+| `gate/gate-signals.json` | The measured curve the gate driver published |
+| `performance/performance-summary.json` | The timed-step summary the performance driver published |
+| `<profile>-verifier-config.json` | The flat per-branch configuration both the controller and the driver read |
+| `<profile>-rank-0.log` | Rank-0 deployment log of each branch |
+| `phases/` | One record per phase above |
+
+All of them live in `<trial>/verifier/`. The score record carries the training reward keys:
+
+| Key | Meaning |
+| --- | --- |
+| `reward` | The measured speedup when the gate passed, `0.0` when it failed |
+| `speedup` | `steps_per_hour` divided by `baseline_steps_per_hour`, published whether or not the gate passed |
+| `gate_passed`, `gate_status` | The gate verdict as a flag and as its name |
+| `gate_failure_count` | How many failures the gate result names |
+| `steps_per_hour` | `timed_step_count` times 3600, divided by `timed_steps_sec` |
+| `timed_steps_sec`, `timed_step_count` | What the performance driver measured |
+| `baseline_steps_per_hour`, `baseline_timed_steps_sec` | The contract denominator, and the seconds it implies for the same step count |
+| `deploy_success` | `1`; a branch that never deployed raises instead of being scored |
+
+A gate verdict of `INCONCLUSIVE` or `INFRA_ERROR` is not a score. Scoring raises
+`Gate status ... cannot be scored and must be retried by the harness`, the trial ends with no score
+record, and the harness retries it instead of publishing a zero. A `FAIL` verdict is a scored
+attempt whose `reward` is zero. [Training gate verdicts](../verify/README.md#training-gate-verdicts)
+describes each status and what counts as a failure.
+
+`scripts/analysis/audit_sol.py` reprices a recorded training result offline: it divides the recorded
+`steps_per_hour` by the `step/hour` denominator of the run's own frozen contract, checks that
+denominator against the one `task.yaml` declares, and reports the recorded `gate_passed` as the
+correctness check — or skips that check when the reward record carries no verdict, because a curve
+gate cannot be recomputed from the published evidence alone. See
+[Auditing speedup and SOL scores](sol-audit.md).
+
+## Recording and admitting curve assets
+
+A gate compares the candidate's curve against the frozen, reference, and calibration assets that
+`gate_policy.assets` names by path and digest. Producing a new set is a cluster procedure, not a
+scoring one:
+
+| Step | Tool |
+| --- | --- |
+| Record an unadmitted curve on a real cluster, optionally with a negative control | `scripts/calibration/train_record_curve.py` |
+| Compare FP8 against BF16 quality before admitting an SFT curve | `scripts/calibration/compare_sft_precision.py` |
+| Admit a recorded SFT curve against a task contract and a run manifest | `scripts/calibration/admit_sft_curve.py` |
+| Register a measured throughput denominator | `scripts/calibration/record_harbor_baseline.py` |
+
+Recording needs a relaxed admission check, which is why `verifier.disable` exists on this route and
+why such a run can never be a result: the compiler records `verifier_disabled` in `sources.json`,
+and a run with verification switched off produces no score record at all. Harbor reads the flag
+through its own parser, so every spelling it accepts as enabled still refuses an uncalibrated
+recipe.
+
+## Troubleshooting
+
+Each message below is raised before or during a run by the module named next to it.
+
+| Message | Raised by | Cause and fix |
+| --- | --- | --- |
+| `Training requires an explicit environment provider import_path` | `schemas/training_run.py` | `environment.import_path` is missing or is not a `module:attribute` pair. There is no default provider for this route |
+| `The Modal lite provider does not implement H20 training environments` | `schemas/training_run.py` | The configuration selected the inference adapter, usually by passing `--env modal`. Select your own provider instead |
+| `Training runtime only accepts the training section` | `schemas/training_run.py` | `runtime` also carries `resources`, `baseline_policy`, or `evaluation_mode`. Those belong to the inference route |
+| `runtime.training only accepts task_env/driver_env` | `schemas/training_run.py` | A key such as `launch_env` was written under `runtime.training`. Launch variables are owned by `task.yaml` |
+| `Training environment variables must be string mappings` | `schemas/training_run.py` | A value is a number or a boolean. Quote it; the environment of a process is strings |
+| `may not replace variables task.yaml declares` | `schemas/training_run.py` | A caller variable collides with one the contract declares. Rename yours: the contract's value is part of what is graded |
+| `Training hardware must match task.yaml; resource overrides are forbidden` | `schemas/training_run.py` | An `override_gpus` or `override_cpus` field was set. The topology is part of the measured result |
+| `Training runs require exactly one explicit task path` | `schemas/training_run.py` | The configuration lists two tasks, a `datasets` entry, or an extra key beside `path`. Launch one task per run |
+| `Training runs require TrainVerifier without inference mode overrides` | `schemas/training_run.py` | A `verifier.import_path` or `verifier.kwargs` from an inference configuration survived. Remove them; there is no mode to choose |
+| `runtime.training cannot compile it` | `schemas/training_run.py` | The task path names an inference task. Launch it through the inference route |
+| `Training recipe is pending real-cluster calibration and cannot be scored` | `schemas/performance_baseline.py` | The contract has no measured denominator yet. Record one before asking for a score |
+| `topology mismatch` | `verify/training/train_verifier.py` | The platform reported fewer or duplicate pods than the branch requires. The job was scheduled smaller than it was requested |
+| `Gate and Performance critical configuration fingerprints must match` | `verify/training/train_verifier.py` | The two branches would train different workloads. Compare the `overrides` of both experiments in `task.yaml` |
+| `Gate and Performance did not use the same verified patch SHA256` | `verify/training/train_verifier.py` | The branches did not run the same submission; a stale layer was left on a node |
+| `curve driver frozen/config identity mismatch` | `verify/training/train_curve_driver.py` | The admitted frozen asset was recorded for a different identity or schedule than the configuration asks for |
+| `multimodal SFT frozen asset missing images; cannot fall back to text replay` | `verify/training/train_curve_driver.py` | The frozen asset lost its pixels, so the replay would score a different workload. Re-record it |
+| `optimizer loop deviated from frozen schedule` | `verify/training/train_curve_driver.py` | The candidate changed the minibatch order or count. The schedule is part of the gate |
+| `cannot be scored and must be retried by the harness` | `verify/training/train_verifier.py` | The gate ended `INCONCLUSIVE` or `INFRA_ERROR`. Nothing is wrong with the submission; the attempt has to be repeated |
