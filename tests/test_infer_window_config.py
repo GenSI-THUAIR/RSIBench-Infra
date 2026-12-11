@@ -272,7 +272,11 @@ class WindowStagingTest(unittest.IsolatedAsyncioTestCase):
                 verifier._download_window_evidence = AsyncMock()
 
                 async def download(source, destination):
-                    destination.write_text(json.dumps(summary(0.975)))
+                    document = summary(0.975)
+                    # The gate document the driver publishes separately must agree with the summary.
+                    if Path(source).name == "gate-result.json":
+                        document = document["gate"]
+                    destination.write_text(json.dumps(document))
 
                 env = SimpleNamespace(
                     upload_file=AsyncMock(), download_file=AsyncMock(side_effect=download),

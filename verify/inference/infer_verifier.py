@@ -530,6 +530,16 @@ def _required_float(values: Mapping[str, object], key: str) -> float:
     return value
 
 
+def _published_gate_matches(summary_gate: object, gate_result: object) -> bool:
+    """Compare the two copies of one gate object the trusted benchmark driver publishes.
+
+    Canonical JSON instead of Python equality: a reference gate can publish a non-finite metric,
+    and `==` holds on NaN only because the JSON parser hands both copies one shared object, which
+    is not a guarantee worth resting a scoring rejection on.
+    """
+    return json.dumps(summary_gate, sort_keys=True) == json.dumps(gate_result, sort_keys=True)
+
+
 def _build_rollout_rewards(
     gate: Mapping[str, object],
     verdict: Mapping[str, Any],
@@ -1215,10 +1225,20 @@ class InferVerifier(GrmGradedVerifier):
         )
         if not isinstance(summary, Mapping):
             raise TypeError("benchmark-summary.json must contain an object")
-        if video_evidence is not None:
-            gate = json.loads((self.trial_paths.verifier_dir / 'gate-result.json').read_text())
-            if summary.get('gate') != gate or gate.get('cases') != video_evidence['cases']:
-                raise ValueError('video gate / evidence / benchmark summary mismatch')
+        # Every gate kind writes gate-result.json and the summary's gate key from one sandbox-side
+        # object, so the two copies must still agree here. Scoring is the cheapest place to reject a
+        # tampered or truncated copy; the post-hoc audit only catches it after the run is published.
+        gate_path = self.trial_paths.verifier_dir / "gate-result.json"
+        try:
+            gate: Any = json.loads(gate_path.read_text())
+        except json.JSONDecodeError as exc:
+            raise ValueError(f"gate-result.json is not valid JSON: {exc}") from exc
+        if not isinstance(gate, Mapping):
+            raise TypeError("gate-result.json must contain an object")
+        if not _published_gate_matches(summary.get("gate"), gate):
+            raise ValueError("gate-result.json / benchmark summary gate mismatch")
+        if video_evidence is not None and gate.get("cases") != video_evidence["cases"]:
+            raise ValueError("video gate / evidence mismatch")
         return summary
 
 

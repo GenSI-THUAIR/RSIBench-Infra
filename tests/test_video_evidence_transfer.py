@@ -46,17 +46,19 @@ class VideoEvidenceTransferTest(unittest.IsolatedAsyncioTestCase):
     async def test_summary_only_rejects_inconsistent_evidence(self):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp)
+            evidence=[{'id':'case-1','file':'video-outputs/case-1.mp4','sha256':'a'*64}]
+            # Both published copies of the gate agree; only the per-case evidence disagrees.
+            gate={'accuracy':1.0,'passed':True,'cases':[{**evidence[0],'sha256':'b'*64}]}
+            files={'gate-result.json':gate,'video-evidence.json':{'cases':evidence},
+                'benchmark-summary.json':{'gate':gate}}
             async def download(source,target):
-                name=Path(source).name
-                data={'cases':[{'id':'case-1','file':'video-outputs/case-1.mp4','sha256':'a'*64}]} if name=='video-evidence.json' else {}
-                if name=='benchmark-summary.json':data={'gate':{'accuracy':1.0}}
-                Path(target).write_text(json.dumps(data))
+                Path(target).write_text(json.dumps(files.get(Path(source).name,{})))
             environment=SimpleNamespace(exec=AsyncMock(return_value=SimpleNamespace(stdout='done',stderr='')),
                 download_file=download,download_completed_file=download)
             verifier=SimpleNamespace(environment=environment,trial_paths=SimpleNamespace(verifier_dir=root))
             async def collect(ids,**kwargs):return await InferVerifier._download_video_evidence(verifier,ids,**kwargs)
             verifier._download_video_evidence=collect
-            with self.assertRaisesRegex(ValueError,'mismatch'):
+            with self.assertRaisesRegex(ValueError,'video gate / evidence mismatch'):
                 await InferVerifier._collect_clean_benchmark(verifier,0,{'video_benchmark':{'mode':'video-only','case_ids':['case-1']}},
                     SimpleNamespace(gate_kind='video-reference',collect_video_outputs=False))
 

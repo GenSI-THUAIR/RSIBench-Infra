@@ -56,6 +56,16 @@ attempt rather than being published as a zero quality score. A launch wrapper th
 itself broke is not infrastructure: that stays a candidate failure and is scored by the domain
 verifier.
 
+`InferVerifier` collects benchmark artifacts in a `clean-artifact` phase of its own. The trusted
+driver publishes one gate object twice, as `gate-result.json` and as the `gate` key of
+`benchmark-summary.json`, and the collection step reconciles the two copies for every gate kind
+before a reward is computed: a copy that was tampered with or truncated on the way back ends the
+trial instead of being priced. A `gate-result.json` that is not a readable JSON object is refused by
+name for the same reason. The video-only mode additionally requires the per-case verdicts inside the
+gate to match the `video-evidence.json` manifest. The [SOL audit](../docs/sol-audit.md#checks)
+repeats the accuracy comparison on a published result, which is where a receipt edited after the run
+is caught.
+
 ## Training gate verdicts
 
 `training/rl_gate.py` is the pure decision module both training tasks share: `evaluate_curve`

@@ -91,7 +91,11 @@ writes its summary to `gate-result.json`, the `gate` block of
 `benchmark-summary.json` is that same object, and `gate_accuracy` in the reward
 record is derived from it, so `gate_accuracy_evidence` reconciles the gate
 document with the accuracy the audit priced. A receipt edited in one file but not
-the other is a failure. The check compares only the accuracy: the reference gates
+the other is a failure. Scoring already rejects a disagreement between those two
+files before it computes a reward
+([verifier phases](../verify/README.md#verifier-phases-and-infrastructure-receipts)),
+so this check covers a receipt edited after the run was published. The check
+compares only the accuracy: the reference gates
 (video, action, realtime video) and the C1 speech gate publish further fields
 such as per-case verdicts and WER, which the audit does not recompute.
 
