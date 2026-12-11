@@ -24,12 +24,15 @@ from harbor.models.job.config import JobConfig
 from harbor.models.task.task import Task
 
 ROOT = Path(__file__).resolve().parents[1]
-RESOURCE_KEYS = {'nodes', 'gpus', 'gpu_types', 'cpus', 'memory_mb', 'storage_mb'}
+# Ordered so a compiled snapshot keeps the same allocation field order in every interpreter.
+RESOURCE_KEYS = ('nodes', 'gpus', 'gpu_types', 'cpus', 'memory_mb', 'storage_mb')
 BACKENDS = {'harbor_envs.modal:ModalEnvironment': 'modal'}
+INPUT_GROUP_KEYS = {'model': {'repository', 'revision', 'volume', 'manifest', 'manifest_sha256'},
+                    'data': {'volume', 'manifest', 'manifest_sha256'}}
 
 
 def resources(base, override):
-    unknown = set(override) - RESOURCE_KEYS
+    unknown = set(override) - set(RESOURCE_KEYS)
     if unknown:
         raise ValueError(f'Unknown resource fields: {sorted(unknown)}')
     result = {key: deepcopy(base[key]) for key in RESOURCE_KEYS if key in base}
@@ -93,6 +96,37 @@ def step_files(source: Path, cfg: dict, instruction_cfg: dict) -> dict[Path, byt
     return files
 
 
+def input_group(source: Path, label: str, kind: str, descriptor, mount: str | None = None) -> dict:
+    """Validate one read-only Modal input group and resolve it into a runtime input entry.
+
+    The runtime spec reaches the verifier and both Modal adapters, which read 'mount' and
+    'volume' directly; rejecting a malformed group here keeps a mistyped asset field from
+    surfacing only once a scored run has allocated its sandboxes.
+    """
+    if not isinstance(descriptor, dict):
+        raise ValueError(f'{source.name}: {label} must be a mapping of asset fields')
+    required = INPUT_GROUP_KEYS[kind]
+    missing = sorted(required - set(descriptor))
+    if missing:
+        raise ValueError(f'{source.name}: {label} is missing required fields: {missing}')
+    unknown = sorted(set(descriptor) - required - {'mount'})
+    if unknown:
+        raise ValueError(f'{source.name}: {label} has unknown fields: {unknown}')
+    for key, value in sorted(descriptor.items()):
+        if not isinstance(value, str) or not value:
+            raise ValueError(f'{source.name}: {label} field {key} must be a nonempty string')
+    # Only the primary model and data groups have a default mount; an extra model must declare one.
+    mount = mount or descriptor.get('mount')
+    if not mount:
+        raise ValueError(f'{source.name}: {label} requires an explicit mount path')
+    if not mount.startswith('/'):
+        raise ValueError(f'{source.name}: {label} mount must be an absolute path: {mount}')
+    raw = (source/descriptor['manifest']).read_bytes()
+    if sha(raw) != descriptor['manifest_sha256']:
+        raise ValueError(f'{source.name}: {label} manifest SHA mismatch')
+    return {**descriptor, 'kind': kind, 'mount': mount, 'files': json.loads(raw)['files']}
+
+
 def modal_files(source: Path, cfg: dict, overrides: dict, mode: str,
                 baseline_policy: str = 'strict', evaluation_mode: str = 'separate') -> dict[Path, bytes]:
     """Materialize Modal runtime files for one task from the caller config and task.yaml."""
@@ -128,19 +162,18 @@ def modal_files(source: Path, cfg: dict, overrides: dict, mode: str,
     serve = allocations['serve']
     if serve.get('gpus', 0) < 1 or len(serve['gpu_types']) != 1:
         raise ValueError('Modal inference Serve requires one GPU type and at least one GPU')
-    inputs = []
+    absent = [kind for kind in ('model', 'data') if not isinstance(platform.get(kind), dict)]
+    if absent:
+        raise ValueError(f'{source.name}: platforms.modal requires a mapping for each asset group: {absent}')
     mounts = input_mounts(platform, scoring)
-    for kind, mount in [('model', mounts['model']), ('data', mounts['data'])]:
-        descriptor = platform[kind]
-        raw = (source/descriptor['manifest']).read_bytes()
-        if sha(raw) != descriptor['manifest_sha256']:
-            raise ValueError(f'{source.name}: {kind} manifest SHA mismatch')
-        inputs.append({**descriptor,'kind':kind,'mount':mount,'files':json.loads(raw)['files']})
-    for extra in platform.get('extra_models', []):
-        raw = (source/extra['manifest']).read_bytes()
-        if sha(raw) != extra['manifest_sha256']:
-            raise ValueError(f'{source.name}: extra model manifest SHA mismatch')
-        inputs.append({**extra, 'kind': 'model', 'files': json.loads(raw)['files']})
+    inputs = [input_group(source, kind, kind, platform[kind], mounts[kind]) for kind in ('model', 'data')]
+    inputs += [input_group(source, f'extra model {index}', 'model', extra)
+               for index, extra in enumerate(platform.get('extra_models', []))]
+    mounted = set()
+    for group in inputs:
+        if group['mount'] in mounted:
+            raise ValueError(f'{source.name}: two Modal input groups share the mount path {group["mount"]}')
+        mounted.add(group['mount'])
     setup = source/platform['setup'] if platform.get('setup') else None
     dockerfile = cpu_image_recipe(platform['image'],scoring['engine_repo'],setup is not None,platform.get('entrypoint'))
     metadata = cfg.setdefault('metadata', {})

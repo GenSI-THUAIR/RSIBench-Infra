@@ -28,6 +28,16 @@ python -m schemas.sol_presets --hardware H200 --json
   the task directory, and no rewrite of `task.yaml`.
 - `schemas/run_config.py` materializes a temporary snapshot, so launching a run never mutates
   `tasks/<task>/`.
+- Every read-only Modal input group (`platforms.modal.model`, `platforms.modal.data`, and each
+  `platforms.modal.extra_models` entry) is resolved at launch time into one runtime input with a
+  pinned volume, a manifest verified against its recorded digest, and an absolute mount path. The
+  primary model and data groups fall back to the scoring model path and the shared data mount; an
+  extra model has no default and declares its own `mount`. An unknown field inside a group is
+  refused instead of ignored, so a mistyped `mount` key cannot silently leave a volume at the
+  default path, and two groups may not resolve to the same mount path, which the read-only Volume
+  plan could honour only by dropping one of them.
+- The compiled allocation keeps a fixed field order, so one run configuration and `task.yaml`
+  compile to the same snapshot bytes in any interpreter.
 - `--check` writes nothing and fails when an artifact the contract would generate is missing, when
   `task.toml` or `tests/verifier-config.json` differs from `task.yaml` in meaning, or when
   `instruction.md` differs from the rendered template by a single byte. A path that holds no
