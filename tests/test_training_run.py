@@ -1,6 +1,7 @@
 """Compile Harbor training snapshots and verify pending rejection and environment isolation."""
 import json
 from pathlib import Path
+import re
 import shutil
 
 import pytest
@@ -161,7 +162,7 @@ def test_unsupported_training_kind_is_refused(tmp_path):
     (lambda c: c["runtime"].update(training="EXAMPLE_TRAIN_RUNTIME=caller-provided"), "task_env/driver_env"),
     (lambda c: c["runtime"]["training"].update(launch_env={}), "task_env/driver_env"),
     (lambda c: c["runtime"]["training"].update(task_env={"EXAMPLE_TRAIN_PORT": 8000}), "string mappings"),
-    (lambda c: c.update(environment="external_provider:TrainingEnvironment"), "environment section"),
+    (lambda c: c.update(environment="external_provider:TrainingEnvironment"), "environment must be a mapping"),
     (lambda c: c["environment"].update(import_path="TrainingEnvironment"), "provider import_path"),
     (lambda c: c.update(tasks={"path": TASK}), "exactly one explicit task path"),
     (lambda c: c["tasks"].append({"path": TASK}), "exactly one explicit task path"),
@@ -171,6 +172,7 @@ def test_unsupported_training_kind_is_refused(tmp_path):
     (lambda c: c.update(verifier="disable"), "must be a mapping"),
     (lambda c: c.update(verifier={"import_path": "verify.inference.verifier:Verifier"}), "without inference mode"),
     (lambda c: c.update(verifier={"kwargs": {"mode": "smoke"}}), "without inference mode"),
+    (lambda c: c["tasks"][0].update(path=None), "only a local path"),
     (lambda c: c["tasks"][0].update(path="docs"), "No task.yaml"),
 ])
 def test_malformed_training_configuration_is_refused_by_name(tmp_path, mutate, message):
@@ -179,6 +181,54 @@ def test_malformed_training_configuration_is_refused_by_name(tmp_path, mutate, m
     mutate(config)
     with pytest.raises(ValueError, match=message):
         prepare_run(config, directory=tmp_path / "compiled")
+    assert not (tmp_path / "compiled").exists()
+
+
+@pytest.mark.parametrize("section,value,shape", [
+    ("runtime.training", "task_env=caller-provided", "a str"),
+    ("runtime.training", ["task_env"], "a list"),
+    ("runtime.training", None, "an empty section"),
+    ("runtime.training.task_env", "EXAMPLE_TRAIN_RUNTIME=caller-provided", "a str"),
+    ("runtime.training.task_env", None, "an empty section"),
+    ("runtime.training.driver_env", ["EXAMPLE_DRIVER_RUNTIME"], "a list"),
+    ("environment", "external_provider:TrainingEnvironment", "a str"),
+    ("environment", None, "an empty section"),
+    ("verifier", "disable", "a str"),
+    ("verifier", ["disable"], "a list"),
+])
+def test_a_mis_shaped_training_section_is_named_rather_than_read_blindly(tmp_path, section, value, shape):
+    """Each section the training compiler reads names itself, its contents, and the shape written.
+
+    These sections used to carry three inline checks of their own, which named neither the shape
+    the author wrote nor, for the variable mappings, which of the two blocks was at fault.
+    """
+    config = run_config()
+    parent = config
+    *path, leaf = section.split(".")
+    for key in path:
+        parent = parent[key]
+    parent[leaf] = value
+    with pytest.raises(ValueError, match=rf"^{re.escape(section)} must be a mapping of .+, not {shape}$"):
+        prepare_run(config, directory=tmp_path / "compiled")
+    assert not (tmp_path / "compiled").exists()
+
+
+def test_both_routes_refuse_a_mis_shaped_section_with_the_same_words(tmp_path):
+    """One run YAML syntax, one refusal: the verifier section reads the same on either route.
+
+    The two compilers are selected by runtime.training, which an author does not think of as
+    choosing a dialect, so a section written as a scalar must not produce two different sentences
+    depending on which compiler happened to read it.
+    """
+    inference = yaml.safe_load((ROOT / "configs/harbor-modal-smoke.yaml").read_text())
+    inference["tasks"] = [{"path": "tasks/infer-qwen3vl-32b"}]
+    messages = set()
+    for config in (run_config(), inference):
+        config["verifier"] = "disable"
+        with pytest.raises(ValueError) as refusal:
+            prepare_run(config, directory=tmp_path / "compiled")
+        messages.add(str(refusal.value))
+    assert messages == {"verifier must be a mapping of Harbor verifier fields, not a str"}
     assert not (tmp_path / "compiled").exists()
 
 

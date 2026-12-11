@@ -47,6 +47,29 @@ def mapping_section(value, label: str, contents: str) -> dict:
     raise ValueError(f'{label} must be a mapping of {contents}, not {shape}')
 
 
+def task_sources(entries, *, root: Path) -> list[Path]:
+    """Resolve every task entry to its source directory before any snapshot directory exists.
+
+    Both checks here read only entry['path']: the shape of the entry, and the task name it claims.
+    A snapshot holds one directory per task name, so two entries claiming the same name, such as
+    two relative spellings of one task, have to be refused before the first task compiles. The
+    duplicate check used to run inside the compile loop, where it left a half-built snapshot on
+    disk and made the next compilation of the same configuration fail with FileExistsError.
+    """
+    sources: dict[str, Path] = {}
+    for entry in entries:
+        # A bare path, an entry with no path, and a non-string path are named here rather than
+        # surfacing later as a TypeError or a KeyError raised while resolving the task directory.
+        if not isinstance(entry, dict) or set(entry) != {'path'} or not isinstance(entry['path'], str):
+            raise ValueError('Compiled YAML tasks accept only a local path')
+        source = (root/entry['path']).resolve()
+        if source.name in sources:
+            raise ValueError(f'Duplicate task name: {source.name} is claimed by '
+                             f'{sources[source.name]} and {source}')
+        sources[source.name] = source
+    return list(sources.values())
+
+
 def verifier_disabled(verifier: dict) -> bool:
     """Resolve verifier.disable exactly as Harbor resolves it when it runs the compiled snapshot.
 
@@ -323,11 +346,7 @@ def prepare_run(config: dict, *, root: Path = ROOT, directory: Path | None = Non
         raise ValueError('Use explicit tasks paths in the run YAML; generated datasets are no longer configuration sources')
     if not config.get('tasks'):
         raise ValueError('Run YAML requires at least one task')
-    for entry in config['tasks']:
-        # A bare path, an entry with no path, and a non-string path are named here rather than
-        # surfacing later as a TypeError or a KeyError raised while resolving the task directory.
-        if not isinstance(entry, dict) or set(entry) != {'path'} or not isinstance(entry['path'], str):
-            raise ValueError('Compiled YAML tasks accept only a local path')
+    sources = task_sources(config['tasks'], root=root)
     verifier = mapping_section(config.get('verifier', {}), 'verifier', 'Harbor verifier fields')
     disabled = verifier_disabled(verifier)
     kwargs = mapping_section(verifier.get('kwargs', {}), 'verifier.kwargs', 'verifier keyword arguments')
@@ -343,12 +362,7 @@ def prepare_run(config: dict, *, root: Path = ROOT, directory: Path | None = Non
     directory.mkdir(parents=True,exist_ok=True)
     (directory/'run-source.json').write_text(json.dumps({**config,'runtime':runtime},indent=2,default=str)+'\n')
     manifest = []
-    names = set()
-    for entry in config['tasks']:
-        source = (root/entry['path']).resolve()
-        if source.name in names:
-            raise ValueError(f'Duplicate task name: {source.name}')
-        names.add(source.name)
+    for entry, source in zip(config['tasks'], sources):
         cfg = load_yaml(source/'task.yaml')
         destination = directory/'tasks'/source.name
         destination.mkdir(parents=True,exist_ok=False)

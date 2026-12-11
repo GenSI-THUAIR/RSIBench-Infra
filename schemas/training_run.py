@@ -20,7 +20,7 @@ from harbor.models.task.task import Task
 import yaml
 
 from schemas.build import build_task, is_training_scoring, load_yaml
-from schemas.run_config import verifier_disabled
+from schemas.run_config import mapping_section, task_sources, verifier_disabled
 from verify.training.train_verifier import _load_train_config
 
 SUPPORTED_TRAINING_KINDS = {"sft", "rl"}
@@ -79,15 +79,16 @@ def prepare_training_run(config: dict, *, root: Path, directory: Path | None = N
     runtime = config.pop("runtime")
     if set(runtime) != {"training"}:
         raise ValueError("Training runtime only accepts the training section")
-    settings = runtime["training"]
-    if not isinstance(settings, dict) or set(settings) - {"task_env", "driver_env"}:
+    # Both routes read a run YAML of the same syntax, so a mis-shaped section is named the one way.
+    settings = mapping_section(runtime["training"], "runtime.training", "task_env/driver_env settings")
+    if set(settings) - {"task_env", "driver_env"}:
         raise ValueError("runtime.training only accepts task_env/driver_env")
-    for env in settings.values():
-        if not isinstance(env, dict) or any(not isinstance(k, str) or not isinstance(v, str) for k, v in env.items()):
+    for name, env in settings.items():
+        env = mapping_section(env, f"runtime.training.{name}", "environment variables")
+        if any(not isinstance(k, str) or not isinstance(v, str) for k, v in env.items()):
             raise ValueError("Training environment variables must be string mappings")
-    environment = config.get("environment")
-    if not isinstance(environment, dict):
-        raise ValueError("Training requires an environment section selecting a cluster provider")
+    environment = mapping_section(config.get("environment"), "environment",
+                                  "Harbor environment fields selecting a cluster provider")
     provider = environment.get("import_path")
     if not isinstance(provider, str) or ":" not in provider:
         raise ValueError("Training requires an explicit environment provider import_path")
@@ -103,15 +104,16 @@ def prepare_training_run(config: dict, *, root: Path, directory: Path | None = N
     unknown = set(config) - set(JobConfig.model_fields)
     if unknown:
         raise ValueError(f"Unknown training run fields: {sorted(unknown)}")
-    verifier = config.setdefault("verifier", {})
-    if not isinstance(verifier, dict):
-        raise ValueError("The verifier section must be a mapping of Harbor verifier fields")
+    verifier = mapping_section(config.get("verifier", {}), "verifier", "Harbor verifier fields")
+    config["verifier"] = verifier
     verifier_path = "verify.training.train_verifier:TrainVerifier"
     if verifier.get("import_path", verifier_path) != verifier_path or verifier.get("kwargs"):
         raise ValueError("Training runs require TrainVerifier without inference mode overrides")
     verifier["import_path"] = verifier_path
     disabled = verifier_disabled(verifier)
-    source = (root / tasks[0]["path"]).resolve()
+    # Shared with the inference route, so a path that is not a string is named rather than
+    # surfacing as a TypeError raised while resolving the task directory.
+    source = task_sources(tasks, root=root)[0]
     cfg, kind = load_training_contract(source)
     injected = inject_caller_env(cfg, settings)
     if directory is None:

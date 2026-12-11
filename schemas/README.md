@@ -43,11 +43,20 @@ python -m schemas.sol_presets --hardware H200 --json
   `environment.kwargs` are resolved before `runtime.evaluation_mode: local` installs its resource
   guard in those same sections; and the verification mode is resolved once for the run before any
   task directory is created, so a typo leaves no half-built snapshot behind.
+- The task entries are resolved to one source directory each before any task compiles. An entry
+  that is not a single local path is named there rather than surfacing while the task directory is
+  resolved, and because a snapshot holds one directory per task name, two entries claiming one
+  name, such as two spellings of one task path, are refused there too. That check used to run
+  inside the compile loop, where it left the run source and the first compiled task on disk and
+  made the next compilation of the same configuration fail with `FileExistsError`.
 - `schemas/training_run.py` compiles only a task whose contract declares the training curve, which
   is the contract `TrainVerifier` grades. An inference task, a training kind the compiler does not
   implement, a task path holding no `task.yaml`, and every mis-shaped run section are refused
   before the snapshot directory exists, so a mistake leaves no half-built snapshot and never
-  surfaces as a message about a unit the task never declared.
+  surfaces as a message about a unit the task never declared. Both routes read a run YAML of one
+  syntax, which an author does not think of as two dialects, so this route names a mis-shaped
+  section and an unusable task entry through the same helpers as the inference route, in the same
+  words.
 - A training caller owns the cluster-specific image, mounts, and credentials it injects through
   `runtime.training.task_env` and `runtime.training.driver_env`; `task.yaml` owns everything the
   verifier grades. A caller variable that collides with one the contract declares is refused

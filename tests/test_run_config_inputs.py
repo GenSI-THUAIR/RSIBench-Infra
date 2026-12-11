@@ -321,6 +321,30 @@ def test_a_task_entry_that_is_not_a_single_path_is_refused(tmp_path, entry):
     assert list(tmp_path.iterdir()) == []
 
 
+def test_a_task_name_claimed_twice_is_refused_before_a_snapshot_exists(tmp_path):
+    """Two entries resolving to one task name must leave nothing behind, half-built or otherwise.
+
+    The snapshot holds one directory per task name, so this used to be found inside the compile
+    loop: by then the run source and the first compiled task were already on disk, and the next
+    compilation of the same configuration failed with FileExistsError on that leftover directory.
+    """
+    job = run_job()
+    job['tasks'] = [{'path': 'tasks/infer-qwen3p8-27b'}, {'path': 'tasks/./infer-qwen3p8-27b'}]
+    with pytest.raises(ValueError, match='Duplicate task name: infer-qwen3p8-27b') as refusal:
+        prepare_run(job, directory=tmp_path)
+    # Both spellings are named, because the two entries that collide are what the author must fix.
+    assert str(ROOT / 'tasks/infer-qwen3p8-27b') in str(refusal.value)
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_task_entries_resolve_to_one_source_each_in_the_order_they_were_written():
+    # prepare_run zips the resolved sources onto config['tasks'], so the resolution keeps one
+    # source per entry in entry order; a dropped or reordered source would compile the wrong task.
+    entries = [{'path': 'tasks/infer-qwen3p8-27b'}, {'path': './tasks/infer-qwen3vl-32b'}]
+    assert run_config.task_sources(entries, root=ROOT) == [ROOT / 'tasks/infer-qwen3p8-27b',
+                                                           ROOT / 'tasks/infer-qwen3vl-32b']
+
+
 def test_an_unknown_verification_mode_is_refused_before_a_snapshot_exists(tmp_path):
     # The mode is a property of the run, not of one task, so it is resolved before any task
     # directory is created and a typo leaves no half-built snapshot behind.
