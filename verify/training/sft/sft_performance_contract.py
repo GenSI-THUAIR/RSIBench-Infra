@@ -1,10 +1,30 @@
-"""Validate frozen data, optimizer settings, and training volume in SFT performance summaries.
+"""Validate frozen data, optimizer settings, training volume, and step timing in SFT performance summaries.
 
 Invoked by TrainVerifier before scoring; rejects candidate-declared summaries.
 """
 
+import math
 from collections.abc import Mapping
 from typing import Any, cast
+
+
+def _timing_failures(summary: Mapping[str, object], warmup: int, timed: int) -> list[str]:
+    """Reconcile the scored wall-clock total against the per-step times published beside it."""
+    step_seconds = summary.get("step_seconds")
+    if (not isinstance(step_seconds, list) or len(step_seconds) != timed
+            or any(type(value) not in (int, float) or not math.isfinite(value) or value < 0
+                   for value in step_seconds)):
+        return [f"summary.step_seconds must hold {timed} finite non-negative timed step times"]
+    failures = []
+    total = summary.get("timed_steps_sec")
+    if type(total) not in (int, float) or not math.isfinite(cast(Any, total)) or cast(Any, total) <= 0:
+        failures.append(f"summary.timed_steps_sec is not a positive measurement: {total!r}")
+    elif cast(Any, total) < math.fsum(step_seconds):
+        failures.append("summary.timed_steps_sec is smaller than the sum of individual step times")
+    measured_warmup = summary.get("warmup_step_count")
+    if type(measured_warmup) is not int or measured_warmup != warmup:
+        failures.append(f"summary.warmup_step_count: measured={measured_warmup!r}, expected={warmup!r}")
+    return failures
 
 
 def validate_sft_performance_manifest(
@@ -12,7 +32,7 @@ def validate_sft_performance_manifest(
     profile_config: Mapping[str, object],
     patch_sha256: str,
 ) -> list[str]:
-    """Validate deterministic inputs, call counts, and token counts of an SFT performance branch."""
+    """Validate deterministic inputs, call counts, token counts, and step timing of an SFT performance branch."""
     manifest = summary.get("execution_manifest")
     if not isinstance(manifest, Mapping):
         return ["performance summary missing execution_manifest"]
@@ -85,4 +105,4 @@ def validate_sft_performance_manifest(
         f"execution_manifest.{key}: measured={manifest.get(key)!r}, expected={value!r}"
         for key, value in expected.items()
         if manifest.get(key) != value
-    ]
+    ] + _timing_failures(summary, warmup, timed)

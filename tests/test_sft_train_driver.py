@@ -311,12 +311,15 @@ class SFTManifestTest(unittest.TestCase):
             "input_token_count": 1000, "supervised_token_count": 500, "precision": "bf16",
             "adam": dict(ADAM), "all_futures_completed": True,
         }
-        self.assertEqual(validate_sft_performance_manifest({"execution_manifest": manifest}, config, "layer"), [])
+        # The summary the driver publishes around the manifest: one timing record per timed step.
+        summary = {"execution_manifest": manifest, "step_seconds": [1.5] * 10,
+                   "timed_steps_sec": 16.0, "warmup_step_count": 3}
+        self.assertEqual(validate_sft_performance_manifest(summary, config, "layer"), [])
         manifest["training_datum_count"] = 831
-        self.assertIn("training_datum_count", validate_sft_performance_manifest({"execution_manifest": manifest}, config, "layer")[0])
+        self.assertIn("training_datum_count", validate_sft_performance_manifest(summary, config, "layer")[0])
         manifest["training_datum_count"] = 832
         manifest["adam"] = {**ADAM, "weight_decay": 0.0}
-        self.assertIn("adam", validate_sft_performance_manifest({"execution_manifest": manifest}, config, "layer")[0])
+        self.assertIn("adam", validate_sft_performance_manifest(summary, config, "layer")[0])
 
 
 if __name__ == "__main__":

@@ -4,6 +4,8 @@ Args: ``endpoint output_dir config_path`` and required ``--patch-sha256`` (OCI l
 All tokenization, file reads, and Datum hashing complete before the timed window starts;
 train-curve/1 reference assets belong to the Gate branch only and never block performance.
 sft_validation_steps preserves full dataset validation while executing only the workload prefix.
+Epoch counts and the whole learning-rate schedule are resolved before the first step, so a workload
+that no schedule can cover fails in seconds rather than after the timed window.
 
 Example:
     python3 sft_perf_driver.py http://[::1]:8000 /logs/verifier config.json \
@@ -23,6 +25,7 @@ from sft_train_driver import (
     configure_api_key,
     load_config,
     load_performance_datums,
+    scheduled_adam_params,
     write_json,
 )
 from train_curve_protocol import candidate_config_fingerprint
@@ -45,14 +48,21 @@ def main(argv: Sequence[str] | None = None) -> None:
     batches, counts = load_performance_datums(driver)
     warmup_count = int(driver.workload["warmup_steps"])
     timed_count = int(driver.workload["timed_steps"])
-    steps_per_epoch = int(driver.workload.get("steps_per_epoch", 0))
-    warmup_epochs = int(driver.workload.get("warmup_epochs", 0))
-    timed_epochs = int(driver.workload.get("timed_epochs", 0))
-    if steps_per_epoch:
-        if (warmup_epochs <= 0 or timed_epochs <= 0
+    epoch_keys = ("steps_per_epoch", "warmup_epochs", "timed_epochs")
+    steps_per_epoch = int(driver.workload.get("steps_per_epoch") or 0)
+    warmup_epochs = int(driver.workload.get("warmup_epochs") or 0)
+    timed_epochs = int(driver.workload.get("timed_epochs") or 0)
+    # An epoch workload is declared all or nothing; a partial declaration would otherwise go unchecked.
+    if any(driver.workload.get(key) is not None for key in epoch_keys):
+        if (steps_per_epoch <= 0 or warmup_epochs <= 0 or timed_epochs <= 0
                 or warmup_count != warmup_epochs * steps_per_epoch
                 or timed_count != timed_epochs * steps_per_epoch):
-            raise ValueError("Epoch workload disagrees with warmup/timed step counts")
+            raise ValueError("Epoch workload must declare positive steps_per_epoch, warmup_epochs, "
+                             "and timed_epochs that agree with warmup/timed step counts")
+    # Resolve every step of the schedule now: a window no schedule can cover must fail here, in
+    # seconds, instead of after the timed steps already ran.
+    for step in range(warmup_count + timed_count):
+        scheduled_adam_params(driver.workload, step)
 
     warmup_started = time.perf_counter()
     warmup = [driver.accumulated_update([batch]) for batch in batches[:warmup_count]]
@@ -103,6 +113,8 @@ def main(argv: Sequence[str] | None = None) -> None:
         if key in workload:
             manifest[key] = dict(workload[key])
     if "lr_schedule" in workload:
+        # Each rate was already cross-checked against the optimizer metric the engine reported, and
+        # the host contract recomputes the schedule from the same workload before scoring.
         manifest["learning_rates"] = [step["learning_rate"] for step in all_steps]
     if driver.multimodal:
         manifest.update(image_count=counts["image_count"], image_token_count=counts["image_token_count"])
