@@ -1,9 +1,11 @@
 # Standalone verification on your own GPUs
 
 This guide runs the RSIBench-Infra verifier outside Modal and Harbor Hub: on a single Docker host,
-on Kubernetes, or on Slurm. It covers all thirteen published tasks, including the two multi-node
-H20 tasks, and keeps the scoring contract identical to a platform run — same pinned image, same
-frozen manifests, same correctness gate, same baseline denominator.
+on Kubernetes, or on Slurm. It covers every published inference task, including the two multi-node
+H20 ones, and keeps the scoring contract identical to a platform run — same pinned image, same
+frozen manifests, same correctness gate, same baseline denominator. The H20 training tasks are out
+of scope here: they declare no `platforms` section and are scored by `TrainVerifier` over a
+training curve, so the bundle builder rejects them and refers you to `schemas/training_run.py`.
 
 Use the standalone path when you want to reproduce a published result on your own cluster, develop
 against a task without cloud credentials, or score hardware that the hosted runners do not offer.
@@ -71,8 +73,8 @@ a manifest whose digest drifts from the `manifest_sha256` pinned in `task.yaml` 
 
 Keep the hardware, denominator, and SOL reference consistent:
 
-- All thirteen `task.yaml` files declare `NVIDIA_H20`, so the default build uses the H20 preset and
-  the H20 denominator from `task.yaml`.
+- Every `task.yaml` declares `NVIDIA_H20`, so the default build uses the H20 preset and the H20
+  denominator from `task.yaml`.
 - To reproduce the published H200 Lite leaderboard numbers, pass both the hardware and the matching
   calibration, for example
   `--hardware H200 --baseline tasks/infer-qwen3p8-27b/runtimes/modal-baseline.json`. Mixing an H200

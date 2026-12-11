@@ -15,13 +15,20 @@ generated from them; these guides describe that contract and are corrected when 
 | --- | --- | --- | --- | --- |
 | Harbor Hub dataset | The five Lite tasks | Hosted H200 | Yes | [Standalone Harbor Hub execution](running.md#standalone-harbor-hub-execution) and the [Lite release guide](../datasets/rsibench-open-lite/README.md) |
 | Source runner | The five Lite tasks | Hosted H200 | Yes | [Running the benchmark](running.md) |
-| Standalone bundle | All thirteen tasks, including the two multi-node ones | Your own GPUs | No | [Run on your own GPUs](standalone.md) |
+| Standalone bundle | Every inference task, including the multi-node ones | Your own GPUs | No | [Run on your own GPUs](standalone.md) |
 
 The Hub route needs no local asset preparation: the frozen evaluation inputs and the verifier ship
 inside each task image, and model weights are downloaded and verified on first use. The source
 runner reads the task contract of this checkout, so it is the route for developing or changing a
-task. The standalone route is the only one that scores the eight extended H20 tasks, and the only
-one that runs without cloud credentials.
+task. The standalone route is the only one that scores the eight extended H20 inference tasks, and
+the only one that runs without cloud credentials.
+
+The two H20 training tasks take none of these routes: they declare no `platforms` section, so
+`scripts/release/build_standalone_bundle.py` rejects them. They are compiled by
+`schemas/training_run.py` from a `runtime.training` run configuration and scored by `TrainVerifier`
+on an H20-capable cluster provider that supplies the image and asset mounts. See the training
+section of the [root README](../README.md#training-optimization-tasks-nvidia-h20), the
+[task guide](../tasks/README.md), and each `tasks/train-*/README.md`.
 
 ## Walk one evaluation end to end
 
@@ -57,7 +64,7 @@ Changing the repository instead of scoring a model? Run the
 | Guide | Answers |
 | --- | --- |
 | [running.md](running.md) | How to install, authenticate, prepare assets, pick a run mode, and launch a hosted evaluation, including single-GPU local mode and the Hub path |
-| [standalone.md](standalone.md) | How to score any of the thirteen tasks on your own Docker host, Kubernetes cluster, or Slurm partition, including the per-node multi-node contract |
+| [standalone.md](standalone.md) | How to score any inference task on your own Docker host, Kubernetes cluster, or Slurm partition, including the per-node multi-node contract |
 | [evaluation.md](evaluation.md) | What the verifier produces, how `performance_score`, `reward`, and `sol_score` are defined, and how a baseline is measured and registered |
 | [sol.md](sol.md) | What an analytical SOL reference is, how it is computed, and what it does not claim |
 | [sol-audit.md](sol-audit.md) | How to recompute a recorded score offline, every check the auditor runs, the per-task units and thresholds, and how a submission is reviewed |

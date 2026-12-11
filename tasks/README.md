@@ -51,7 +51,7 @@ python -m schemas.build tasks/<task>/          # compile the contract
 python -m schemas.build --check tasks/*/       # confirm nothing is stale
 python -m pytest tests -q
 python scripts/release/check_repo_health.py --only tasks
-python scripts/release/build_standalone_bundle.py tasks/<task>
+python scripts/release/build_standalone_bundle.py tasks/<task>   # inference tasks only
 ```
 
 Freeze model and data identities with the tools in [`scripts/`](../scripts/README.md) before

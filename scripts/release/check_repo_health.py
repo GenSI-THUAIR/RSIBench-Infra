@@ -48,7 +48,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from harbor_envs.modal.asset_verify import validate_manifest
-from schemas.build import StrictYamlError, load_yaml
+from schemas.build import StrictYamlError, is_training_scoring, load_yaml
 
 CANARY = "9e4c7f1a-3b8d-4e20-9a61-5c0f8d2b4e73"
 CANARY_DOCUMENTS = (
@@ -348,10 +348,7 @@ def check_task(repo: Repo, task_id: str) -> list[str]:
         problems.append(f"{task}/task.yaml: verifier.environment_mode must stay 'separate'")
 
     scoring = field(config, "verifier.scoring", {})
-    is_training = (
-        bool(scoring.get("training_kind"))
-        or scoring.get("verifier") == "verify.training.train_verifier:TrainVerifier"
-    )
+    is_training = is_training_scoring(scoring)
     platform = field(config, "platforms.modal", {})
     if platform or not is_training:
         if not PUBLIC_IMAGE.fullmatch(str(platform.get("image", ""))):

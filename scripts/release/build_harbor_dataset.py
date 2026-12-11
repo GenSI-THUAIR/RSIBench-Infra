@@ -142,7 +142,8 @@ def check_hub_support(task_id: str, cfg: dict) -> None:
 
     The package pins one H200 per environment and ships exactly one model manifest, so a
     multi-GPU, multi-node, or multi-model task would be published with a contract it cannot run.
-    Those tasks are released through scripts/release/build_standalone_bundle.py instead.
+    Rejected inference tasks are released through scripts/release/build_standalone_bundle.py
+    instead; training tasks are compiled by schemas/training_run.py and run on a cluster provider.
     """
     environment = cfg["environment"]
     gpus, nodes = int(environment["gpus"]), int(environment.get("nodes", 1))

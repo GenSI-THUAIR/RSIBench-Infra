@@ -264,10 +264,10 @@ images.
 
 ## Execution without Modal
 
-Every task, including the eight extended H20 tasks and the two multi-node ones, can also be scored
-on your own GPUs. `scripts/release/build_standalone_bundle.py` materializes a self-contained
-verifier bundle from `task.yaml`, which you then run inside the task's pinned image on a Docker
-host, a Kubernetes Job, or a Slurm step:
+Every inference task, including the eight extended H20 tasks and the two multi-node ones, can also
+be scored on your own GPUs. `scripts/release/build_standalone_bundle.py` materializes a
+self-contained verifier bundle from `task.yaml`, which you then run inside the task's pinned image
+on a Docker host, a Kubernetes Job, or a Slurm step:
 
 ```bash
 python scripts/release/build_standalone_bundle.py "tasks/$TASK" \

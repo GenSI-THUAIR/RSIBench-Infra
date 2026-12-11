@@ -113,6 +113,9 @@ python scripts/release/build_standalone_bundle.py tasks/infer-glm5p3-744b
 The builder reads only `task.yaml`, the frozen manifests it pins, and repository evaluator sources;
 it rejects manifest drift and records a `bundle_sha256` over every bundled file. Changes to the
 standalone evaluator or the delivery payloads therefore reach standalone users through a rebuild.
+It bundles inference tasks only: a training task declares no `platforms` section and is graded by
+`TrainVerifier` over a training curve, so the builder rejects it and names `schemas/training_run.py`
+as the route that scores it.
 See [Run on your own GPUs](standalone.md) for the operator-facing procedure.
 
 ## Analysis

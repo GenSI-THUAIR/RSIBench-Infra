@@ -64,8 +64,8 @@ proprietary infrastructure dependencies):
 
 Multi-node tasks (`infer-glm5p3-744b`, `infer-kimik3-2p8t`) use generic environment variables
 (`HARBOR_SERVE_RANK`, `HARBOR_SERVICE_PORT`, `HARBOR_DIST_PORT`, `HARBOR_MASTER_ADDR` / `MASTER_ADDR`)
-so they run on any standard Kubernetes or Slurm multi-node GPU cluster. All thirteen tasks can be
-scored without Modal by building a self-contained verifier bundle with
+so they run on any standard Kubernetes or Slurm multi-node GPU cluster. Every inference task,
+Lite or extended, can be scored without Modal by building a self-contained verifier bundle with
 `scripts/release/build_standalone_bundle.py`; see
 [Run on your own GPUs](docs/standalone.md) for the Docker, Kubernetes, and Slurm procedures.
 

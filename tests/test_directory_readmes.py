@@ -8,6 +8,8 @@ import re
 
 import pytest
 
+from schemas.build import is_training_scoring, load_yaml
+from scripts.release.build_harbor_dataset import LITE_RELEASE
 from scripts.release.check_repo_health import (GENERATED_TASK_FILES, Repo, heading_anchors,
                                                markdown_link_targets, relative_link_targets,
                                                resolve_link)
@@ -33,6 +35,13 @@ STAGE_ROW = re.compile(r'^\|\s*(\d+)\.\s')
 # Rows of the per-task layout table: `| `entry` | owner | contents |`.
 LAYOUT_ROW = re.compile(r'\|\s*`([\w./-]+)`\s*\|\s*([\w -]+?)\s*\|')
 REPOSITORY_ROW = re.compile(r'^\|\s*(?:\[)?`([\w./]+)/`(?:\]\([^)]*\))?\s*\|', re.MULTILINE)
+NUMBER_WORDS = {word: value for value, word in enumerate(
+    ('zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen '
+     'fifteen sixteen seventeen eighteen nineteen twenty').split())}
+NUMBER_WORD = re.compile(r'\b(' + '|'.join(NUMBER_WORDS) + r')\b', re.IGNORECASE)
+# A stated task count with the words qualifying it, as in "the eight extended H20 inference tasks".
+# Sentence and table-cell boundaries end the phrase, so a count cannot be read across clauses.
+TASK_COUNT = re.compile(r'([^.;:|]{0,60})\btasks\b', re.IGNORECASE)
 
 
 @lru_cache(maxsize=1)
@@ -74,6 +83,35 @@ def task_directory_entries() -> set[str]:
         if parts[0] == 'tasks' and len(parts) > 2:
             entries.add(f'{parts[2]}/' if len(parts) > 3 else parts[2])
     return entries
+
+
+@lru_cache(maxsize=1)
+def task_groups() -> dict[str, frozenset[str]]:
+    """Return the task sets the guides name, derived from the contracts instead of from prose.
+
+    `Lite` is the Harbor Hub release set, `training` is every contract graded by TrainVerifier,
+    and `extended` is the remaining H20 inference tasks that only the standalone route scores.
+    """
+    training, inference = set(), set()
+    for path in sorted((ROOT / 'tasks').glob('*/task.yaml')):
+        scoring = load_yaml(path).get('verifier', {}).get('scoring') or {}
+        (training if is_training_scoring(scoring) else inference).add(path.parent.name)
+    return {'Lite': frozenset(LITE_RELEASE), 'training': frozenset(training),
+            'extended': frozenset(inference - set(LITE_RELEASE))}
+
+
+def documented_counts(text: str) -> list[tuple[str, int, str]]:
+    """Return the (group, count, phrase) task counts a document states outside its code fences."""
+    counts = []
+    for match in TASK_COUNT.finditer(' '.join(prose(text).split())):
+        phrase = match.group(1)
+        groups = [group for group in task_groups() if group.lower() in phrase.lower()]
+        numbers = NUMBER_WORD.findall(phrase)
+        if len(groups) == 1 and numbers:
+            # The number word closest to the noun is the count: "the only one that scores the
+            # eight extended H20 inference tasks" states eight, not one.
+            counts.append((groups[0], NUMBER_WORDS[numbers[-1].lower()], match.group(0).strip()))
+    return counts
 
 
 def section(text: str, title: str) -> str:
@@ -274,3 +312,28 @@ def test_tasks_guide_subdirectories_exist_in_a_task():
             name = entry.rstrip('/')
             assert any(tracked().has_directory(f'tasks/{task_id}/{name}') for task_id in task_ids), \
                 f'the tasks guide documents a subdirectory no task has: {entry}'
+
+
+def test_documents_quote_the_task_counts_the_contracts_declare():
+    """A published count goes stale the moment a task lands, so derive it from the contracts."""
+    groups = task_groups()
+    assert all(groups.values()), f'every documented task group must exist: {groups}'
+    stale = []
+    for name in sorted(page for page in tracked().tracked if page.endswith('.md')):
+        for group, count, phrase in documented_counts(tracked().read_text(name)):
+            if count != len(groups[group]):
+                stale.append(f'{name}: "{phrase}" states {count}, '
+                             f'but {len(groups[group])} {group} tasks are published')
+    assert not stale, 'documents quote task counts the contracts contradict: ' + '; '.join(stale)
+
+
+def test_route_guides_scope_the_training_tasks_to_their_own_route():
+    """The bundle builder rejects a training task, so no guide may advertise one as bundle-able."""
+    standalone = prose(tracked().read_text('docs/standalone.md'))
+    promised = sorted(task for task in task_groups()['training'] if task in standalone)
+    assert not promised, f'docs/standalone.md names tasks it cannot score: {promised}'
+    assert 'training' in standalone, \
+        'docs/standalone.md must say that the training tasks are out of its scope'
+    routes = section(guide('docs'), 'Pick a route')
+    assert 'schemas/training_run.py' in routes, \
+        'the route section must name the route that scores the training tasks'

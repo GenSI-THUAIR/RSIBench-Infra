@@ -17,8 +17,10 @@ Arguments:
   --force        Rebuild over a previously built bundle in --output
 
 Everything the bundle needs comes from task.yaml and the repository evaluator sources; no cloud
-credentials, task.toml, or generated instruction files are read. See docs/standalone.md for the
-per-environment run procedure and troubleshooting notes.
+credentials, task.toml, or generated instruction files are read. Only inference tasks can be
+bundled: a training task is graded by TrainVerifier over a training curve rather than a served
+endpoint, so it is rejected with an explicit error instead of a partial bundle. See
+docs/standalone.md for the per-environment run procedure and troubleshooting notes.
 """
 from __future__ import annotations
 
@@ -34,7 +36,7 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from schemas.build import _materialize, emit_verifier_config, load_yaml
+from schemas.build import _materialize, emit_verifier_config, is_training_scoring, load_yaml
 from schemas.modal_recipe import input_mounts
 from schemas.sol_presets import sol_reference
 from verify.inference.sol_score import validate_reference
@@ -327,6 +329,13 @@ def build_bundle(
     task_dir = Path(task_dir).resolve()
     task_id = task_dir.name
     cfg = load_yaml(task_dir / "task.yaml")
+    if is_training_scoring(cfg.get("verifier", {}).get("scoring") or {}):
+        raise ValueError(
+            f"{task_id}: this is a training task graded by TrainVerifier over a training curve, "
+            "not a served endpoint, so it declares no platforms section and cannot be packaged as "
+            "a standalone inference bundle; compile it with schemas/training_run.py and run it on "
+            "an H20-capable cluster provider (see the training section of README.md)"
+        )
     platform = cfg["platforms"]["modal"]
     scoring_text = emit_verifier_config(_materialize(cfg))
     if scoring_text is None:

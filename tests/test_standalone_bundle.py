@@ -9,7 +9,7 @@ import stat
 
 import pytest
 
-from schemas.build import load_yaml
+from schemas.build import is_training_scoring, load_yaml
 from scripts.release.build_standalone_bundle import (
     BUNDLE_SCHEMA,
     EVALUATOR_FILES,
@@ -259,6 +259,32 @@ def test_stage_data_rejects_unsafe_manifest_paths(tmp_path, unsafe):
     manifest = {"files": [{"path": unsafe, "bytes": 1, "sha256": "0" * 64}]}
     with pytest.raises(ValueError, match="safe and relative"):
         stage_data(manifest, tmp_path, tmp_path / "out", copy=True)
+
+
+def training_tasks() -> list[Path]:
+    """Return every task directory whose contract is graded by TrainVerifier."""
+    return [path.parent for path in sorted((ROOT / "tasks").glob("*/task.yaml"))
+            if is_training_scoring(load_yaml(path).get("verifier", {}).get("scoring") or {})]
+
+
+def test_build_bundle_rejects_every_training_task(tmp_path):
+    """A training curve has no served endpoint, so a bundle would promise a run it cannot score."""
+    tasks = training_tasks()
+    assert tasks, "the repository must publish the training tasks this guard covers"
+    for task_dir in tasks:
+        output = tmp_path / task_dir.name
+        with pytest.raises(ValueError, match="training task graded by TrainVerifier"):
+            build_bundle(task_dir, output_dir=output)
+        assert not output.exists(), "a rejected task must leave no partial bundle behind"
+
+
+def test_cli_rejects_a_training_task_without_a_traceback(tmp_path, capsys):
+    task_dir = training_tasks()[0]
+    assert main([str(task_dir), "--output", str(tmp_path / "training")]) == 2
+    captured = capsys.readouterr()
+    assert captured.err.startswith(f"error: {task_dir.name}: ")
+    assert "schemas/training_run.py" in captured.err
+    assert "Traceback" not in captured.err and captured.out == ""
 
 
 def test_cli_reports_contract_violations_without_a_traceback(tmp_path, capsys):

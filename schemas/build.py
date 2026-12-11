@@ -26,6 +26,8 @@ import yaml
 
 from schemas.performance_baseline import validate_performance_baseline
 
+TRAINING_VERIFIER = "verify.training.train_verifier:TrainVerifier"
+
 # ---------------------------------------------------------------------------
 # Strict YAML loading with explicit validation errors
 # ---------------------------------------------------------------------------
@@ -115,6 +117,15 @@ def load_yaml(path: str | Path) -> dict[str, Any]:
             f"{path}: top level must be a mapping, got {type(data).__name__}."
         )
     return _resolve_refs(data)
+
+
+def is_training_scoring(scoring: dict[str, Any]) -> bool:
+    """Report whether a ``verifier.scoring`` block declares the training contract.
+
+    Training tasks are graded by TrainVerifier over a training curve instead of a served
+    endpoint, so they carry no ``platforms`` section and no inference serving topology.
+    """
+    return bool(scoring.get("training_kind")) or scoring.get("verifier") == TRAINING_VERIFIER
 
 
 def _resolve_refs(root: dict[str, Any]) -> dict[str, Any]:
