@@ -174,8 +174,10 @@ def test_manifest_drift_from_task_yaml_is_rejected(tmp_path):
     manifest["files"][0]["bytes"] = int(manifest["files"][0]["bytes"]) + 1
     (task_dir / descriptor["manifest"]).write_text(json.dumps(manifest))
 
+    output = tmp_path / "out"
     with pytest.raises(ValueError, match="manifest SHA-256 differs from task.yaml"):
-        build_bundle(task_dir, output_dir=tmp_path / "out")
+        build_bundle(task_dir, output_dir=output)
+    assert not output.exists(), "drifted manifests must leave no partial bundle behind"
 
 
 def test_rebuild_only_overwrites_a_bundle_this_tool_built(tmp_path):
@@ -261,6 +263,162 @@ def test_stage_data_rejects_unsafe_manifest_paths(tmp_path, unsafe):
         stage_data(manifest, tmp_path, tmp_path / "out", copy=True)
 
 
+@pytest.mark.parametrize(
+    ("files", "expected"),
+    [
+        (["questions.jsonl"], "entry 0 is not an object"),
+        ([{"bytes": 1}], "needs both 'path' and 'bytes'"),
+        ([{"path": "a.bin"}], "needs both 'path' and 'bytes'"),
+        ([{"path": "a.bin", "bytes": "many"}], "non-integer size"),
+        ([{"path": "a.bin", "bytes": None}], "non-integer size"),
+        ([{"path": "a.bin", "bytes": -1}], "negative size"),
+        ({"a.bin": 1}, "no files"),
+    ],
+)
+def test_stage_data_names_every_malformed_manifest_entry(tmp_path, files, expected):
+    """A hand-edited manifest must be reported by name, never as a bare KeyError or TypeError."""
+    output = tmp_path / "out"
+    with pytest.raises(ValueError, match=expected):
+        stage_data({"files": files}, tmp_path, output, copy=True)
+    assert not output.exists()
+
+
+def frozen_data_source(root: Path, task_dir: Path, *, size_delta: int = 0) -> tuple[Path, dict]:
+    """Create a stand-in for a task's frozen evaluation data; staging only reads path and size."""
+    descriptor = load_yaml(task_dir / "task.yaml")["platforms"]["modal"]["data"]
+    manifest = json.loads((task_dir / str(descriptor["manifest"])).read_text())
+    source = root / "frozen"
+    for entry in manifest["files"]:
+        path = source / str(entry["path"])
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("wb") as handle:
+            handle.truncate(int(entry["bytes"]) + size_delta)
+    return source, manifest
+
+
+@pytest.mark.parametrize("copy_data", [False, True])
+def test_a_data_source_is_staged_into_the_bundle_and_reported(tmp_path, copy_data):
+    task_dir = ROOT / "tasks/infer-minimaxh3-64b"
+    source, manifest = frozen_data_source(tmp_path, task_dir)
+    expected_bytes = sum(int(entry["bytes"]) for entry in manifest["files"])
+
+    receipt = build_bundle(
+        task_dir, output_dir=tmp_path / "bundle", data_source=source, copy_data=copy_data
+    )
+    bundle = Path(receipt["output"])
+    mode = "copied" if copy_data else "linked"
+    assert receipt["data"] == {
+        "mode": mode,
+        "source": str(source),
+        "files": len(manifest["files"]),
+        "bytes": expected_bytes,
+    }
+    assert (bundle / "data").is_symlink() is not copy_data
+    for entry in manifest["files"]:
+        staged = bundle / "data" / str(entry["path"])
+        assert staged.is_file() and staged.stat().st_size == int(entry["bytes"])
+
+    # Evaluation data is staged, not fingerprinted: data-manifest.json already pins its digests.
+    assert all(not entry["path"].startswith("data/") for entry in bundle_files(bundle))
+    readme = (bundle / "README.md").read_text()
+    assert f"Evaluation data is {mode} into `data/`" in readme
+    assert f"({len(manifest['files'])} files, {expected_bytes} bytes)" in readme
+
+
+def test_a_rejected_data_source_leaves_every_bundle_as_it_was(tmp_path):
+    """--force deletes the previous bundle, so staged data must be pre-flighted before that."""
+    task_dir = ROOT / "tasks/infer-minimaxh3-64b"
+    output = tmp_path / "bundle"
+    source, _ = frozen_data_source(tmp_path / "good", task_dir)
+    first = build_bundle(task_dir, output_dir=output, data_source=source)
+
+    drifted, _ = frozen_data_source(tmp_path / "drifted", task_dir, size_delta=1)
+    with pytest.raises(ValueError, match="wrong size"):
+        build_bundle(task_dir, output_dir=output, data_source=drifted, force=True)
+    manifest = json.loads((output / "bundle-manifest.json").read_text())
+    assert manifest["bundle_sha256"] == first["bundle_sha256"]
+    assert (output / "data").is_symlink()
+
+    fresh = tmp_path / "fresh"
+    with pytest.raises(ValueError, match="missing: "):
+        build_bundle(task_dir, output_dir=fresh, data_source=tmp_path / "absent")
+    assert not fresh.exists()
+
+
+def test_a_gpu_type_without_a_sol_hardware_key_is_rejected(tmp_path):
+    """Bundles carry an SOL hardware key, so an unmapped accelerator must not produce one."""
+    task_dir = tmp_path / "infer-minimaxh3-64b"
+    shutil.copytree(ROOT / "tasks/infer-minimaxh3-64b", task_dir)
+    yaml_path = task_dir / "task.yaml"
+    yaml_path.write_text(yaml_path.read_text().replace("NVIDIA_H20", "NVIDIA_B200"))
+
+    output = tmp_path / "out"
+    with pytest.raises(ValueError, match="unsupported GPU type 'NVIDIA_B200'"):
+        build_bundle(task_dir, output_dir=output)
+    assert not output.exists()
+
+
+def test_a_missing_runtime_setup_script_is_rejected_before_the_bundle_is_created(tmp_path):
+    task_dir = tmp_path / "infer-minimaxh3-64b"
+    shutil.copytree(ROOT / "tasks/infer-minimaxh3-64b", task_dir)
+    setup = str(load_yaml(task_dir / "task.yaml")["platforms"]["modal"]["setup"])
+    (task_dir / setup).unlink()
+
+    output = tmp_path / "out"
+    with pytest.raises(ValueError, match=f"platforms.modal.setup names {setup}"):
+        build_bundle(task_dir, output_dir=output)
+    assert not output.exists()
+
+
+@pytest.mark.parametrize(
+    ("payload", "expected"),
+    [
+        ({}, "declares no performance_baseline object"),
+        ([], "declares no performance_baseline object"),
+        ({"performance_baseline": 3}, "declares no performance_baseline object"),
+        ({"performance_baseline": {"output_throughput": 1.0}}, "declares no 'unit'"),
+        ({"performance_baseline": {"unit": "videos/hour"}}, "declares no 'output_throughput'"),
+        (
+            {"performance_baseline": {"unit": "videos/hour", "output_throughput": "fast"}},
+            "non-numeric output_throughput",
+        ),
+        (
+            {"performance_baseline": {"unit": "videos/hour", "output_throughput": 0}},
+            "non-positive output_throughput",
+        ),
+    ],
+)
+def test_a_malformed_baseline_is_rejected_before_the_bundle_is_created(tmp_path, payload, expected):
+    """The baseline is the score denominator, so every unusable shape is named, not raised raw."""
+    baseline = tmp_path / "baseline.json"
+    baseline.write_text(json.dumps(payload))
+
+    output = tmp_path / "out"
+    with pytest.raises(ValueError, match=expected):
+        build_bundle(ROOT / "tasks/infer-minimaxh3-64b", output_dir=output, baseline_file=baseline)
+    assert not output.exists()
+
+
+def test_an_unreadable_baseline_file_names_the_path(tmp_path):
+    task_dir = ROOT / "tasks/infer-minimaxh3-64b"
+    broken = tmp_path / "baseline.json"
+    broken.write_text("{")
+    with pytest.raises(ValueError, match="is not valid JSON"):
+        build_bundle(task_dir, output_dir=tmp_path / "broken", baseline_file=broken)
+    with pytest.raises(ValueError, match="does not exist"):
+        build_bundle(task_dir, output_dir=tmp_path / "absent", baseline_file=tmp_path / "none.json")
+
+
+def test_bundle_manifest_skips_operator_symlinks(tmp_path):
+    """The manifest fingerprints the bytes this tool wrote, so a symlink is listed by neither."""
+    receipt = build_bundle(ROOT / "tasks/infer-minimaxh3-64b", output_dir=tmp_path / "bundle")
+    bundle = Path(receipt["output"])
+    (bundle / "engine-notes.md").symlink_to(bundle / "README.md")
+
+    listed = {entry["path"] for entry in bundle_files(bundle)}
+    assert "README.md" in listed and "engine-notes.md" not in listed
+
+
 def training_tasks() -> list[Path]:
     """Return every task directory whose contract is graded by TrainVerifier."""
     return [path.parent for path in sorted((ROOT / "tasks").glob("*/task.yaml"))
@@ -304,3 +462,27 @@ def test_cli_reports_contract_violations_without_a_traceback(tmp_path, capsys):
 
     assert main([str(ROOT / "tasks/infer-glm5p3-744b"), "--output", str(tmp_path / "glm")]) == 0
     assert json.loads(capsys.readouterr().out)["task_id"] == "infer-glm5p3-744b"
+
+
+def test_cli_stages_data_and_reports_a_rejected_source_without_a_traceback(tmp_path, capsys):
+    task_dir = ROOT / "tasks/infer-minimaxh3-64b"
+    source, _ = frozen_data_source(tmp_path, task_dir)
+    arguments = [str(task_dir), "--output", str(tmp_path / "ok"), "--data-source", str(source)]
+    assert main([*arguments, "--copy-data"]) == 0
+    assert json.loads(capsys.readouterr().out)["data"]["mode"] == "copied"
+
+    output = tmp_path / "rejected"
+    code = main([str(task_dir), "--output", str(output), "--data-source", str(tmp_path / "absent")])
+    assert code == 2
+    captured = capsys.readouterr()
+    assert captured.err.startswith("error: Staged evaluation data in")
+    assert "Traceback" not in captured.err and captured.out == ""
+    assert not output.exists()
+
+
+def test_cli_requires_a_task_directory_that_holds_a_contract(tmp_path, capsys):
+    with pytest.raises(SystemExit) as raised:
+        main([str(tmp_path), "--output", str(tmp_path / "out")])
+    assert raised.value.code == 2
+    assert "does not contain task.yaml" in capsys.readouterr().err
+    assert not (tmp_path / "out").exists()

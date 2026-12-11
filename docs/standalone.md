@@ -71,6 +71,11 @@ a manifest whose digest drifts from the `manifest_sha256` pinned in `task.yaml` 
 | `--no-sol` | Omit `sol-reference.json` even when a preset matches |
 | `--force` | Rebuild over a bundle previously produced by this tool in `--output` |
 
+Every check runs before `--output` is touched: the task contract, the frozen manifests, the
+`--baseline` payload, and the `--data-source` paths and sizes. A rejected build therefore writes
+nothing, and a rejected `--force` rebuild leaves the bundle already in `--output` exactly as it was,
+so a non-zero exit never leaves a half-written bundle that looks complete.
+
 Keep the hardware, denominator, and SOL reference consistent:
 
 - Every `task.yaml` declares `NVIDIA_H20`, so the default build uses the H20 preset and the H20
@@ -373,6 +378,7 @@ denominators and the review checklist.
 | `Staged evaluation data ... does not match the frozen manifest` | `--data-source` points at the wrong task directory or an incomplete copy; the build pre-flights paths and sizes. |
 | `is not empty; pass --force to rebuild it` | The output directory already holds a bundle. Re-run with `--force`, or choose another `--output`. |
 | `the H200 SOL reference does not match the selected baseline` | Pass the matching `--baseline` calibration, or `--no-sol`. |
+| `declares no performance_baseline object` | `--baseline` must name a calibration in the `runtimes/*.json` shape, whose `performance_baseline` carries `unit` and a positive `output_throughput`. |
 | `Missing submission artifacts in /logs/submission` | The layer or `patch-metadata.json` is absent. Regenerate the metadata with `collect_oci_layer.py` against the baseline tree recorded by `container-prepare.sh`. |
 | `Cannot install the trusted layer applier at ...` | `/logs/verifier` (or the custom output directory) is read-only or owned by another user. Mount it writable for the container user; the layer applier must exist at `/logs/verifier/oci_layer.py` even when results go elsewhere. |
 | `Patched <service> service exited during startup` | Read `rank-0.log` in the output directory: the submitted layer failed to serve. Reproduce with the reference solution to separate a task issue from a submission issue. |

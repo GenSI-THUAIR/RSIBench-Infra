@@ -19,8 +19,10 @@ Arguments:
 Everything the bundle needs comes from task.yaml and the repository evaluator sources; no cloud
 credentials, task.toml, or generated instruction files are read. Only inference tasks can be
 bundled: a training task is graded by TrainVerifier over a training curve rather than a served
-endpoint, so it is rejected with an explicit error instead of a partial bundle. See
-docs/standalone.md for the per-environment run procedure and troubleshooting notes.
+endpoint, so it is rejected with an explicit error instead of a partial bundle. Every rejection
+happens before --output is touched, so a failed build never leaves a half-written bundle behind
+and never destroys the bundle a --force rebuild was meant to replace. See docs/standalone.md for
+the per-environment run procedure and troubleshooting notes.
 """
 from __future__ import annotations
 
@@ -107,27 +109,51 @@ def _safe_relative(path_text: str) -> Path:
     return relative
 
 
-def stage_data(manifest: dict, source_dir: Path, bundle_dir: Path, *, copy: bool) -> dict:
-    """Pre-flight staged evaluation data by path and size, then link or copy it into the bundle.
+def _manifest_entries(manifest: dict) -> list[tuple[Path, int]]:
+    """Read the (relative path, size) pairs of a frozen manifest, naming any malformed entry."""
+    files = manifest.get("files")
+    if not isinstance(files, list) or not files:
+        raise ValueError("Evaluation data manifest has no files")
+    entries: list[tuple[Path, int]] = []
+    for index, item in enumerate(files):
+        if not isinstance(item, dict):
+            raise ValueError(f"Manifest entry {index} is not an object: {item!r}")
+        if "path" not in item or "bytes" not in item:
+            raise ValueError(f"Manifest entry {index} needs both 'path' and 'bytes': {item!r}")
+        relative = _safe_relative(str(item["path"]))
+        try:
+            size = int(item["bytes"])
+        except (TypeError, ValueError) as exc:
+            raise ValueError(
+                f"Manifest entry {relative.as_posix()} declares a non-integer size "
+                f"{item['bytes']!r}"
+            ) from exc
+        if size < 0:
+            raise ValueError(
+                f"Manifest entry {relative.as_posix()} declares a negative size {size}"
+            )
+        entries.append((relative, size))
+    return entries
+
+
+def plan_data_staging(manifest: dict, source_dir: Path) -> dict:
+    """Pre-flight staged evaluation data by path and size, before the bundle directory exists.
 
     Only presence and size are checked here so bundling stays fast; run_eval.py recomputes the
     SHA-256 of every file against data-manifest.json before any measurement starts.
     """
-    files = manifest.get("files")
-    if not isinstance(files, list) or not files:
-        raise ValueError("Evaluation data manifest has no files")
+    entries = _manifest_entries(manifest)
     missing: list[str] = []
     mismatched: list[str] = []
     total = 0
-    for item in files:
-        relative = _safe_relative(str(item["path"]))
+    for relative, expected in entries:
         source = source_dir / relative
         if not source.is_file():
             missing.append(relative.as_posix())
             continue
         size = source.stat().st_size
-        if size != int(item["bytes"]):
-            mismatched.append(f"{relative.as_posix()} ({size} bytes, expected {item['bytes']})")
+        if size != expected:
+            mismatched.append(f"{relative.as_posix()} ({size} bytes, expected {expected})")
             continue
         total += size
     if missing or mismatched:
@@ -138,10 +164,15 @@ def stage_data(manifest: dict, source_dir: Path, bundle_dir: Path, *, copy: bool
             f"Staged evaluation data in {source_dir} does not match the frozen manifest "
             f"({len(missing)} missing, {len(mismatched)} wrong size):{detail}"
         )
+    return {"source": source_dir, "files": [relative for relative, _ in entries], "bytes": total}
+
+
+def materialize_data(plan: dict, bundle_dir: Path, *, copy: bool) -> dict:
+    """Link or copy pre-flighted evaluation data into a bundle and return the staging receipt."""
+    source_dir, files = plan["source"], plan["files"]
     target = bundle_dir / "data"
     if copy:
-        for item in files:
-            relative = _safe_relative(str(item["path"]))
+        for relative in files:
             destination = target / relative
             destination.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(source_dir / relative, destination)
@@ -151,8 +182,47 @@ def stage_data(manifest: dict, source_dir: Path, bundle_dir: Path, *, copy: bool
         "mode": "copied" if copy else "linked",
         "source": str(source_dir),
         "files": len(files),
-        "bytes": total,
+        "bytes": plan["bytes"],
     }
+
+
+def stage_data(manifest: dict, source_dir: Path, bundle_dir: Path, *, copy: bool) -> dict:
+    """Pre-flight staged evaluation data, then link or copy it into an existing bundle directory."""
+    return materialize_data(plan_data_staging(manifest, source_dir), bundle_dir, copy=copy)
+
+
+def _read_baseline(baseline_file: Path, task_id: str) -> dict:
+    """Read a calibrated `performance_baseline` block, rejecting payloads a bundle cannot score."""
+    path = Path(baseline_file)
+    if not path.is_file():
+        raise ValueError(f"{task_id}: baseline file {path} does not exist")
+    try:
+        payload = json.loads(path.read_text())
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"{task_id}: baseline file {path} is not valid JSON ({exc})") from exc
+    block = payload.get("performance_baseline") if isinstance(payload, dict) else None
+    if not isinstance(block, dict):
+        raise ValueError(
+            f"{task_id}: {path} declares no performance_baseline object; pass a calibration in the "
+            "runtimes/*.json shape, whose 'performance_baseline' carries 'unit' and "
+            "'output_throughput'"
+        )
+    for key in ("unit", "output_throughput"):
+        if key not in block:
+            raise ValueError(f"{task_id}: the performance_baseline in {path} declares no {key!r}")
+    try:
+        throughput = float(block["output_throughput"])
+    except (TypeError, ValueError) as exc:
+        raise ValueError(
+            f"{task_id}: the performance_baseline in {path} declares a non-numeric "
+            f"output_throughput {block['output_throughput']!r}"
+        ) from exc
+    if throughput <= 0:
+        raise ValueError(
+            f"{task_id}: the performance_baseline in {path} declares a non-positive "
+            f"output_throughput {throughput}; the measured throughput is divided by it"
+        )
+    return block
 
 
 def _container_prepare_sh(engine_repo: str, setup_script: str | None) -> str:
@@ -356,7 +426,7 @@ def build_bundle(
         )
 
     if baseline_file is not None:
-        replacement = json.loads(Path(baseline_file).read_text())["performance_baseline"]
+        replacement = _read_baseline(baseline_file, task_id)
         current = scoring["performance_baseline"]
         if replacement.get("unit") != current.get("unit"):
             raise ValueError(
@@ -385,6 +455,39 @@ def build_bundle(
                 ) from exc
             sol_ref = candidate
 
+    # Read every frozen input and pre-flight the staged data before --output is touched: an
+    # operator who only checks the exit code cannot tell a half-written bundle from a complete one,
+    # and --force has already deleted whatever bundle was there before.
+    model_raw, _ = _read_manifest(task_dir, platform["model"], "model")
+    data_raw, data_manifest = _read_manifest(task_dir, platform["data"], "evaluation data")
+    extra_manifests: list[tuple[str, bytes]] = []
+    extra_models: list[dict] = []
+    for descriptor in platform.get("extra_models", []):
+        raw, _ = _read_manifest(task_dir, descriptor, f"extra model {descriptor['repository']}")
+        relative = f"extra-models/{_mount_slug(str(descriptor['mount']))}.json"
+        extra_manifests.append((relative, raw))
+        extra_models.append(
+            {
+                "manifest": relative,
+                "mount": str(descriptor["mount"]),
+                "repository": str(descriptor["repository"]),
+                "revision": str(descriptor["revision"]),
+            }
+        )
+    setup_source = None
+    setup_script = None
+    if platform.get("setup"):
+        setup_script = "runtime-setup.sh"
+        setup_source = task_dir / str(platform["setup"])
+        if not setup_source.is_file():
+            raise ValueError(
+                f"{task_id}: platforms.modal.setup names {platform['setup']}, which this task "
+                "directory does not contain"
+            )
+    data_plan = None
+    if data_source is not None:
+        data_plan = plan_data_staging(data_manifest, Path(data_source).resolve())
+
     output_dir = Path(output_dir).resolve()
     if output_dir.exists() and any(output_dir.iterdir()):
         if not force:
@@ -411,30 +514,13 @@ def build_bundle(
         (output_dir / "sol-reference.json").write_text(
             json.dumps(sol_ref, indent=2, ensure_ascii=False) + "\n"
         )
-    model_raw, _ = _read_manifest(task_dir, platform["model"], "model")
     (output_dir / "model-manifest.json").write_bytes(model_raw)
-    data_raw, data_manifest = _read_manifest(task_dir, platform["data"], "evaluation data")
     (output_dir / "data-manifest.json").write_bytes(data_raw)
-
-    extra_models: list[dict] = []
-    for descriptor in platform.get("extra_models", []):
-        raw, _ = _read_manifest(task_dir, descriptor, f"extra model {descriptor['repository']}")
-        relative = f"extra-models/{_mount_slug(str(descriptor['mount']))}.json"
+    for relative, raw in extra_manifests:
         (output_dir / relative).parent.mkdir(parents=True, exist_ok=True)
         (output_dir / relative).write_bytes(raw)
-        extra_models.append(
-            {
-                "manifest": relative,
-                "mount": str(descriptor["mount"]),
-                "repository": str(descriptor["repository"]),
-                "revision": str(descriptor["revision"]),
-            }
-        )
-
-    setup_script = None
-    if platform.get("setup"):
-        setup_script = "runtime-setup.sh"
-        shutil.copy2(task_dir / str(platform["setup"]), output_dir / setup_script)
+    if setup_source is not None:
+        shutil.copy2(setup_source, output_dir / setup_script)
 
     declared_mounts = input_mounts(platform, scoring)
     data_mount, model_mount = declared_mounts["data"], declared_mounts["model"]
@@ -482,10 +568,8 @@ def build_bundle(
     )
 
     data_receipt = None
-    if data_source is not None:
-        data_receipt = stage_data(
-            data_manifest, Path(data_source).resolve(), output_dir, copy=copy_data
-        )
+    if data_plan is not None:
+        data_receipt = materialize_data(data_plan, output_dir, copy=copy_data)
     (output_dir / "README.md").write_text(
         _render_readme(meta, data_receipt=data_receipt, video_calibration=video_calibration)
     )
