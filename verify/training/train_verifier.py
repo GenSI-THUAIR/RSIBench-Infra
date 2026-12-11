@@ -30,12 +30,12 @@ from verify.delivery.patch_eval import (
     CONFIG_NAME,
     METADATA_NAME,
     assert_port_owned,
+    failure_log_tail,
     load_json_artifact,
     resolve_runtime_adapter,
     run_detached,
     start_patched_service,
     submission_artifact,
-    tail_log,
     upload_trusted_bundle,
     verifier_script,
     verify_clean_baseline,
@@ -150,6 +150,16 @@ def _positive_int(value: object, label: str) -> int:
     if type(value) is not int or value <= 0:
         raise ValueError(f"{label} must be a positive integer")
     return value
+
+
+def _exec_failure(label: str, result: Any) -> RuntimeError:
+    """Name a failed remote exec by label, then by whichever stream spoke, else by its exit code.
+
+    A silent command must still say which step failed: reporting a bare stream leaves an operator
+    with ``RuntimeError: None`` when the shell writes nothing.
+    """
+    detail = (result.stderr or result.stdout or "").strip()
+    return RuntimeError(f"{label}: {detail or f'rc={result.return_code}, no output'}")
 
 
 def profile_pods(environment: MLPlatformEnvironment, profile: ExperimentConfig) -> list[str | None]:
@@ -506,9 +516,7 @@ class TrainVerifier(GrmGradedVerifier):
             f"mkdir -p {shlex.quote(remote_dir)}", cwd="/tmp", timeout_sec=60
         )
         if prepared.return_code != 0:
-            raise RuntimeError(
-                f"Failed to create {remote_dir}: {prepared.stderr or prepared.stdout}"
-            )
+            raise _exec_failure(f"Failed to create {remote_dir}", prepared)
         scripts = SFT_DRIVER_SCRIPTS if training_kind == "sft" else RL_DRIVER_SCRIPTS
         await upload_trusted_bundle(
             self.environment,
@@ -551,7 +559,7 @@ class TrainVerifier(GrmGradedVerifier):
         if rc != 0:
             raise RuntimeError(
                 f"{profile.name} driver failed (rc={rc}): "
-                f"{await tail_log(self.environment, tag, remote_dir)}"
+                f"{await failure_log_tail(self.environment, tag, remote_dir)}"
             )
         output_name = (
             "gate-signals.json"
@@ -744,7 +752,7 @@ class TrainVerifier(GrmGradedVerifier):
             remote = "/logs/verifier/curve-preflight"
             created = await self.environment.exec(f"mkdir -p {remote}", cwd="/tmp", timeout_sec=30)
             if created.return_code != 0:
-                raise RuntimeError(created.stderr or created.stdout)
+                raise _exec_failure(f"Failed to create {remote}", created)
             for name in (
                 "rl_ppo_curve_preflight.py",
                 "rl_ppo_curve_protocol.py",
@@ -769,8 +777,8 @@ class TrainVerifier(GrmGradedVerifier):
             )
             if rc != 0:
                 raise RuntimeError(
-                    f"PPO curve preflight failed: "
-                    f"{await tail_log(self.environment, 'curve-preflight', remote)}"
+                    f"PPO curve preflight failed (rc={rc}): "
+                    f"{await failure_log_tail(self.environment, 'curve-preflight', remote)}"
                 )
             destination = directory / "preflight.json"
             await self.environment.download_file(f"{remote}/preflight.json", destination)

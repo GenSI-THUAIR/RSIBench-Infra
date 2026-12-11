@@ -63,6 +63,7 @@ from verify.delivery.patch_eval import (
     ServiceEndpointError,
     ServiceNotListening,
     assert_port_owned,
+    failure_log_tail,
     load_json_artifact,
     raise_if_environment_stopped,
     resolve_runtime_adapter,
@@ -1148,6 +1149,72 @@ class TailLogTest(unittest.IsolatedAsyncioTestCase):
         environment = ServiceEnvironment()
         environment.respond("tail -c", ExecResult(return_code=0, stdout=None, stderr=None))
         self.assertEqual(await tail_log(environment, "gate-driver"), "")
+
+
+def _raising(error: BaseException):
+    """Answer an exec by raising, the way a dropped transport or a deleted pod would."""
+
+    def answer(command: str, pod_name: str | None) -> ExecResult:
+        raise error
+
+    return answer
+
+
+class FailureLogTailTest(unittest.IsolatedAsyncioTestCase):
+    """A caller that already holds a driver verdict must keep it, whatever the tail fetch does."""
+
+    async def test_an_answered_fetch_returns_the_tail(self) -> None:
+        environment = ServiceEnvironment()
+        environment.respond("tail -c", ExecResult(return_code=0, stdout="  ValueError: bad step\n"))
+        self.assertEqual(await failure_log_tail(environment, "gate-driver"), "ValueError: bad step")
+        self.assertEqual(environment.commands("tail -c")[0].command,
+                         "tail -c 3000 /logs/verifier/gate-driver.log")
+
+    async def test_a_custom_logs_directory_reaches_the_fetch(self) -> None:
+        environment = ServiceEnvironment()
+        await failure_log_tail(environment, "curve-preflight", "/logs/verifier/curve-preflight")
+        self.assertEqual(
+            environment.commands("tail -c")[0].command,
+            "tail -c 3000 /logs/verifier/curve-preflight/curve-preflight.log",
+        )
+
+    async def test_a_driver_that_logged_nothing_says_so(self) -> None:
+        """An empty tail must read as evidence, not as a message the caller forgot to fill in."""
+        for stdout, stderr in (("", ""), (None, None), ("   \n", None)):
+            with self.subTest(stdout=stdout):
+                environment = ServiceEnvironment()
+                environment.respond(
+                    "tail -c", ExecResult(return_code=0, stdout=stdout, stderr=stderr)
+                )
+                self.assertEqual(
+                    await failure_log_tail(environment, "gate-driver"), "<no log output>"
+                )
+
+    async def test_a_fetch_that_cannot_run_becomes_a_note_and_never_raises(self) -> None:
+        """The verdict belongs to the caller: a failed diagnostics fetch may only annotate it."""
+        errors = (
+            TimeoutError("exec deadline"),
+            subprocess.TimeoutExpired(cmd="tail", timeout=120),
+            OSError("transport closed"),
+            RuntimeError("pod already deleted"),
+            ValueError("platform client refused the request"),
+        )
+        for error in errors:
+            with self.subTest(error=type(error).__name__):
+                environment = ServiceEnvironment()
+                environment.respond("tail -c", _raising(error))
+                with self.assertLogs(patch_eval.__name__, level=logging.WARNING) as logs:
+                    note = await failure_log_tail(environment, "gate-driver")
+                self.assertTrue(note.startswith(f"<log tail unavailable: {type(error).__name__}:"))
+                self.assertTrue(note.endswith(">"))
+                self.assertIn("gate-driver", logs.output[0])
+
+    async def test_cancellation_is_not_swallowed_as_a_note(self) -> None:
+        """Absorbing cancellation would let a cancelled verifier keep reporting its own verdict."""
+        environment = ServiceEnvironment()
+        environment.respond("tail -c", _raising(asyncio.CancelledError()))
+        with self.assertRaises(asyncio.CancelledError):
+            await failure_log_tail(environment, "gate-driver")
 
 
 class PortOwnershipTransportTest(unittest.IsolatedAsyncioTestCase):

@@ -663,6 +663,23 @@ async def tail_log(
     return tail.stdout or tail.stderr or ""
 
 
+async def failure_log_tail(
+    environment: PatchEnvironment, tag: str, logs_dir: str = "/logs/verifier"
+) -> str:
+    """Return a detached driver log tail for a failure message, or a note saying why it is absent.
+
+    A caller here already holds its verdict - a nonzero driver exit code - and reads the tail only
+    to explain it. Letting the fetch raise would discard that verdict and report the transport
+    error in its place, so every failure of the fetch itself becomes a readable note instead.
+    """
+    try:
+        tail = await tail_log(environment, tag, logs_dir)
+    except Exception as exc:  # noqa: BLE001 - diagnostics must never replace the driver verdict
+        logging.getLogger(__name__).warning("Log tail unavailable for %s: %s", tag, exc)
+        return f"<log tail unavailable: {type(exc).__name__}: {exc}>"
+    return tail.strip() or "<no log output>"
+
+
 def load_json_artifact(path: Path) -> Mapping[str, object]:
     """Load a JSON object artifact produced by a trusted script; fail loudly on non-object JSON."""
     value = json.loads(path.read_text())
