@@ -37,12 +37,17 @@ than publishing a package whose own verifier would reject its data.
 Useful flags: `--org` and `--dataset` rename the published dataset, `--prefix` renames the task
 packages, `--version` sets the dataset version, and `--prebuilt-images-json` layers the thin task
 contexts onto the published GHCR base images instead of rebuilding them (see
-[Running the benchmark](../../docs/running.md#prebuilt-ghcr-base-images)).
+[Running the benchmark](../../docs/running.md#prebuilt-ghcr-base-images) for the manifest shape).
+Every prebuilt entry must name a published task and carry a plain registry reference; a typo, an
+absent reference, or a reference the `FROM` directive could not take verbatim stops the build
+instead of quietly falling back to a source build.
 
 The output directory contains `dataset.toml`, a generated `README.md`, and one self-contained
 directory per package with `task.toml`, `instruction.md`, `environment/`, `steps/`, `solution/`,
 and the verifier `tests/` tree. Building twice from the same checkout and the same staged data
-yields the same content digest per package, which is what `dataset.toml` pins.
+yields the same content digest per package, which is what `dataset.toml` pins. Rebuilding into an
+output directory that already holds a package replaces that package whole, so a file left by an
+earlier build never reaches the published digest.
 
 ## Derived, never hand-written
 

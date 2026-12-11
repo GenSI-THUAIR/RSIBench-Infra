@@ -8,7 +8,9 @@ Arguments:
   --dataset              Harbor Hub dataset short name (default: rsibench-infra-lite)
   --prefix               Task package prefix (default: lite-)
   --version              Dataset semantic version (default: 1.1.0)
-  --prebuilt-images-json Optional JSON mapping task_id -> {image_digest: 'ghcr.io/...'} for fast base layers
+  --prebuilt-images-json Optional JSON mapping task_id -> {image_digest: 'ghcr.io/...'} for fast base
+                         layers; every key must name a published task and every reference must be a
+                         plain registry reference, so a typo cannot publish a source-built package
 
 Every published number is derived from the task contract, so recalibrating a task only requires
 rebuilding. See datasets/rsibench-open-lite/README.md for the release procedure.
@@ -36,7 +38,7 @@ from harbor_envs.modal.network import modal_driver_env, modal_network_env
 from harbor_envs.modal.video_calibration import apply_video_calibration
 from schemas.build import _materialize, load_yaml
 from schemas.instruction_template import render_from_config
-from schemas.modal_recipe import input_mounts
+from schemas.modal_recipe import input_mounts, recipe_word
 from schemas.sol_presets import sol_reference
 from verify.inference.sol_score import validate_reference
 from verify.resources import PAYLOADS, source_file
@@ -240,7 +242,8 @@ def stage_task_data(data_manifest: dict, src_dir: Path, dest_dir: Path) -> dict:
 def _base_dockerfile_prefix(image: str, repo: str, has_setup: bool, entrypoint=None, prebuilt_base: str | None = None) -> str:
     """Deterministic base layer shared by Agent and Verifier so both containers share an identical engine baseline tree."""
     if prebuilt_base:
-        return f"FROM {prebuilt_base}\nUSER root\n"
+        # FROM receives its argument verbatim, so the published recipe accepts only a plain reference.
+        return f"FROM {recipe_word('prebuilt base image', prebuilt_base)}\nUSER root\n"
     lines = [
         f"FROM {image}",
         "USER root",
@@ -576,6 +579,39 @@ def build_task_package(
     }
 
 
+def prebuilt_bases(raw) -> dict[str, str]:
+    """Resolve the operator's prebuilt base images into one validated task_id -> reference map.
+
+    A base image decides which Dockerfile the published package carries, so an entry that resolves
+    to nothing is not a harmless omission: the dataset would be rebuilt from source under the digest
+    the release notes promise. Every entry is therefore named instead of ignored - an id outside the
+    release, an absent `image_digest`, and a reference that would not survive interpolation into
+    `FROM` are all rejected before the first package directory is created.
+
+    Accepted shapes are the flat mapping and the `{"images": {...}}` report a publishing run writes;
+    an entry is either the reference itself or a mapping carrying it under `image_digest`.
+    """
+    if not isinstance(raw, dict):
+        raise ValueError(f"prebuilt images must be a JSON object, got {type(raw).__name__}")
+    images = raw["images"] if "images" in raw else raw
+    if not isinstance(images, dict):
+        raise ValueError(f"prebuilt images.images must be a JSON object, got {type(images).__name__}")
+    unknown = sorted(set(images) - set(DEFAULT_TASKS))
+    if unknown:
+        raise ValueError(
+            f"prebuilt images name tasks outside this dataset: {', '.join(unknown)} "
+            f"(published tasks: {', '.join(DEFAULT_TASKS)})"
+        )
+    resolved: dict[str, str] = {}
+    for task_id, info in images.items():
+        if isinstance(info, dict):
+            if "image_digest" not in info:
+                raise ValueError(f"{task_id}: prebuilt image entry declares no image_digest")
+            info = info["image_digest"]
+        resolved[task_id] = recipe_word(f"{task_id} prebuilt base", info)
+    return resolved
+
+
 def build_dataset(
     *,
     data_root: Path,
@@ -586,8 +622,8 @@ def build_dataset(
     version: str,
     prebuilt_images: dict[str, str] | None = None,
 ) -> DatasetManifest:
+    prebuilt_images = prebuilt_bases(prebuilt_images or {})
     output_dir.mkdir(parents=True, exist_ok=True)
-    prebuilt_images = prebuilt_images or {}
     receipts = [
         build_task_package(
             task_id,
@@ -626,7 +662,7 @@ def build_dataset(
     return parsed
 
 
-def main() -> None:
+def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--data-root", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
@@ -635,23 +671,33 @@ def main() -> None:
     parser.add_argument("--prefix", default="lite-")
     parser.add_argument("--version", default="1.1.0")
     parser.add_argument("--prebuilt-images-json", type=Path)
-    args = parser.parse_args()
-    prebuilt: dict[str, str] = {}
-    if args.prebuilt_images_json is not None:
-        raw = json.loads(args.prebuilt_images_json.read_text())
-        images = raw.get("images", raw)
-        for tid, info in images.items():
-            prebuilt[tid] = info["image_digest"] if isinstance(info, dict) else str(info)
-    build_dataset(
-        data_root=args.data_root.resolve(),
-        output_dir=args.output.resolve(),
-        org=args.org,
-        dataset=args.dataset,
-        prefix=args.prefix,
-        version=args.version,
-        prebuilt_images=prebuilt,
-    )
+    args = parser.parse_args(argv)
+    try:
+        prebuilt: dict[str, str] = {}
+        if args.prebuilt_images_json is not None:
+            path = args.prebuilt_images_json
+            try:
+                raw = json.loads(path.read_text(encoding="utf-8"))
+            except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+                # A publishing run may pass several manifests, so the unreadable one is named here;
+                # the decode error alone reports a byte offset in a file it does not identify.
+                raise ValueError(f"{path}: not a valid JSON document ({exc})") from exc
+            prebuilt = prebuilt_bases(raw)
+        build_dataset(
+            data_root=args.data_root.resolve(),
+            output_dir=args.output.resolve(),
+            org=args.org,
+            dataset=args.dataset,
+            prefix=args.prefix,
+            version=args.version,
+            prebuilt_images=prebuilt,
+        )
+    except (ValueError, OSError) as exc:
+        # Operator input and contract violations are expected; report them without a traceback.
+        print(f"error: {exc}", file=sys.stderr, flush=True)
+        return 2
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

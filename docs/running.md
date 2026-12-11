@@ -260,7 +260,17 @@ Prebuilt base images with `git`, `sandbox_bootstrap.py`, `huggingface_hub`, and 
 `ghcr.io/gensi-thuair/rsibench-infra-<task>:v1.0.0`. When building custom Harbor dataset bundles
 from source, pass `--prebuilt-images-json <manifest.json>` to
 `scripts/release/build_harbor_dataset.py` to layer thin task contexts directly onto those base
-images.
+images. The manifest is a JSON object keyed by published task id, flat or nested under `images`,
+whose value is either the reference itself or a mapping carrying it as `image_digest`:
+
+```json
+{"images": {"infer-llada2p1mini-16b": {"image_digest": "ghcr.io/gensi-thuair/rsibench-infra-llada2p1mini-16b:v1.0.0"}}}
+```
+
+A key that names no published task, an absent or empty reference, and a reference carrying
+whitespace, quoting, or Dockerfile substitution are all rejected before the first package is
+written: a silently dropped entry would publish a source-built package under the digest the release
+notes promise for a prebuilt one.
 
 ## Execution without Modal
 

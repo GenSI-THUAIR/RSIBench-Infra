@@ -20,10 +20,14 @@ from scripts.release.build_harbor_dataset import (
     DEFAULT_TASKS,
     HARDWARE,
     LITE_RELEASE,
+    _agent_dockerfile,
+    _verifier_dockerfile,
     _write_task_toml,
     build_task_package,
     check_hub_support,
     dataset_readme,
+    main,
+    prebuilt_bases,
     stage_task_data,
     task_release_summary,
 )
@@ -32,6 +36,8 @@ from verify.resources import PAYLOADS
 
 ROOT = Path(__file__).resolve().parents[1]
 ORG, DATASET, PREFIX = "demo-org", "demo-lite", "demo-"
+LITE_TASK = "infer-llada2p1mini-16b"
+PREBUILT_BASE = f"ghcr.io/gensi-thuair/rsibench-infra-{LITE_TASK}:v1.0.0"
 PACKAGE_FILES = (
     "task.toml",
     "instruction.md",
@@ -325,6 +331,168 @@ def test_prebuilt_base_replaces_the_bootstrap_layers(tmp_path, monkeypatch):
     assert receipt["digest"] != build_task_package(
         task_id, data_root=data_root, dest_dir=tmp_path / "plain", org=ORG, dataset=DATASET, prefix=PREFIX
     )["digest"]
+
+
+def test_prebuilt_bases_accepts_every_published_manifest_shape():
+    digest = f"ghcr.io/gensi-thuair/rsibench-infra-{LITE_TASK}@sha256:{'a' * 64}"
+    assert prebuilt_bases({}) == {}
+    assert prebuilt_bases({LITE_TASK: PREBUILT_BASE}) == {LITE_TASK: PREBUILT_BASE}
+    assert prebuilt_bases({"images": {LITE_TASK: PREBUILT_BASE}}) == {LITE_TASK: PREBUILT_BASE}
+    assert prebuilt_bases({"images": {LITE_TASK: {"image_digest": digest, "pushed": "release"}}}) == {
+        LITE_TASK: digest
+    }
+
+
+@pytest.mark.parametrize(
+    "raw,message",
+    [
+        ({f"{LITE_TASK}-typo": PREBUILT_BASE}, f"outside this dataset: {LITE_TASK}-typo"),
+        ({"images": {"infer-absent-task": PREBUILT_BASE}}, "outside this dataset: infer-absent-task"),
+        ({LITE_TASK: {"tag": "v1.0.0"}}, f"{LITE_TASK}: prebuilt image entry declares no image_digest"),
+        ({LITE_TASK: {"image_digest": None}}, f"{LITE_TASK} prebuilt base must be a registry reference"),
+        ({LITE_TASK: ""}, "must be a registry reference"),
+        ({LITE_TASK: 7}, "must be a registry reference"),
+        ({LITE_TASK: "ghcr.io/base:v1 --extra-arg"}, "must be a registry reference"),
+        ({LITE_TASK: "ghcr.io/base:v1\nRUN touch /tmp/extra-directive"}, "must be a registry reference"),
+        ({LITE_TASK: "$RSIBENCH_BASE_IMAGE"}, "must be a registry reference"),
+        ([PREBUILT_BASE], "prebuilt images must be a JSON object, got list"),
+        ({"images": [PREBUILT_BASE]}, "prebuilt images.images must be a JSON object, got list"),
+    ],
+)
+def test_prebuilt_bases_names_every_entry_it_cannot_publish(raw, message):
+    """An ignored entry would publish a source build under a digest promised as prebuilt."""
+    with pytest.raises(ValueError, match=re.escape(message)):
+        prebuilt_bases(raw)
+
+
+@pytest.mark.parametrize("render", [_agent_dockerfile, _verifier_dockerfile])
+def test_a_base_reference_reaches_the_from_line_only_intact(render):
+    assert render("task-image:v1", "/opt/engine", False, prebuilt_base=PREBUILT_BASE).startswith(
+        f"FROM {PREBUILT_BASE}\nUSER root\n"
+    )
+    with pytest.raises(ValueError, match="prebuilt base image must be a registry reference"):
+        render("task-image:v1", "/opt/engine", False, prebuilt_base="ghcr.io/base:v1\nUSER agent")
+
+
+def test_cli_builds_one_dataset_directory_from_the_validated_bases(tmp_path, monkeypatch, capsys):
+    # One published task keeps the staged data small; the route is the same for the full selection.
+    monkeypatch.setattr(build_harbor_dataset, "DEFAULT_TASKS", (LITE_TASK,))
+    data_root, _ = stage_placeholder_data(LITE_TASK, tmp_path, monkeypatch)
+    images = tmp_path / "prebuilt.json"
+    images.write_text(json.dumps({"images": {LITE_TASK: {"image_digest": PREBUILT_BASE}}}))
+    output = tmp_path / "dataset"
+
+    assert main(
+        [
+            "--data-root", str(data_root),
+            "--output", str(output),
+            "--org", ORG,
+            "--dataset", DATASET,
+            "--prefix", PREFIX,
+            "--version", "9.9.9",
+            "--prebuilt-images-json", str(images),
+        ]
+    ) == 0
+
+    payload = tomllib.loads((output / "dataset.toml").read_text())
+    assert payload["dataset"]["name"] == f"{ORG}/{DATASET}"
+    assert payload["dataset"]["version"] == "9.9.9"
+    assert [ref["name"] for ref in payload["tasks"]] == [f"{ORG}/{PREFIX}{LITE_TASK}"]
+    assert re.fullmatch(r"sha256:[0-9a-f]{64}", payload["tasks"][0]["digest"])
+
+    readme = (output / "README.md").read_text()
+    assert CANARY in readme and f"harbor run -d {ORG}/{DATASET}" in readme
+    package = output / f"{PREFIX}{LITE_TASK}"
+    for name in ("environment/Dockerfile", "tests/Dockerfile"):
+        assert (package / name).read_text().startswith(f"FROM {PREBUILT_BASE}\nUSER root\n")
+    assert f"{ORG}/{DATASET} (1 tasks)" in capsys.readouterr().out
+
+
+def test_cli_rejects_a_prebuilt_manifest_before_writing_a_package(tmp_path, capsys):
+    output = tmp_path / "dataset"
+    images = tmp_path / "prebuilt.json"
+    images.write_text(json.dumps({"infer-absent-task": PREBUILT_BASE}))
+    argv = ["--data-root", str(tmp_path / "data-root"), "--output", str(output)]
+
+    assert main([*argv, "--prebuilt-images-json", str(images)]) == 2
+    captured = capsys.readouterr()
+    assert captured.err.startswith("error: prebuilt images name tasks outside this dataset")
+    assert "Traceback" not in captured.err and captured.out == ""
+    assert not output.exists(), "a rejected manifest must leave no dataset directory behind"
+
+    for payload in (b"{not json", b'{"images": {"task\xff": 1}}'):
+        images.write_bytes(payload)
+        assert main([*argv, "--prebuilt-images-json", str(images)]) == 2
+        captured = capsys.readouterr()
+        assert captured.err.startswith(f"error: {images}: not a valid JSON document")
+        assert "Traceback" not in captured.err
+
+    absent = tmp_path / "absent.json"
+    assert main([*argv, "--prebuilt-images-json", str(absent)]) == 2
+    captured = capsys.readouterr()
+    assert captured.err.startswith("error: ") and str(absent) in captured.err
+    assert not output.exists()
+
+
+def test_a_missing_staged_data_file_names_the_task_it_came_from(tmp_path, monkeypatch):
+    data_root, manifest = stage_placeholder_data(LITE_TASK, tmp_path, monkeypatch)
+    (data_root / LITE_TASK / manifest["files"][0]["path"]).unlink()
+
+    with pytest.raises(FileNotFoundError, match=f"{LITE_TASK}: missing staged data file"):
+        build_task_package(
+            LITE_TASK, data_root=data_root, dest_dir=tmp_path / "out", org=ORG, dataset=DATASET, prefix=PREFIX
+        )
+
+
+@pytest.mark.parametrize("group", ["model", "data"])
+def test_a_manifest_digest_mismatch_stops_the_release_before_a_package_exists(tmp_path, monkeypatch, group):
+    """A package carries its manifests verbatim, so an unpinned manifest must never reach one."""
+    data_root, _ = stage_placeholder_data(LITE_TASK, tmp_path, monkeypatch)
+    cfg = load_yaml(ROOT / "tasks" / LITE_TASK / "task.yaml")
+    cfg["platforms"]["modal"][group]["manifest_sha256"] = "0" * 64
+    monkeypatch.setattr(build_harbor_dataset, "load_yaml", lambda path: cfg)
+    dest = tmp_path / "out"
+
+    with pytest.raises(ValueError, match=f"{LITE_TASK}: {group} manifest SHA mismatch"):
+        build_task_package(
+            LITE_TASK, data_root=data_root, dest_dir=dest, org=ORG, dataset=DATASET, prefix=PREFIX
+        )
+    assert not dest.exists(), "a rejected task must leave no half-written package behind"
+
+
+def test_rebuilding_a_package_in_place_replaces_the_one_it_found(tmp_path, monkeypatch):
+    """Recalibrating a task only requires rebuilding, so a stale file must not survive into the digest."""
+    data_root, _ = stage_placeholder_data(LITE_TASK, tmp_path, monkeypatch)
+    build = dict(data_root=data_root, dest_dir=tmp_path / "out", org=ORG, dataset=DATASET, prefix=PREFIX)
+    first = build_task_package(LITE_TASK, **build)
+    package = tmp_path / "out" / f"{PREFIX}{LITE_TASK}"
+    stale = (package / "tests/stale_helper.py", package / "environment/stale_asset.json")
+    for path in stale:
+        path.write_text("left over from an earlier build")
+
+    rebuilt = build_task_package(LITE_TASK, **build)
+
+    assert rebuilt["digest"] == first["digest"]
+    assert not [path for path in stale if path.exists()]
+    assert (package / "task.toml").is_file()
+
+
+def test_rebundling_the_grm_rubric_replaces_the_tree_it_found(tmp_path):
+    """The rubric is bundled by copy, so a re-bundle must drop a rubric deleted upstream.
+
+    The packager always re-bundles into a freshly created package directory; the helper is exercised
+    directly so its own contract stays pinned if a caller ever reuses a populated tests directory.
+    """
+    tests_dir = tmp_path / "tests"
+    build_harbor_dataset._copy_grm_bundle(tests_dir)
+    rubric = tests_dir / "verify/grading/grm_rubric"
+    bundled = sorted(path.name for path in rubric.iterdir())
+    (rubric / "withdrawn_rubric.md").write_text("a rubric removed upstream")
+
+    build_harbor_dataset._copy_grm_bundle(tests_dir)
+
+    assert sorted(path.name for path in rubric.iterdir()) == bundled
+    assert (tests_dir / "verify/grading/grm.py").is_file()
 
 
 @pytest.mark.parametrize(
