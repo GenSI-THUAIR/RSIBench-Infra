@@ -3,6 +3,8 @@
 Args: absolute path to the engine repository; optional --baseline directory to copy afterward.
 Example: python3 sandbox_bootstrap.py /workspace/engine --baseline /tmp/task-environment
 Standard library only; Agent and Verifier must run this identical step on the same base image.
+The frozen tree is published at HARBOR_BASELINE_TREE_FILE when set, the override the solution
+scripts and the collect hook already accept, and at /tmp/.harbor-git-baseline-tree otherwise.
 """
 
 import argparse
@@ -12,8 +14,15 @@ import shutil
 import subprocess
 import tempfile
 
+BASELINE_TREE_ENV = "HARBOR_BASELINE_TREE_FILE"
 BASELINE_TREE_FILE = Path("/tmp/.harbor-git-baseline-tree")
 PREPARED_DIRS = ("/logs/submission", "/logs/verifier", "/workspace/deploy")
+
+
+def baseline_tree_path() -> Path:
+    """Resolve the published tree path, treating an empty override as unset like the shell readers do."""
+    override = os.environ.get(BASELINE_TREE_ENV)
+    return Path(override) if override else BASELINE_TREE_FILE
 
 
 def prepare(repo: Path, baseline: Path | None = None, *, trust_repository: bool = False) -> str:
@@ -44,7 +53,7 @@ def prepare(repo: Path, baseline: Path | None = None, *, trust_repository: bool 
         tree = git("write-tree", git_env=index_env)
     git("update-ref", "refs/harbor/baseline-tree", tree)
     git("config", "gc.auto", "0")
-    BASELINE_TREE_FILE.write_text(tree + "\n")
+    baseline_tree_path().write_text(tree + "\n")
     for directory in PREPARED_DIRS:
         path = Path(directory)
         path.mkdir(parents=True, exist_ok=True)

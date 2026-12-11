@@ -22,6 +22,26 @@ from schemas.run_config import prepare_run
 from schemas.build import load_yaml
 
 
+def _rewrite_option_value(argv: list[str], names: tuple[str, ...], value: str) -> list[str]:
+    """Replace the value of an already-parsed option so the forwarded command line matches the derived config."""
+    rewritten: list[str] = []
+    iterator = iter(argv)
+    for item in iterator:
+        if item in names:
+            next(iterator, None)
+            rewritten += [item, value]
+            continue
+        spelled = next((name for name in names if item.startswith(f'{name}=')), None)
+        if spelled is not None:
+            rewritten.append(f'{spelled}={value}')
+            continue
+        # Click also accepts a short option with its value attached, as in -emodal.
+        attached = next((name for name in names
+                         if not name.startswith('--') and item.startswith(name)), None)
+        rewritten.append(f'{attached}{value}' if attached else item)
+    return rewritten
+
+
 def main(harbor_bin: str, args: list[str]) -> None:
     """Reuse Harbor CLI argument parsing and pass derived runtime settings via a temporary config file."""
     local_mode = '--local-mode' in args
@@ -67,7 +87,11 @@ def main(harbor_bin: str, args: list[str]) -> None:
                 platform = getattr(params['environment'],'value',platform)
                 if platform == 'modal':
                     provider = 'ModalEnvironment'
-                    config.setdefault('environment',{})['import_path'] = f'harbor_envs.{platform}:{provider}'
+                    adapter = f'harbor_envs.{platform}:{provider}'
+                    config.setdefault('environment',{})['import_path'] = adapter
+                    # Harbor CLI applies --env after the derived config and a bare environment type
+                    # clears import_path, so forward the adapter path to keep this adapter selected.
+                    forwarded = _rewrite_option_value(forwarded, ('-e', '--env'), adapter)
             yaml_tasks = config.get('tasks',[])
             compile_tasks = 'runtime' in config or any((root/t['path']/'task.yaml').is_file() for t in yaml_tasks)
             if compile_tasks and len(yaml_tasks)==1 and not (params.get('verifier_import_path') or params.get('verifier')):

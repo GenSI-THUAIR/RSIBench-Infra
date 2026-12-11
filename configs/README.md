@@ -33,6 +33,20 @@ agent in a configuration is supported through `agents[].import_path`, but keep s
 the calibration path: `scripts/calibration/record_harbor_baseline.py` records a baseline only from
 an unmodified `oracle` run.
 
+## Environment selection
+
+Every configuration here names this repository's Modal adapter,
+`harbor_envs.modal:ModalEnvironment`, which adds the isolated model service, the read-only model and
+data Volumes, and the service network convention to the upstream provider; see
+[Modal environment](../harbor_envs/README.md). A run may also select it on the command line, and
+`scripts/run/run_task_model.py` forwards `--env modal` as that import path rather than as the bare
+environment type: the Harbor CLI applies `--env` after every configuration file, and a bare type
+clears `import_path`, so an unrewritten run would silently fall back to the upstream provider after
+the derived configuration had already been written — without the mounts and the published service
+port a scored run depends on. Any other selection is forwarded untouched: an import path you name
+yourself stays your choice and only picks up the service network convention when it is a Modal
+backend, and a non-Modal environment such as `--env docker` derives nothing at all.
+
 ## Contract boundaries
 
 - Resources inherit from `task.yaml`. A configuration may override only `nodes`, `gpus`,

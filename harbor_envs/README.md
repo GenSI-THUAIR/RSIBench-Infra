@@ -6,6 +6,21 @@ and resource cleanup. `abstract_mlplat/` contains shared lifecycle, trajectory, 
 
 There is one supported runtime provider. Authenticate with your own Modal workspace. Model services use IPv4, private sandbox namespaces, and authenticated Modal management.
 
+The adapter is always selected by import path, never by environment type: a run configuration names
+it under `environment.import_path`, and `scripts/run/run_task_model.py` forwards a bare `--env modal`
+to the Harbor CLI as the same import path, because a bare type clears `import_path` and would hand
+the run to the upstream provider without the read-only Volumes or the service network convention.
+See [Environment selection](../configs/README.md#environment-selection).
+
+`modal/sandbox_bootstrap.py` runs during each task image build, before any task file is injected: it
+gives an engine source tree that carries no history of its own a fixed-identity commit so two builds
+of the same sources freeze the same tree, records the clean work tree through a scratch index so the
+engine's own index and history stay untouched, publishes that tree hash where the solution scripts
+and the collect hook read it (`HARBOR_BASELINE_TREE_FILE`, `/tmp/.harbor-git-baseline-tree` by
+default, so the writer and those readers relocate together), and creates the `/logs` and
+`/workspace/deploy` directories. Task files are copied in only afterwards, so the frozen tree stays
+the clean engine source every agent submission is later diffed against.
+
 `abstract_mlplat/mlplatform_base.py` holds the lifecycle every evaluation walks before an agent
 starts: it waits for the exec channel, waits for the accelerator topology the task declared, claims
 the pod workdir, empties the trial-scoped directories, and moves files in and out of the pod through
