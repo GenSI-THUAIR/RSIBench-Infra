@@ -69,7 +69,10 @@ def load_jsonl(path: Path) -> list[dict[str, Any]]:
     for line_number, line in enumerate(path.read_text().splitlines(), start=1):
         if not line.strip():
             continue
-        record = json.loads(line)
+        try:
+            record = json.loads(line)
+        except json.JSONDecodeError as error:
+            raise ValueError(f"{path}:{line_number} is not valid JSON: {error}") from error
         if not isinstance(record, dict) or not isinstance(record.get("messages"), list):
             raise TypeError(f"{path}:{line_number} must contain a messages list")
         records.append(record)
@@ -83,11 +86,19 @@ def load_records(path: Path) -> list[dict[str, Any]]:
     import pyarrow.parquet as pq
 
     records = pq.read_table(path).to_pylist()
-    for record in records:
+    # Name the offending row the same way the JSONL loader names a line: a frozen dataset holds
+    # thousands of rows and the replayed window is selected by index, so an unlocated rejection
+    # leaves a contributor no way to find the record that has to be repaired.
+    for row, record in enumerate(records, start=1):
+        if "messages" not in record:
+            raise TypeError(f"{path}:{row} must contain a messages column")
         if isinstance(record["messages"], str):
-            record["messages"] = json.loads(record["messages"])
+            try:
+                record["messages"] = json.loads(record["messages"])
+            except json.JSONDecodeError as error:
+                raise ValueError(f"{path}:{row} messages is not valid JSON: {error}") from error
         if not isinstance(record["messages"], list):
-            raise TypeError("Parquet messages must be a list or JSON-encoded list")
+            raise TypeError(f"{path}:{row} messages must be a list or JSON-encoded list")
     return records
 
 
@@ -107,6 +118,12 @@ def load_config(path: Path) -> dict[str, Any]:
     missing = [key for key in required if key not in config]
     if missing:
         raise ValueError(f"{path} missing fields {missing}")
+    # Both sections are indexed by key below. A section that is a list or a scalar would otherwise
+    # report every required field as missing, or raise an unnamed membership TypeError, and in the
+    # performance branch that verdict arrives only after the engine has loaded the model weights.
+    for section in ("dataset", "workload"):
+        if not isinstance(config[section], Mapping):
+            raise TypeError(f"{path} {section} must be a JSON object, not a {type(config[section]).__name__}")
     dataset_required = (
         "path",
         "sha256",
@@ -356,10 +373,15 @@ class SFTDriver:
         total_weight = math.fsum(v for row in weights for v in row)
         if total_weight <= 0:
             raise ValueError("forward batch has no positive loss weights")
-        mean_nll = -math.fsum(
-            lp * weight for output, row in zip(logprob_tensors, weights, strict=True)
-            for lp, weight in zip(tensor_values(output), row, strict=True)
-        ) / total_weight
+        try:
+            weighted_nll = math.fsum(
+                lp * weight for output, row in zip(logprob_tensors, weights, strict=True)
+                for lp, weight in zip(tensor_values(output), row, strict=True)
+            )
+        except OverflowError as error:
+            # Each logprob is finite on its own, yet their weighted sum is not representable.
+            raise ValueError(f"forward logprobs overflow the trusted loss: {error}") from error
+        mean_nll = -weighted_nll / total_weight
         if not math.isfinite(mean_nll):
             raise ValueError("compute_mean_nll returned non-finite value")
         return {
@@ -410,6 +432,14 @@ class SFTDriver:
         return result
 
 
+def start_index(dataset: Mapping[str, Any]) -> int:
+    """Resolve the first frozen record of the replayed window as a non-negative index."""
+    value = dataset.get("start_index", 0)
+    if type(value) is not int or value < 0:
+        raise ValueError(f"dataset.start_index must be a non-negative integer, not {value!r}")
+    return value
+
+
 def load_performance_datums(driver: SFTDriver) -> tuple[list[list[Any]], dict[str, Any]]:
     """Validate full frozen dataset first; CI may run a prefix while recording per-batch counts for host audit."""
     path = Path(str(driver.dataset["path"]))
@@ -422,7 +452,7 @@ def load_performance_datums(driver: SFTDriver) -> tuple[list[list[Any]], dict[st
     validation_steps = driver.config.get("sft_validation_steps", driver.dataset.get("validation_steps", step_count))
     if type(validation_steps) is not int or validation_steps < max(1, step_count):
         raise ValueError("sft_validation_steps must be a positive integer covering all executed steps")
-    start = int(driver.dataset.get("start_index", 0))
+    start = start_index(driver.dataset)
     selected = records[start : start + batch_size * validation_steps]
     if len(selected) != batch_size * validation_steps:
         raise ValueError("frozen SFT dataset does not have enough records for warmup/timed steps")

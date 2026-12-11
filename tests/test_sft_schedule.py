@@ -53,3 +53,41 @@ def test_legacy_constant_lr_unchanged():
     config = {'adam': {'learning_rate': 2e-6, 'beta1': 0.9}}
     assert scheduled_adam_params(config, 30) == config['adam']
     assert scheduled_adam_params(config, 3, 0) == {'learning_rate': 0, 'beta1': 0.9}
+
+
+@pytest.mark.parametrize('step,peak,error', [
+    (-1, None, 'optimizer step must be a non-negative integer'),
+    (1.0, None, 'optimizer step must be a non-negative integer'),
+    (True, None, 'optimizer step must be a non-negative integer'),
+    (0, -1e-5, 'learning rate must be finite and non-negative'),
+    (0, float('nan'), 'learning rate must be finite and non-negative'),
+    (0, float('inf'), 'learning rate must be finite and non-negative'),
+])
+def test_unusable_step_or_negative_control_is_rejected(step, peak, error):
+    with pytest.raises(ValueError, match=error):
+        scheduled_adam_params(workload(), step, peak)
+
+
+@pytest.mark.parametrize('override,error', [
+    ({'style': 'linear'}, 'only cosine scheduler warming up from 0'),
+    ({'warmup_init': 1e-7}, 'only cosine scheduler warming up from 0'),
+    ({'warmup_steps': 110}, 'invalid cosine scheduler parameters'),
+    ({'warmup_steps': -1}, 'invalid cosine scheduler parameters'),
+    ({'warmup_steps': 10.0}, 'invalid cosine scheduler parameters'),
+    ({'total_steps': 110.0}, 'invalid cosine scheduler parameters'),
+    ({'min_lr': 1e-4}, 'invalid cosine scheduler parameters'),
+    ({'min_lr': -1e-9}, 'invalid cosine scheduler parameters'),
+])
+def test_unusable_schedule_parameters_are_rejected(override, error):
+    config = workload()
+    config['lr_schedule'].update(override)
+    with pytest.raises(ValueError, match=error):
+        scheduled_adam_params(config, 0)
+
+
+def test_cosine_schedule_requires_a_positive_peak():
+    config = workload()
+    config['adam']['learning_rate'] = 0.0
+    config['lr_schedule']['min_lr'] = 0.0
+    with pytest.raises(ValueError, match='invalid cosine scheduler parameters'):
+        scheduled_adam_params(config, 0)
