@@ -203,10 +203,12 @@ describes each status and what counts as a failure.
 
 `scripts/analysis/audit_sol.py` reprices a recorded training result offline: it divides the recorded
 `steps_per_hour` by the `step/hour` denominator of the run's own frozen contract, checks that
-denominator against the one `task.yaml` declares, and reports the recorded `gate_passed` as the
-correctness check — or skips that check when the reward record carries no verdict, because a curve
-gate cannot be recomputed from the published evidence alone. See
-[Auditing speedup and SOL scores](sol-audit.md).
+denominator against the one `task.yaml` declares, and recomputes `gate_passed` and
+`gate_failure_count` from the `gate-result.json` recorded beside the reward record. A curve cannot
+be replayed offline, but the verdict and the failure count are derived from that one object, so a
+receipt that disagrees with it — or that published a score for an `INCONCLUSIVE` or `INFRA_ERROR`
+gate — is reported as a failure. Both checks are skipped when the result carries no gate result.
+See [Auditing speedup and SOL scores](sol-audit.md).
 
 ## Recording and admitting curve assets
 

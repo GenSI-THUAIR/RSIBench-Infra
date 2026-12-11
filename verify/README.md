@@ -83,7 +83,10 @@ numbers is reported `INVALID`, which is inconclusive rather than a verdict.
 
 `gate_failure_count` in `reward.json` counts the failures the gate result names, under either
 result schema: the per-layer `failure_counts` of the legacy v1 shape, or the `fail_families`,
-`exact_failures`, and `performance_contract_failures` lists of `rl-gate-result/2`.
+`exact_failures`, and `performance_contract_failures` lists of `rl-gate-result/2`. Because the
+gate result is recorded beside the reward record, `scripts/analysis/audit_sol.py` recomputes both
+that count and the verdict from it offline, and reports a receipt that disagrees with its own gate
+result as a failure; see [Auditing speedup and SOL scores](../docs/sol-audit.md).
 
 ## Optional network preflight
 

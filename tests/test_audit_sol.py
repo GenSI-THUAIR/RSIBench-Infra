@@ -9,10 +9,13 @@ from schemas.sol_presets import sol_reference
 from scripts.analysis import audit_sol
 from verify.inference.infer_verifier import _build_rewards, _build_rollout_rewards
 from verify.inference.sol_score import add_sol_score, reference_digest
+from verify.training.rl_gate import evaluate_semantic_families, infra_error_result
+from verify.training.train_verifier import _build_rewards as _build_training_rewards
 
 ROOT = Path(__file__).resolve().parents[1]
 LITE_TASK = 'infer-qwen3p8-27b'
 H20_TASK = 'infer-glm5p3-744b'
+TRAIN_TASK = 'train-mimo-7b-sft-fp8'
 PRESET_TASKS = {
     'infer-qwen3p8-27b', 'infer-museglimmer-30b', 'infer-qwen3vl-32b',
     'infer-llada2p1mini-16b', 'infer-wan2p2ti2v-5b',
@@ -25,6 +28,10 @@ def statuses(record: dict) -> dict[str, str]:
 
 def failures(record: dict) -> list[str]:
     return [item['name'] for item in record['checks'] if item['status'] == audit_sol.FAILED]
+
+
+def details(record: dict) -> dict[str, str]:
+    return {item['name']: item['detail'] for item in record['checks']}
 
 
 def contract_baseline(task_id: str) -> float:
@@ -89,6 +96,43 @@ def standalone_result(tmp_path: Path, scoring: dict, rewards: dict, summary: dic
     (directory / 'eval-summary.json').write_text(json.dumps(
         {'rewards': rewards, 'mode': mode, 'summary': summary}, indent=2))
     (directory / 'verifier-config.json').write_text(json.dumps(scoring, indent=2))
+    return directory
+
+
+def curve_gate_result(task_id: str = TRAIN_TASK, *, drifted: bool = False) -> dict:
+    """Evaluate a replayed curve against the task's own published semantic families."""
+    policy = load_yaml(ROOT / 'tasks' / task_id / 'task.yaml')['verifier']['scoring']['gate_policy']
+    steps = [(2.0, 1.0), (1.5, 0.8), (1.0, 0.6)]
+    signals = {'steps': [{'step': index, 'loss': loss, 'global_grad_norm': norm}
+                         for index, (loss, norm) in enumerate(steps)]}
+    measured = json.loads(json.dumps(signals))
+    if drifted:
+        # 1.9 is 5% away from the reference loss, past the published 2% tolerance.
+        measured['steps'][0]['loss'] = 1.9
+    return evaluate_semantic_families(measured, signals, policy['semantic_families'],
+                                      quarantined=policy['quarantined'])
+
+
+def training_result(tmp_path: Path, *, gate_result: object, rewards: dict | None = None,
+                    task_id: str = TRAIN_TASK, speedup: float = 1.5) -> Path:
+    """Write a training trial directory the way TrainVerifier does, with real rewards.
+
+    The training route records no benchmark summary and no runtime snapshot: the reward
+    record carries the measured steps/hour, and `gate-result.json` carries the gate
+    verdict the reward record was derived from.
+    """
+    scoring = load_yaml(ROOT / 'tasks' / task_id / 'task.yaml')['verifier']['scoring']
+    baseline = float(scoring['performance_baseline']['steps_per_hour'])
+    steps = int(scoring['performance_baseline']['timed_step_count'])
+    summary = {'timed_step_count': steps, 'timed_steps_sec': steps * 3600 / (baseline * speedup)}
+    if rewards is None:
+        rewards = _build_training_rewards(summary, gate_result, baseline)
+    directory = tmp_path / 'jobs' / 'job' / task_id / 'trial-1' / 'verifier'
+    directory.mkdir(parents=True)
+    (directory / 'verifier-config.json').write_text(json.dumps(scoring, indent=2))
+    (directory / 'reward.json').write_text(json.dumps(rewards, indent=2))
+    if gate_result is not None:
+        (directory / 'gate-result.json').write_text(json.dumps(gate_result, indent=2))
     return directory
 
 
@@ -232,6 +276,99 @@ def test_rejects_a_recorded_gate_verdict_that_contradicts_the_threshold(tmp_path
     [record] = audit_sol.collect_results(directory, root=ROOT)
     assert 'correctness_gate' in failures(record)
     assert record['gate']['passed'] is False and record['reward'] == 0.0
+
+
+def test_audits_a_recorded_training_result_against_its_own_gate_result(tmp_path):
+    passing = training_result(tmp_path / 'passing', gate_result=curve_gate_result())
+    [record] = audit_sol.collect_results(passing, root=ROOT)
+    assert record['task'] == TRAIN_TASK and record['hardware'] == 'H20'
+    assert record['unit'] == 'step/hour' and record['sol_score'] is None
+    assert record['speedup'] == pytest.approx(1.5) and record['reward'] == pytest.approx(1.5)
+    assert record['gate']['passed'] is True
+    assert statuses(record)['correctness_gate'] == audit_sol.OK
+    assert statuses(record)['gate_failure_count'] == audit_sol.OK
+    assert failures(record) == []
+    assert audit_sol.main(['--result-dir', str(passing)]) == 0
+
+    failing = training_result(tmp_path / 'failing', gate_result=curve_gate_result(drifted=True))
+    [record] = audit_sol.collect_results(failing, root=ROOT)
+    assert record['gate']['passed'] is False
+    # A failed curve gate still publishes the measured speedup, and scores zero.
+    assert record['speedup'] == pytest.approx(1.5) and record['reward'] == 0.0
+    assert record['recorded']['gate_failure_count'] == 1
+    assert statuses(record)['reward_recomputed'] == audit_sol.OK
+    assert failures(record) == []
+
+
+def test_rejects_a_training_receipt_that_contradicts_its_gate_result(tmp_path):
+    counted = training_result(tmp_path / 'count', gate_result=curve_gate_result(drifted=True))
+    scored = json.loads((counted / 'reward.json').read_text())
+    (counted / 'reward.json').write_text(json.dumps({**scored, 'gate_failure_count': 0}))
+    [record] = audit_sol.collect_results(counted, root=ROOT)
+    assert failures(record) == ['gate_failure_count']
+    assert details(record)['gate_failure_count'] == 'recomputed 1 vs recorded 0'
+    assert statuses(record)['correctness_gate'] == audit_sol.OK
+    assert audit_sol.main(['--result-dir', str(counted)]) == 1
+
+    # A failing verdict that names nothing is not reviewable, however it is counted.
+    silent = {**curve_gate_result(drifted=True), 'fail_families': []}
+    directory = training_result(tmp_path / 'silent', gate_result=silent)
+    [record] = audit_sol.collect_results(directory, root=ROOT)
+    assert failures(record) == ['gate_failure_count']
+    assert 'FAIL names 0 failure(s)' in details(record)['gate_failure_count']
+
+    directory = training_result(tmp_path / 'verdict', gate_result=curve_gate_result())
+    (directory / 'gate-result.json').write_text(json.dumps(curve_gate_result(drifted=True)))
+    [record] = audit_sol.collect_results(directory, root=ROOT)
+    assert record['gate']['passed'] is False and record['reward'] == 0.0
+    assert sorted(failures(record)) == ['correctness_gate', 'gate_failure_count',
+                                        'reward_recomputed']
+    assert 'gate_passed=1' in details(record)['correctness_gate']
+    assert "gate_status='PASS'" in details(record)['correctness_gate']
+
+    # Neither status is scorable: the verifier retries instead of publishing a score.
+    for gate_result in (infra_error_result('node lost before readiness'),
+                        evaluate_semantic_families({}, {}, {})):
+        status = str(gate_result['status'])
+        directory = training_result(tmp_path / status, gate_result=gate_result, rewards=scored)
+        [record] = audit_sol.collect_results(directory, root=ROOT)
+        assert 'correctness_gate' in failures(record)
+        assert details(record)['correctness_gate'] == (
+            f'gate status {status} cannot be scored and must be retried')
+
+
+def test_prices_a_training_result_that_published_no_usable_gate_result(tmp_path):
+    directory = training_result(tmp_path / 'absent', gate_result=curve_gate_result())
+    scored = json.loads((directory / 'reward.json').read_text())
+    (directory / 'gate-result.json').unlink()
+    [record] = audit_sol.collect_results(directory, root=ROOT)
+    assert statuses(record)['correctness_gate'] == audit_sol.SKIPPED
+    assert statuses(record)['gate_failure_count'] == audit_sol.SKIPPED
+    # The recorded verdict still prices the reward, as a missing gate accuracy does.
+    assert record['gate']['passed'] is True and record['reward'] == pytest.approx(1.5)
+    assert statuses(record)['reward_recomputed'] == audit_sol.OK
+    assert failures(record) == []
+
+    manual = audit_sol.audit(TRAIN_TASK, contract_baseline(TRAIN_TASK))
+    assert 'assuming pass' in details(manual)['correctness_gate']
+    assert failures(manual) == []
+
+    broken = training_result(tmp_path / 'broken', gate_result=['not an object'], rewards=scored)
+    [record] = audit_sol.collect_results(broken, root=ROOT)
+    assert sorted(failures(record)) == ['correctness_gate', 'gate_failure_count']
+    assert 'not a JSON object' in details(record)['correctness_gate']
+
+
+def test_an_inference_gate_result_is_not_read_as_a_curve_verdict(tmp_path):
+    scoring, reference, summary, rewards, runtime = complete_score_run(tmp_path, speedup=1.5)
+    directory = harbor_result(tmp_path, scoring, rewards, summary, runtime)
+    # The inference verifier writes a same-named file carrying the measured gate accuracy.
+    (directory / 'gate-result.json').write_text(json.dumps(summary['gate']))
+
+    [record] = audit_sol.collect_results(directory, root=ROOT)
+    assert statuses(record)['correctness_gate'] == audit_sol.OK
+    assert 'gate_failure_count' not in statuses(record)
+    assert failures(record) == []
 
 
 def test_smoke_and_compliance_gated_runs_are_not_formal_scores(tmp_path):

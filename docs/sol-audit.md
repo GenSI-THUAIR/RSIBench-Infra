@@ -31,7 +31,7 @@ A result directory is any path containing `reward.json`; every such directory
 below `--result-dir` is audited. The frozen `verifier-config.json` written
 beside it is required, because it carries the scoring contract and the
 denominator the run actually applied. `runtime.json`, `benchmark-summary.json`,
-and `eval-summary.json` are used when present. Pass `--task` when the path does
+`gate-result.json`, and `eval-summary.json` are used when present. Pass `--task` when the path does
 not name a task and carries no Harbor `result.json`, and `--hardware` to audit
 against a different published preset than the run recorded. `--root` audits
 against another checkout of this repository, for example the commit a submission
@@ -63,7 +63,8 @@ number must not silently replace that evidence for every audited directory.
 | `baseline_denominator` | The run's denominator differs from the repository baseline | No recorded run (manual pricing) |
 | `baseline_unit` | The run's throughput unit differs from the task contract | No recorded run |
 | `baseline_direction` | A task contract baseline is not `higher_is_better` | A published preset supplies the baseline |
-| `correctness_gate` | The recomputed verdict contradicts the recorded `accuracy_within_tolerance` | No gate accuracy is available |
+| `correctness_gate` | The recomputed verdict contradicts the recorded `accuracy_within_tolerance`, or a training result's recorded verdict contradicts its gate result or is not scorable | Neither a gate accuracy nor a training gate result is available |
+| `gate_failure_count` | A training result's recorded failure count differs from the one its gate result names, or a failing verdict names no failure at all | The task has a scalar gate, or the result records no gate result |
 | `rollout_gate` | The recorded rollout verdict contradicts the solved-episode counts | The task configures no agentic rollout |
 | `sol_reference_identity` | The run's frozen SOL reference differs from the current repository preset | The result carries no frozen reference |
 | `sol_reference_sha256` | The frozen reference disagrees with the digest in `runtime.json` | The result carries no runtime snapshot |
@@ -83,6 +84,17 @@ gate zeroed the published reward, so a vetoed run is still reproducible.
 When no gate accuracy is available, the tool reports `assumed pass` and prices
 the throughput as if the correctness gate had passed. That is a pricing
 convenience, not a verdict: a formal score requires the recorded gate outcome.
+
+The two training tasks gate a replayed optimizer curve, which the audit cannot
+replay. It reconciles the receipt instead: the train verifier writes the gate
+result it scored to `gate-result.json` beside `reward.json` and derives
+`gate_passed`, `gate_status`, and `gate_failure_count` from that one object, so
+both published quantities are recomputed from it. A verdict or a failure count
+that disagrees with the gate result is a failure, and so is a published score
+whose gate result is `INCONCLUSIVE` or `INFRA_ERROR`, because
+[scoring raises on those statuses](../verify/README.md#training-gate-verdicts)
+instead of publishing a reward. Without that file only the recorded verdict is
+available, and both checks are skipped rather than trusted.
 
 ## Hardware, denominators, and SOL references
 
@@ -137,7 +149,8 @@ gate converts a WER limit into the same pass/fail accuracy.
 
 1. Obtain the complete result directory: `config.json`, `result.json`, per-trial
    `lock.json`, and the verifier's `reward.json`, `verifier-config.json`,
-   `runtime.json`, and `benchmark-summary.json`.
+   `runtime.json`, and `benchmark-summary.json` — or, on the training route,
+   `gate-result.json` instead of the last two.
 2. Confirm the repository checkout matches the submitted commit, then run
    `python -m schemas.build --check tasks/*/` so the generated task snapshots
    agree with the authoritative `task.yaml`.
