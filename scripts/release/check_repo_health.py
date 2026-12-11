@@ -29,6 +29,9 @@ Arguments:
 
 Problems are printed one per line as `<path>[:<line>]: <description>` and the exit code is 1 when
 any group reports a problem, so continuous integration and the contributor checklist can gate on it.
+A checkout the check cannot read at all — no Git index, an empty index, or an unresolved merge
+conflict — is reported as `error: <description>` on stderr with exit code 2 instead, which keeps it
+distinct from a readable repository that has problems.
 Example: python scripts/release/check_repo_health.py
 """
 from __future__ import annotations
@@ -154,6 +157,58 @@ def field(config: dict, dotted: str, default=None):
     return value
 
 
+def mapping_node(value, name: str, label: str) -> tuple[dict, list[str]]:
+    """Return a contract node that must be a mapping, or the problem naming the shape it has.
+
+    An absent node reads as an empty mapping so the checks that follow report their own missing
+    fields; a node of another shape is named once instead of raising from the first `.get` call.
+    """
+    if value is None:
+        return {}, []
+    if isinstance(value, dict):
+        return value, []
+    return {}, [f"{name}: {label} must be a mapping, not {type(value).__name__}"]
+
+
+def sequence_node(value, name: str, label: str) -> tuple[list, list[str]]:
+    """Return a contract node that must be a list, or the problem naming the shape it has.
+
+    Without this a quoted scalar is iterated character by character, which reports one problem per
+    character of the value rather than the one problem the contract actually has.
+    """
+    if value is None:
+        return [], []
+    if isinstance(value, list):
+        return value, []
+    return [], [f"{name}: {label} must be a list, not {type(value).__name__}"]
+
+
+def read_tracked_bytes(repo: "Repo", name: str, label: str) -> tuple[bytes, list[str]]:
+    """Return the bytes of one file, or the problem explaining why the working tree does not read it.
+
+    Index membership does not imply a readable file: a path deleted with `rm` instead of `git rm` is
+    named as a problem so one such file neither raises out of the run nor hides the problems of
+    every file checked after it.
+    """
+    try:
+        return repo.read_bytes(name), []
+    except OSError as exc:
+        return b"", [f"{name}: {label} is unreadable in the working tree: {exc.strerror or exc}"]
+
+
+def read_tracked_text(repo: "Repo", name: str, label: str) -> tuple[str, list[str]]:
+    """Return the text of one file, or the problem explaining why it does not read as UTF-8 text."""
+    raw, unreadable = read_tracked_bytes(repo, name, label)
+    if unreadable:
+        return "", unreadable
+    try:
+        # Spelled out for the same reason Repo.read_text names the encoding: the verdict on a
+        # tracked file must read the same way on every operator's machine.
+        return raw.decode("utf-8"), []
+    except UnicodeDecodeError as exc:
+        return "", [f"{name}: {label} is not valid UTF-8 text: {exc.reason}"]
+
+
 def read_yaml(repo: "Repo", name: str) -> tuple[dict, list[str]]:
     """Return the mapping of one tracked YAML file, or the problem explaining why it does not load."""
     try:
@@ -186,12 +241,22 @@ class Repo:
 
     @classmethod
     def from_git(cls, root: Path = ROOT) -> "Repo":
-        listing = subprocess.check_output(["git", "ls-files", "--stage", "-z"], cwd=root).decode()
+        """Read the index of a checkout, refusing a tree whose index cannot be judged as published."""
+        listing = subprocess.run(["git", "ls-files", "--stage", "-z"], cwd=root,
+                                 capture_output=True, text=True)
+        if listing.returncode != 0:
+            detail = listing.stderr.strip().splitlines()[-1:] or [f"git exited with {listing.returncode}"]
+            raise ValueError(f"not a Git checkout; the health check reads the index ({detail[0]})")
         tracked = {}
-        for entry in listing.split("\0"):
+        for entry in listing.stdout.split("\0"):
             if entry:
-                stage, _, name = entry.partition("\t")
-                tracked[name] = int(stage.split()[0], 8)
+                meta, _, name = entry.partition("\t")
+                mode, _, stage = meta.split()
+                if stage != "0":
+                    # A conflicted path carries up to three stages whose modes and contents differ,
+                    # so no single answer about the published file exists until the merge resolves.
+                    raise ValueError(f"{name}: unmerged index entry; resolve the merge before checking")
+                tracked[name] = int(mode, 8)
         if not tracked:
             raise ValueError("No Git-tracked files found; run the health check inside a checkout")
         return cls(root, tracked)
@@ -210,7 +275,8 @@ class Repo:
         return self.tracked.get(name)
 
     def read_text(self, name: str) -> str:
-        return (self.root / name).read_text()
+        # Tracked text is UTF-8 by contract, so decoding never depends on the operator's locale.
+        return (self.root / name).read_text(encoding="utf-8")
 
     def read_bytes(self, name: str) -> bytes:
         return (self.root / name).read_bytes()
@@ -228,9 +294,12 @@ class Repo:
 def check_links(repo: Repo) -> list[str]:
     """Report relative markdown links that point at untracked paths or missing headings."""
     problems = []
-    anchors: dict[str, set[str]] = {}
+    anchors: dict[str, set[str] | None] = {}
     for name in repo.markdown_files():
-        text = repo.read_text(name)
+        text, unreadable = read_tracked_text(repo, name, "tracked document")
+        if unreadable:
+            problems.extend(unreadable)
+            continue
         for match in LINK.finditer(text):
             target = match.group(1)
             if target.startswith(EXTERNAL_LINK):
@@ -247,8 +316,12 @@ def check_links(repo: Repo) -> list[str]:
             elif repo.has_file(resolved):
                 if anchor and resolved.endswith(".md"):
                     if resolved not in anchors:
-                        anchors[resolved] = heading_anchors(repo.read_text(resolved))
-                    if anchor not in anchors[resolved]:
+                        # A linked document that does not read is a tracked document too, so the
+                        # loop above reports it; its anchors stay unjudged rather than all missing.
+                        linked, unreadable = read_tracked_text(repo, resolved, "linked document")
+                        anchors[resolved] = None if unreadable else heading_anchors(linked)
+                    known = anchors[resolved]
+                    if known is not None and anchor not in known:
                         problems.append(f"{where}: link anchor has no matching heading: {target}")
             elif not repo.has_directory(resolved):
                 problems.append(f"{where}: link target is not tracked by Git: {target}")
@@ -271,7 +344,10 @@ def check_documented_paths(repo: Repo) -> list[str]:
     problems = []
     task_ids = repo.task_ids()
     for name in repo.markdown_files():
-        text = repo.read_text(name)
+        text, unreadable = read_tracked_text(repo, name, "tracked document")
+        if unreadable:
+            problems.extend(unreadable)
+            continue
         for match in DOCUMENTED_PATH.finditer(text):
             candidate = match.group(1)
             if not documented_path_exists(repo, candidate, task_ids):
@@ -294,7 +370,9 @@ def check_manifest(repo: Repo, task: str, label: str, descriptor: dict) -> list[
     name = f"{task}/{relative}"
     if not repo.has_file(name):
         return problems + [f"{name}: {label} manifest is missing or untracked"]
-    raw = repo.read_bytes(name)
+    raw, unreadable = read_tracked_bytes(repo, name, f"{label} manifest")
+    if unreadable:
+        return problems + unreadable
     digest = hashlib.sha256(raw).hexdigest()
     if digest != descriptor.get("manifest_sha256"):
         problems.append(f"{name}: {label} manifest_sha256 does not match the manifest content")
@@ -327,7 +405,10 @@ def check_task(repo: Repo, task_id: str) -> list[str]:
     if field(config, "environment.gpu_types") != ["NVIDIA_H20"]:
         problems.append(f"{task}/task.yaml: environment.gpu_types must declare exactly [NVIDIA_H20]")
     for label in ("environment", "verifier.environment"):
-        section = field(config, label, {})
+        section, unshaped = mapping_node(field(config, label, {}), f"{task}/task.yaml", label)
+        if unshaped:
+            problems.extend(unshaped)
+            continue
         # Verifier environments of multi-GPU tasks orchestrate remote serve jobs from a CPU-only pod,
         # which declares either the CPU_ONLY type or an empty GPU type list.
         gpu_types = section.get("gpu_types")
@@ -341,28 +422,44 @@ def check_task(repo: Repo, task_id: str) -> list[str]:
             problems.append(f"{task}/task.yaml: {label}.gpus must be a nonnegative integer")
         elif (gpus == 0) is not cpu_only:
             problems.append(f"{task}/task.yaml: {label}.gpus disagrees with {label}.gpu_types")
-        for mount in section.get("mounts") or []:
+        mounts, unshaped = sequence_node(section.get("mounts"), f"{task}/task.yaml", f"{label}.mounts")
+        problems.extend(unshaped)
+        for mount in mounts:
             if mount != PUBLIC_MOUNT_ROOT and not str(mount).startswith(f"{PUBLIC_MOUNT_ROOT}/"):
                 problems.append(f"{task}/task.yaml: {label} mount is outside {PUBLIC_MOUNT_ROOT}: {mount}")
     if field(config, "verifier.environment_mode") != "separate":
         problems.append(f"{task}/task.yaml: verifier.environment_mode must stay 'separate'")
 
-    scoring = field(config, "verifier.scoring", {})
+    scoring, unshaped = mapping_node(field(config, "verifier.scoring", {}), f"{task}/task.yaml",
+                                     "verifier.scoring")
+    if unshaped:
+        # verifier.scoring decides whether the task is scored as a training curve or as a served
+        # endpoint, so every check below it would otherwise be reported against a guessed route.
+        return problems + unshaped
     is_training = is_training_scoring(scoring)
-    platform = field(config, "platforms.modal", {})
-    if platform or not is_training:
+    platform, unshaped = mapping_node(field(config, "platforms.modal", {}), f"{task}/task.yaml",
+                                      "platforms.modal")
+    problems.extend(unshaped)
+    if not unshaped and (platform or not is_training):
         if not PUBLIC_IMAGE.fullmatch(str(platform.get("image", ""))):
             problems.append(f"{task}/task.yaml: platforms.modal.image must pin a public registry digest")
-        models = [("platforms.modal.model", platform.get("model") or {})]
-        models += [(f"platforms.modal.extra_models[{index}]", extra)
-                   for index, extra in enumerate(platform.get("extra_models") or [])]
-        for label, descriptor in models:
+        extras, unshaped = sequence_node(platform.get("extra_models"), f"{task}/task.yaml",
+                                         "platforms.modal.extra_models")
+        problems.extend(unshaped)
+        models = [("platforms.modal.model", platform.get("model"))]
+        models += [(f"platforms.modal.extra_models[{index}]", extra) for index, extra in enumerate(extras)]
+        for label, entry in models:
+            descriptor, unshaped = mapping_node(entry, f"{task}/task.yaml", label)
+            if unshaped:
+                problems.extend(unshaped)
+                continue
             if not REPOSITORY.fullmatch(str(descriptor.get("repository", ""))):
                 problems.append(f"{task}/task.yaml: {label}.repository must be an upstream '<org>/<name>' path")
             if not REVISION.fullmatch(str(descriptor.get("revision", ""))):
                 problems.append(f"{task}/task.yaml: {label}.revision must pin a 40-character commit")
             problems.extend(check_manifest(repo, task, label, descriptor))
-        problems.extend(check_manifest(repo, task, "platforms.modal.data", platform.get("data") or {}))
+        data, unshaped = mapping_node(platform.get("data"), f"{task}/task.yaml", "platforms.modal.data")
+        problems.extend(unshaped or check_manifest(repo, task, "platforms.modal.data", data))
 
         setup = platform.get("setup")
         if isinstance(setup, str) and setup:
@@ -386,7 +483,11 @@ def check_task(repo: Repo, task_id: str) -> list[str]:
                 asset = f"{task}/environment/{relative}"
                 if not repo.has_file(asset):
                     problems.append(f"{asset}: evaluation_baseline file is missing or untracked")
-                elif hashlib.sha256(repo.read_bytes(asset)).hexdigest() != expected_sha:
+                    continue
+                raw, unreadable = read_tracked_bytes(repo, asset, "evaluation_baseline file")
+                if unreadable:
+                    problems.extend(unreadable)
+                elif hashlib.sha256(raw).hexdigest() != expected_sha:
                     problems.append(f"{asset}: evaluation_baseline SHA-256 mismatch")
 
     baseline_metric = "steps_per_hour" if is_training else "output_throughput"
@@ -395,7 +496,9 @@ def check_task(repo: Repo, task_id: str) -> list[str]:
                                    metric=baseline_metric))
     artifact = field(config, "verifier.scoring.layer_artifact", "submit_oci.tar.gz")
     if repo.has_file(f"{task}/solution/solve.sh"):
-        if artifact not in repo.read_text(f"{task}/solution/solve.sh"):
+        # check_shell_script already reported an oracle solution the working tree cannot read.
+        solve, unreadable = read_tracked_text(repo, f"{task}/solution/solve.sh", "oracle solution")
+        if not unreadable and artifact not in solve:
             problems.append(f"{task}/solution/solve.sh: oracle solution must produce {artifact}")
     for name in sorted(repo.tracked):
         if name.startswith(f"{task}/runtimes/") and name.endswith(".json"):
@@ -423,7 +526,9 @@ def check_shell_script(repo: Repo, name: str, label: str, *,
     problems = []
     if executable and repo.mode(name) != EXECUTABLE_MODE:
         problems.append(f"{name}: {label} must be tracked as executable (mode 100755)")
-    text = repo.read_text(name)
+    text, unreadable = read_tracked_text(repo, name, label)
+    if unreadable:
+        return problems + unreadable
     if not text.startswith("#!") or "bash" not in text.splitlines()[0]:
         problems.append(f"{name}: {label} must start with a bash shebang")
     if strict and "set -euo pipefail" not in text:
@@ -472,7 +577,10 @@ def check_import_path(repo: Repo, name: str, label: str, import_path: str) -> li
     source = next((candidate for candidate in candidates if repo.has_file(candidate)), None)
     if source is None:
         return [f"{name}: {label}.import_path module is not tracked: {module}"]
-    if attribute not in repo.read_text(source):
+    text, unreadable = read_tracked_text(repo, source, f"{label}.import_path module")
+    if unreadable:
+        return unreadable
+    if attribute not in text:
         return [f"{name}: {label}.import_path attribute {attribute} is absent from {source}"]
     return []
 
@@ -483,13 +591,21 @@ def check_canary(repo: Repo) -> list[str]:
     for name in CANARY_DOCUMENTS:
         if not repo.has_file(name):
             problems.append(f"{name}: canary document is missing or untracked")
-        elif CANARY not in repo.read_text(name):
+            continue
+        text, unreadable = read_tracked_text(repo, name, "canary document")
+        if unreadable:
+            problems.extend(unreadable)
+        elif CANARY not in text:
             problems.append(f"{name}: contamination canary is absent")
     for task_id in repo.task_ids():
         name = f"tasks/{task_id}/instruction.md"
         if not repo.has_generated(name):
             problems.append(f"{name}: compiled task artifact is absent; {BUILD_HINT}")
-        elif CANARY not in repo.read_text(name):
+            continue
+        text, unreadable = read_tracked_text(repo, name, "compiled instruction")
+        if unreadable:
+            problems.extend(unreadable)
+        elif CANARY not in text:
             problems.append(f"{name}: contamination canary is absent from the compiled instruction")
     return problems
 
@@ -568,7 +684,14 @@ def main(argv: list[str] | None = None) -> int:
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--only", choices=sorted(CHECKS))
     args = parser.parse_args(argv)
-    results = run_checks(Repo.from_git(ROOT), args.only)
+    try:
+        repo = Repo.from_git(ROOT)
+    except (ValueError, OSError) as exc:
+        # The checkout is the input of every group, so an unreadable one is an operator error that
+        # no group can report: say so without a traceback and keep exit 1 for reported problems.
+        print(f"error: {exc}", file=sys.stderr, flush=True)
+        return 2
+    results = run_checks(repo, args.only)
     total = 0
     for name, problems in results.items():
         total += len(problems)

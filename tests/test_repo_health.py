@@ -4,12 +4,17 @@ from __future__ import annotations
 from copy import deepcopy
 import hashlib
 import json
+import os
 from pathlib import Path
+import subprocess
+import sys
 
 import pytest
 import yaml
 
+from scripts.release import check_repo_health
 from scripts.release.check_repo_health import (
+    BUILD_HINT,
     CANARY,
     CHECKS,
     EXECUTABLE_MODE,
@@ -36,6 +41,8 @@ from scripts.release.check_repo_health import (
 ROOT = Path(__file__).resolve().parents[1]
 REGULAR_MODE = 0o100644
 TASK_ID = "infer-demo-1b"
+TRAINING_TASK_ID = "train-demo-1b"
+RECIPE_SOURCE = "RECIPE = {'micro_batch': 1, 'sequence_length': 4096}\n"
 MODEL_MANIFEST = {"files": [{"path": "config.json", "bytes": 5, "sha256": "a" * 64}], "total_bytes": 5}
 DATA_MANIFEST = {"files": [{"path": "prompts.jsonl", "bytes": 7, "sha256": "b" * 64}], "total_bytes": 7}
 SOLVE_SCRIPT = """#!/usr/bin/env bash
@@ -111,6 +118,30 @@ def task_files(config: dict | None = None) -> dict[str, tuple[str, int | None]]:
         f"{task}/instruction.md": (f"# Demo\n\nContamination canary: {CANARY}\n", None),
         f"{task}/tests/verifier-config.json": (json.dumps({"serve_gpus_per_node": 1}), None),
     }
+
+
+def training_task_config() -> dict:
+    """Return a synthetic training contract: no platforms section, graded over a training curve."""
+    config = task_config()
+    config.pop("platforms")
+    config["task"]["name"] = f"rsibench/{TRAINING_TASK_ID}"
+    config["verifier"]["scoring"] = {
+        "training_kind": "sft",
+        "layer_artifact": "submit_oci.tar.gz",
+        "evaluation_baseline": {"recipe.py": hashlib.sha256(RECIPE_SOURCE.encode()).hexdigest()},
+        "performance_baseline": {"unit": "steps/h", "higher_is_better": True, "steps_per_hour": 12.5,
+                                 "source": "Public calibration reference.", "protocol": "demo curve"},
+    }
+    return config
+
+
+def training_task_files(config: dict | None = None) -> dict[str, tuple[str, int | None]]:
+    """Return the file layout of the synthetic training task, which bundles no Modal runtimes."""
+    files = {name.replace(TASK_ID, TRAINING_TASK_ID): value
+             for name, value in task_files(config or training_task_config()).items()
+             if "/runtimes/" not in name}
+    files[f"tasks/{TRAINING_TASK_ID}/environment/recipe.py"] = (RECIPE_SOURCE, REGULAR_MODE)
+    return files
 
 
 def fake_repo(root: Path, files: dict[str, tuple[str, int | None]]) -> Repo:
@@ -271,6 +302,8 @@ def test_check_tasks_requires_at_least_one_task(tmp_path):
     (lambda c: c["environment"].__setitem__("gpus", 0),
      "environment.gpus disagrees with environment.gpu_types"),
     (lambda c: c["environment"].__setitem__("nodes", 0), "environment.nodes must be a positive integer"),
+    (lambda c: c["environment"].__setitem__("gpus", -1),
+     "environment.gpus must be a nonnegative integer"),
     (lambda c: c["verifier"]["environment"].__setitem__("gpus", 2),
      "verifier.environment.gpus disagrees with verifier.environment.gpu_types"),
     (lambda c: c["verifier"]["environment"].__setitem__("mounts", ["/scratch/private"]),
@@ -295,6 +328,8 @@ def test_check_tasks_requires_at_least_one_task(tmp_path):
      "platforms.modal.data mount is outside /mnt/rsibench"),
     (lambda c: c["platforms"]["modal"]["data"].__setitem__("volume", ""),
      "platforms.modal.data has no volume name"),
+    (lambda c: c["platforms"]["modal"].pop("data"),
+     "platforms.modal.data has no manifest path"),
     (lambda c: c["verifier"]["scoring"]["performance_baseline"].__setitem__("output_throughput", 0),
      "performance_baseline.output_throughput must be a positive baseline denominator"),
     (lambda c: c["verifier"]["scoring"]["performance_baseline"].__setitem__("unit", ""),
@@ -371,6 +406,85 @@ def test_check_tasks_reports_a_contract_that_does_not_parse(tmp_path, content):
         f"tasks/{TASK_ID}/task.yaml: file does not load as a strict YAML mapping"]
 
 
+@pytest.mark.parametrize("mutate, problem", [
+    (lambda c: c.__setitem__("environment", "linux-h20"), "environment must be a mapping, not str"),
+    (lambda c: c["verifier"].__setitem__("environment", ["h20"]),
+     "verifier.environment must be a mapping, not list"),
+    (lambda c: c["verifier"].__setitem__("scoring", "sol"), "verifier.scoring must be a mapping, not str"),
+    (lambda c: c["platforms"].__setitem__("modal", "modal"), "platforms.modal must be a mapping, not str"),
+    (lambda c: c["platforms"]["modal"].__setitem__("model", "Demo/Model-FP8"),
+     "platforms.modal.model must be a mapping, not str"),
+    (lambda c: c["platforms"]["modal"].__setitem__("extra_models", ["Demo/Draft-FP8"]),
+     "platforms.modal.extra_models[0] must be a mapping, not str"),
+    (lambda c: c["platforms"]["modal"].__setitem__("extra_models", "Demo/Draft-FP8"),
+     "platforms.modal.extra_models must be a list, not str"),
+    (lambda c: c["platforms"]["modal"].__setitem__("data", ["demo-data"]),
+     "platforms.modal.data must be a mapping, not list"),
+    (lambda c: c["verifier"]["environment"].__setitem__("mounts", {"demo": "/mnt/rsibench/demo"}),
+     "verifier.environment.mounts must be a list, not dict"),
+])
+def test_check_tasks_names_a_contract_node_of_the_wrong_shape(tmp_path, mutate, problem):
+    """A node of another shape is named once instead of raising from the first attribute lookup."""
+    config = task_config()
+    mutate(config)
+    problems = task_problems(tmp_path, config=config)
+    assert f"tasks/{TASK_ID}/task.yaml: {problem}" in problems, problems
+
+
+def test_check_tasks_reports_a_quoted_mount_list_once_not_once_per_character(tmp_path):
+    config = task_config()
+    config["environment"]["mounts"] = "/mnt/rsibench/demo"
+    assert task_problems(tmp_path, config=config) == [
+        f"tasks/{TASK_ID}/task.yaml: environment.mounts must be a list, not str"]
+
+
+def test_check_tasks_keeps_checking_the_other_tasks_after_a_malformed_contract(tmp_path):
+    """One contract the checker cannot read must not hide the contract problems of another task."""
+    malformed = task_config()
+    malformed["verifier"]["scoring"] = "sol"
+    second = training_task_config()
+    second["verifier"]["scoring"]["performance_baseline"]["steps_per_hour"] = 0
+    problems = check_tasks(fake_repo(tmp_path, task_files(malformed) | training_task_files(second)))
+    assert problems == [
+        f"tasks/{TASK_ID}/task.yaml: verifier.scoring must be a mapping, not str",
+        f"tasks/{TRAINING_TASK_ID}/task.yaml: verifier.scoring.performance_baseline.steps_per_hour "
+        "must be a positive baseline denominator"]
+
+
+# --- Training task contracts -------------------------------------------------------------------
+
+
+def test_check_tasks_accepts_a_training_contract_without_a_platforms_section(tmp_path):
+    assert check_tasks(fake_repo(tmp_path, training_task_files())) == []
+
+
+@pytest.mark.parametrize("mutate, problem", [
+    (lambda c: c["verifier"]["scoring"].pop("evaluation_baseline"),
+     f"tasks/{TRAINING_TASK_ID}/task.yaml: training task must declare "
+     "verifier.scoring.evaluation_baseline"),
+    (lambda c: c["verifier"]["scoring"].__setitem__("evaluation_baseline", {}),
+     f"tasks/{TRAINING_TASK_ID}/task.yaml: training task must declare "
+     "verifier.scoring.evaluation_baseline"),
+    (lambda c: c["verifier"]["scoring"]["evaluation_baseline"].__setitem__("absent.py", "a" * 64),
+     f"tasks/{TRAINING_TASK_ID}/environment/absent.py: evaluation_baseline file is missing or untracked"),
+    (lambda c: c["verifier"]["scoring"]["evaluation_baseline"].__setitem__("recipe.py", "b" * 64),
+     f"tasks/{TRAINING_TASK_ID}/environment/recipe.py: evaluation_baseline SHA-256 mismatch"),
+])
+def test_check_tasks_reports_training_baseline_regressions(tmp_path, mutate, problem):
+    config = training_task_config()
+    mutate(config)
+    problems = check_tasks(fake_repo(tmp_path, training_task_files(config)))
+    assert problem in problems, problems
+
+
+def test_check_tasks_names_a_frozen_training_asset_absent_from_the_working_tree(tmp_path):
+    repo = fake_repo(tmp_path, training_task_files())
+    (tmp_path / f"tasks/{TRAINING_TASK_ID}/environment/recipe.py").unlink()
+    assert check_tasks(repo) == [
+        f"tasks/{TRAINING_TASK_ID}/environment/recipe.py: evaluation_baseline file is unreadable in "
+        "the working tree: No such file or directory"]
+
+
 def test_check_tasks_reports_a_platform_baseline_that_does_not_parse(tmp_path):
     name = f"tasks/{TASK_ID}/runtimes/modal-baseline.json"
     files = task_files()
@@ -379,6 +493,57 @@ def test_check_tasks_reports_a_platform_baseline_that_does_not_parse(tmp_path):
     assert [problem.split(":")[1].strip() for problem in problems] == [
         "recorded platform baseline is not valid JSON", "runtime artifact is not valid JSON"]
     assert all(problem.startswith(f"{name}: ") for problem in problems)
+
+
+# --- Inputs the index names but the working tree cannot read -----------------------------------
+
+
+def test_check_links_and_paths_name_a_document_absent_from_the_working_tree(tmp_path):
+    """A file deleted with `rm` instead of `git rm` is reported, not raised out of the run."""
+    repo = docs_repo(tmp_path, {"README.md": "# Title\n\n[deep](docs/sol.md#scoring-rules)\n",
+                                "docs/sol.md": "# Scoring Rules\n"})
+    (tmp_path / "docs/sol.md").unlink()
+    unreadable = ("docs/sol.md: tracked document is unreadable in the working tree: "
+                  "No such file or directory")
+    # The anchor of a document that does not read stays unjudged: the document itself is the problem.
+    assert check_links(repo) == [unreadable]
+    assert check_documented_paths(repo) == [unreadable]
+
+
+def test_check_links_names_a_document_that_is_not_utf8_text(tmp_path):
+    repo = docs_repo(tmp_path, {"README.md": "# Title\n"})
+    (tmp_path / "README.md").write_bytes(b"# Title \xff\n\n[docs](docs/sol.md)\n")
+    problems = check_links(repo)
+    assert len(problems) == 1 and problems[0].startswith(
+        "README.md: tracked document is not valid UTF-8 text: ")
+
+
+def test_check_tasks_names_an_oracle_solution_absent_from_the_working_tree(tmp_path):
+    """The layer-artifact check is skipped rather than reported as a missing artifact."""
+    repo = fake_repo(tmp_path, task_files())
+    (tmp_path / f"tasks/{TASK_ID}/solution/solve.sh").unlink()
+    assert check_tasks(repo) == [
+        f"tasks/{TASK_ID}/solution/solve.sh: oracle solution is unreadable in the working tree: "
+        "No such file or directory"]
+
+
+def test_check_tasks_names_a_frozen_manifest_absent_from_the_working_tree(tmp_path):
+    repo = fake_repo(tmp_path, task_files())
+    (tmp_path / f"tasks/{TASK_ID}/runtimes/open-data.json").unlink()
+    assert check_tasks(repo) == [
+        f"tasks/{TASK_ID}/runtimes/open-data.json: platforms.modal.data manifest is unreadable in "
+        "the working tree: No such file or directory",
+        f"tasks/{TASK_ID}/runtimes/open-data.json: runtime artifact is tracked but unreadable in "
+        "the working tree"]
+
+
+def test_check_tasks_reports_a_recorded_baseline_that_is_not_a_json_object(tmp_path):
+    files = task_files()
+    files[f"tasks/{TASK_ID}/runtimes/modal-baseline.json"] = ("[101.5]", REGULAR_MODE)
+    assert task_problems(tmp_path, files=files) == [
+        f"tasks/{TASK_ID}/runtimes/modal-baseline.json: recorded platform baseline must contain a "
+        "JSON object",
+        f"tasks/{TASK_ID}/runtimes/modal-baseline.json: runtime artifact must contain a JSON object"]
 
 
 # --- Canary and run configuration checks -----------------------------------------------------
@@ -409,6 +574,33 @@ def test_check_canary_reports_stripped_document_canary(tmp_path):
     repo = canary_repo(tmp_path)
     (tmp_path / "PROVENANCE.md").write_text("# Provenance\n\nNo canary.\n")
     assert check_canary(repo) == ["PROVENANCE.md: contamination canary is absent"]
+
+
+def test_check_canary_reports_an_untracked_canary_document(tmp_path):
+    repo = canary_repo(tmp_path)
+    repo.tracked.pop("PROVENANCE.md")
+    assert check_canary(repo) == ["PROVENANCE.md: canary document is missing or untracked"]
+
+
+def test_check_canary_names_a_canary_document_absent_from_the_working_tree(tmp_path):
+    repo = canary_repo(tmp_path)
+    (tmp_path / "PROVENANCE.md").unlink()
+    assert check_canary(repo) == ["PROVENANCE.md: canary document is unreadable in the working "
+                                 "tree: No such file or directory"]
+
+
+def test_check_canary_reports_an_instruction_that_was_never_compiled(tmp_path):
+    repo = canary_repo(tmp_path)
+    (tmp_path / f"tasks/{TASK_ID}/instruction.md").unlink()
+    assert check_canary(repo) == [
+        f"tasks/{TASK_ID}/instruction.md: compiled task artifact is absent; {BUILD_HINT}"]
+
+
+def test_check_canary_names_a_compiled_instruction_that_is_not_utf8_text(tmp_path):
+    repo = canary_repo(tmp_path)
+    (tmp_path / f"tasks/{TASK_ID}/instruction.md").write_bytes(b"# Demo\n\n\xff\xfe canary\n")
+    assert check_canary(repo) == [f"tasks/{TASK_ID}/instruction.md: compiled instruction is not "
+                                  "valid UTF-8 text: invalid start byte"]
 
 
 def run_config(**overrides) -> dict:
@@ -452,6 +644,14 @@ def test_check_run_configs_requires_a_tracked_configuration(tmp_path):
 def test_check_run_configs_reports_dangling_references(tmp_path, overrides, fragment):
     problems = check_run_configs(config_repo(tmp_path, run_config(**overrides)))
     assert len(problems) == 1 and fragment in problems[0]
+
+
+def test_check_run_configs_names_a_module_absent_from_the_working_tree(tmp_path):
+    repo = config_repo(tmp_path, run_config())
+    (tmp_path / "verify/demo_verifier.py").unlink()
+    assert check_run_configs(repo) == [
+        "verify/demo_verifier.py: verifier.import_path module is unreadable in the working tree: "
+        "No such file or directory"]
 
 
 def test_check_run_configs_reports_a_configuration_that_does_not_parse(tmp_path):
@@ -571,3 +771,69 @@ def test_command_line_reports_a_clean_repository(capsys):
 def test_command_line_rejects_an_unknown_group():
     with pytest.raises(SystemExit):
         main(["--only", "unknown"])
+
+
+def git(root: Path, *args: str, stdin: str | None = None) -> None:
+    subprocess.run(["git", "-C", str(root), *args], input=stdin, text=True,
+                   capture_output=True, check=True)
+
+
+def test_from_git_refuses_a_directory_that_is_not_a_checkout(tmp_path):
+    with pytest.raises(ValueError, match="not a Git checkout"):
+        Repo.from_git(tmp_path)
+
+
+def test_from_git_refuses_a_checkout_with_an_empty_index(tmp_path):
+    git(tmp_path, "init", "-q", "-b", "main")
+    with pytest.raises(ValueError, match="No Git-tracked files found"):
+        Repo.from_git(tmp_path)
+
+
+def test_from_git_refuses_an_unmerged_index(tmp_path):
+    """A conflicted path has one mode per stage, so no published file exists until it resolves."""
+    git(tmp_path, "init", "-q", "-b", "main")
+    (tmp_path / "solve.sh").write_text("#!/usr/bin/env bash\nset -euo pipefail\n")
+    blob = subprocess.run(["git", "-C", str(tmp_path), "hash-object", "-w", "solve.sh"],
+                          text=True, capture_output=True, check=True).stdout.strip()
+    stages = "".join(f"{mode} {blob} {stage}\tsolve.sh\n"
+                     for stage, mode in enumerate(("100644", "100644", "100755"), start=1))
+    git(tmp_path, "update-index", "--index-info", stdin=stages)
+    with pytest.raises(ValueError, match="solve.sh: unmerged index entry"):
+        Repo.from_git(tmp_path)
+
+
+def test_command_line_reports_each_problem_of_a_failing_group(tmp_path, monkeypatch, capsys):
+    """A readable checkout with problems prints them under their group and exits 1, not 2."""
+    git(tmp_path, "init", "-q", "-b", "main")
+    (tmp_path / "README.md").write_text("# Title\n\nSee [the plan](docs/absent.md).\n")
+    git(tmp_path, "add", "README.md")
+    monkeypatch.setattr(check_repo_health, "ROOT", tmp_path)
+    assert main(["--only", "links"]) == 1
+    captured = capsys.readouterr()
+    assert captured.err == ""
+    assert "FAIL: links (1 problems)" in captured.out
+    assert "  README.md:3: link target is not tracked by Git: docs/absent.md" in captured.out
+    assert captured.out.rstrip().endswith("FAIL: repository health check found 1 problems")
+
+
+def test_command_line_reports_an_unusable_checkout_without_a_traceback(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(check_repo_health, "ROOT", tmp_path)
+    assert main([]) == 2
+    captured = capsys.readouterr()
+    assert captured.out == "" and captured.err.startswith("error: not a Git checkout")
+
+
+def test_tracked_text_is_decoded_as_utf8_under_a_non_utf8_locale(tmp_path):
+    """The verdict must not depend on the operator's locale: tracked text is UTF-8 by contract."""
+    (tmp_path / "README.md").write_bytes("Title \u2014 caf\u00e9\n".encode())
+    program = (f"import sys; sys.path.insert(0, {str(ROOT)!r})\n"
+               "from pathlib import Path\n"
+               "from scripts.release.check_repo_health import Repo\n"
+               f"repo = Repo(Path({str(tmp_path)!r}), {{'README.md': {REGULAR_MODE}}})\n"
+               "print(repo.read_text('README.md').strip())\n")
+    locale_env = {"LC_ALL": "C", "LANG": "C", "PYTHONCOERCECLOCALE": "0", "PYTHONUTF8": "0",
+                  "PYTHONIOENCODING": "utf-8"}
+    result = subprocess.run([sys.executable, "-c", program], text=True, capture_output=True,
+                            env={**os.environ, **locale_env})
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "Title \u2014 caf\u00e9"

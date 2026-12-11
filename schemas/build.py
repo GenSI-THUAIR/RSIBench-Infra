@@ -109,7 +109,7 @@ _StrictLoader.add_implicit_resolver(
 def load_yaml(path: str | Path) -> dict[str, Any]:
     path = Path(path)
     try:
-        data = yaml.load(path.read_text(), Loader=_StrictLoader)
+        data = yaml.load(path.read_text(encoding="utf-8"), Loader=_StrictLoader)
     except yaml.YAMLError as exc:
         raise StrictYamlError(f"{path}: invalid YAML: {exc}") from exc
     if not isinstance(data, dict):
@@ -319,7 +319,7 @@ _OCI_COLLECTOR = Path(__file__).resolve().parents[1] / "verify" / "delivery" / "
 
 def _oci_collect_command(scoring: dict[str, Any]) -> str:
     """Render the shared OCI collector as an inline heredoc collect command for the agent job."""
-    script = _OCI_COLLECTOR.read_text()
+    script = _OCI_COLLECTOR.read_text(encoding="utf-8")
     if "\nPY\n" in script:
         raise ValueError(f"{_OCI_COLLECTOR} contains heredoc terminator PY")
     return (
@@ -409,11 +409,11 @@ def build_task(task_dir: Path, *, check: bool) -> list[str]:
             # rendered text byte for byte. A hand-edited instruction.md is a drift the
             # task contract forbids, and --check is where it has to surface.
             if not check:
-                path.write_text(text)
+                path.write_text(text, encoding="utf-8")
                 print(f"{path}: generated from task.yaml")
             elif not path.exists():
                 problems.append(f"{path}: missing, cannot compare under --check")
-            elif path.read_text() != text:
+            elif path.read_text(encoding="utf-8") != text:
                 problems.append(f"{path}: differs from the instruction rendered from task.yaml")
             continue
         parse = tomllib.loads if fmt == "toml" else json.loads
@@ -421,18 +421,18 @@ def build_task(task_dir: Path, *, check: bool) -> list[str]:
         parsed = parse(text)
         drifts: list[str] = []
         if path.exists():
-            existing = parse(path.read_text())
+            existing = parse(path.read_text(encoding="utf-8"))
             drifts = [f"{path}: semantic drift {d}" for d in _diff_paths(existing, parsed)]
         if check:
             problems.extend(drifts)
             if not path.exists():
                 problems.append(f"{path}: missing, cannot compare under --check")
-            elif not drifts and path.read_text() != text:
+            elif not drifts and path.read_text(encoding="utf-8") != text:
                 print(f"# {path}: semantically identical, formatting differs (normalized on write)")
         else:
             # In write mode, task.yaml is the source of truth; overwrite generated output.
             path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(text)
+            path.write_text(text, encoding="utf-8")
             print(f"{path}: generated from task.yaml")
     return problems
 

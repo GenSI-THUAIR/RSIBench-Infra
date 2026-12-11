@@ -77,8 +77,17 @@ a non-English literal — such as the frozen delivery-block header asserted by
 exemption. Latin-1 punctuation, accented names, and symbols such as `×` or `≈` stay allowed everywhere.
 
 Problems are printed as `<path>[:<line>]: <description>` and the exit code is 1 when any group
-reports one, so the check runs in CI next to the release scan. It complements rather than replaces
-`python -m schemas.build --check tasks/*/` (which compiles contracts) and
+reports one, so the check runs in CI next to the release scan. A checkout the audit cannot read at
+all — no Git index, an empty index, or an unresolved merge conflict whose stages disagree about the
+published file — is reported as `error: <description>` on stderr with exit code 2 instead, which
+keeps an operator mistake distinct from a readable repository that has problems.
+
+Every other unusable input is one more problem rather than a crash: a tracked file the working tree
+cannot read, a file that is not valid UTF-8 text, and a `task.yaml` node that is not the mapping or
+list the contract expects are each named once, and the remaining documents and tasks are still
+checked, so one bad file never hides the rest. Tracked text is decoded as UTF-8 by contract — here
+and in `schemas.build` — so neither verdict depends on the operator's locale. The check complements
+rather than replaces `python -m schemas.build --check tasks/*/` (which compiles contracts) and
 `python scripts/release/export_source.py` (which scans for credentials and private paths).
 
 ## Source release
