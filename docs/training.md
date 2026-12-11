@@ -198,8 +198,12 @@ All of them live in `<trial>/verifier/`. The score record carries the training r
 A gate verdict of `INCONCLUSIVE` or `INFRA_ERROR` is not a score. Scoring raises
 `Gate status ... cannot be scored and must be retried by the harness`, the trial ends with no score
 record, and the harness retries it instead of publishing a zero. A `FAIL` verdict is a scored
-attempt whose `reward` is zero. [Training gate verdicts](../verify/README.md#training-gate-verdicts)
-describes each status and what counts as a failure.
+attempt whose `reward` is zero. A performance branch that contradicted the contract turns a verdict
+the gate did reach into such a failure, but it cannot settle one the gate never reached: the
+breaches are recorded in `gate-result.json` either way, and a retryable verdict stays retryable
+instead of being published as a zero.
+[Training gate verdicts](../verify/README.md#training-gate-verdicts) describes each status and what
+counts as a failure.
 
 `scripts/analysis/audit_sol.py` reprices a recorded training result offline: it divides the recorded
 `steps_per_hour` by the `step/hour` denominator of the run's own frozen contract, checks that

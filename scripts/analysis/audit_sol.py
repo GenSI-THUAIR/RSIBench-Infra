@@ -28,7 +28,7 @@ from schemas.build import load_yaml
 from schemas.sol_presets import sol_reference
 from verify.inference.infer_verifier import _accuracy_passes
 from verify.inference.sol_score import normalized_sol_score, reference_digest
-from verify.training.rl_gate import GateStatus, gate_failure_total
+from verify.training.rl_gate import NON_SCOREABLE_STATUSES, GateStatus, gate_failure_total
 
 CATALOG = 'assets/sol-presets.json'
 TOLERANCE = 1e-9
@@ -156,7 +156,7 @@ def _curve_gate_checks(gate: dict, recorded: dict,
                                  GateStatus.PASS if gate_result.get('passed') else GateStatus.FAIL))
     passed = status == GateStatus.PASS
     checks = []
-    if status in {GateStatus.INCONCLUSIVE, GateStatus.INFRA_ERROR}:
+    if status in NON_SCOREABLE_STATUSES:
         # Scoring raises on these statuses, so a score record carrying one was not
         # produced by the published scoring path.
         checks.append(_check('correctness_gate', FAILED,

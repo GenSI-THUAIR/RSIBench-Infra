@@ -48,7 +48,12 @@ from verify.grading.service_liveness import check_launches, run_with_service_wat
 from verify.resources import payload_module
 from verify.training.fp8_coverage import load_module_inventory
 from verify.training.fp8_coverage_run import FP8CoverageRun, REMOTE_AUDIT
-from verify.training.rl_gate import GateStatus, evaluate_curve, gate_failure_total
+from verify.training.rl_gate import (
+    NON_SCOREABLE_STATUSES,
+    GateStatus,
+    evaluate_curve,
+    gate_failure_total,
+)
 from verify.training.sft.sft_performance_contract import validate_sft_performance_manifest
 
 train_curve_protocol = payload_module("train_curve_protocol.py")
@@ -342,7 +347,7 @@ def _build_rewards(
             "status", GateStatus.PASS if gate_result.get("passed") else GateStatus.FAIL
         )
     )
-    if status in {GateStatus.INCONCLUSIVE, GateStatus.INFRA_ERROR}:
+    if status in NON_SCOREABLE_STATUSES:
         raise RuntimeError(f"Gate status {status} cannot be scored and must be retried by the harness")
     gate_passed = int(status == GateStatus.PASS)
     failure_total = gate_failure_total(gate_result)
@@ -847,11 +852,7 @@ class TrainVerifier(GrmGradedVerifier):
             or performance_manifest.get("candidate_config_sha256") != expected_config_sha
         ):
             manifest_failures.append("Curve Gate/Performance candidate config fingerprint mismatch")
-        gate_patch = (
-            gate_output.get("patch_sha256")
-            if isinstance(gate_output, Mapping)
-            else None
-        )
+        gate_patch = gate_output.get("patch_sha256")
         if gate_patch != performance_patch or gate_patch != patch_sha256:
             manifest_failures.append(
                 "Gate and Performance did not use the same verified patch SHA256"
@@ -864,9 +865,14 @@ class TrainVerifier(GrmGradedVerifier):
                 else:
                     manifest_failures.extend(f"{name}: {failure}" for failure in failures)
         if manifest_failures:
-            gate_result["status"] = str(GateStatus.FAIL)
             gate_result["passed"] = False
             gate_result["performance_contract_failures"] = manifest_failures
+            # A performance-contract breach is a scored failure, but it cannot settle a
+            # correctness verdict the gate never reached: rewriting INCONCLUSIVE or
+            # INFRA_ERROR as FAIL here would publish a zero for an attempt the harness
+            # still owes a retry. Keep such a verdict, and record the breach as evidence.
+            if str(gate_result.get("status", GateStatus.FAIL)) not in NON_SCOREABLE_STATUSES:
+                gate_result["status"] = str(GateStatus.FAIL)
         (self.trial_paths.verifier_dir / "gate-result.json").write_text(
             json.dumps(gate_result, indent=2, ensure_ascii=False) + "\n"
         )

@@ -80,6 +80,14 @@ returns decides what the reward record can say.
 | `INCONCLUSIVE` | Nothing could decide: the family set was empty or fully quarantined, a family rule was unreadable, or a mixed or upper-bound error landed in the gray band between `pass_boundary` and `fail_boundary` | Unscoreable, so `_build_rewards` raises for the harness to retry |
 | `INFRA_ERROR` | Scheduling, network, or mount failure, which is never the candidate | Unscoreable in the same way, so no score is published |
 
+The performance branch cannot pass the gate, but it can fail it. When a performance manifest
+contradicts the contract, `_verify_impl` records the breaches under `performance_contract_failures`
+and clears `passed`, and it rewrites the status as `FAIL` only when the gate reached a scoreable
+verdict. A breach never converts `INCONCLUSIVE` or `INFRA_ERROR` into a scored zero: the verdict is
+kept, the breaches stay in the result as evidence, and scoring still raises for the harness to
+retry. `rl_gate.NON_SCOREABLE_STATUSES` is the one definition of those verdicts, so scoring, this
+fold, and the offline receipt audit cannot drift apart on which attempt is owed a retry.
+
 `infra_error_result` builds the `INFRA_ERROR` verdict for a caller that can attribute such a
 failure. No published path emits it from the gate itself: an infrastructure failure aborts the
 training run before the curve is compared, and is reported by the funnel receipt above.

@@ -29,6 +29,12 @@ class GateStatus(StrEnum):
     INFRA_ERROR = "INFRA_ERROR"
 
 
+# Verdicts that settle nothing about the candidate, so a trial carrying one has to be
+# retried instead of scored. Scoring, the performance-contract fold, and the offline
+# receipt audit all have to agree on this set, so it is defined once here.
+NON_SCOREABLE_STATUSES = frozenset({GateStatus.INCONCLUSIVE, GateStatus.INFRA_ERROR})
+
+
 def _resolve(payload: object, path: str) -> list[tuple[str, object]]:
     """Resolve dotted / `[]` / `*` paths into (expanded_path, value) pairs.
 
