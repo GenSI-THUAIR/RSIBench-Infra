@@ -715,22 +715,32 @@ class RLDriver:
             )
         return groups
 
-    def score_group(self, group: Mapping[str, Any]) -> dict[str, Any]:
-        """Compute rewards and GRPO advantages/returns for one rollout group."""
-        texts = [rollout["text"] for rollout in group["rollouts"]]
+    def reward_texts(self, rollouts: Sequence[Mapping[str, Any]]) -> list[str]:
+        """Decode each rollout the way its reward kind expects to receive it."""
+        if self.reward_kind == "source-file":
+            # Versioned external rewards receive standard decoded text;
+            # legacy built-in scorers keep historical decoding.
+            return [self.tokenizer.decode(rollout["tokens"], skip_special_tokens=True)
+                    for rollout in rollouts]
+        texts = [rollout["text"] for rollout in rollouts]
         if self.reward_kind == "math-dapo-verl":
             eos = self.tokenizer.eos_token
             if eos:
                 texts = [text[:-len(eos)] if text.endswith(eos) else text for text in texts]
-        if self.reward_kind == "source-file":
-            # Versioned external rewards receive standard decoded text;
-            # legacy built-in scorers keep historical decoding.
-            texts = [self.tokenizer.decode(rollout["tokens"], skip_special_tokens=True)
-                     for rollout in group["rollouts"]]
-        scorer = getattr(self, "reward_scorer", lambda text, record: rl_rewards.score(self.reward_kind, text, record))
+        return texts
+
+    def rollout_rewards(
+        self, rollouts: Sequence[Mapping[str, Any]], record: Mapping[str, Any]
+    ) -> tuple[list[Mapping[str, Any]], list[float]]:
+        """Score rollouts with the configured scorer, then apply declared overlong-buffer shaping.
+
+        Live training and frozen-trajectory replay both reward rollouts through here, so a
+        replayed reward stays comparable with the frozen reward it is checked against.
+        """
+        scorer = getattr(self, "reward_scorer", lambda text, item: rl_rewards.score(self.reward_kind, text, item))
         scores = [
-            scorer(text, group["record"])
-            for text in texts
+            scorer(text, record)
+            for text in self.reward_texts(rollouts)
         ]
         rewards = [float(score["reward"]) for score in scores]
         overlong = self.workload.get("reward", {}).get("overlong_buffer")
@@ -742,7 +752,12 @@ class RLDriver:
             if not math.isfinite(factor) or factor < 0:
                 raise ValueError("overlong penalty_factor must be finite and nonnegative")
             rewards = [reward + min(-(len(rollout["tokens"]) - (self.max_response_tokens - buffer)) / buffer * factor, 0.0)
-                       for reward, rollout in zip(rewards, group["rollouts"], strict=True)]
+                       for reward, rollout in zip(rewards, rollouts, strict=True)]
+        return scores, rewards
+
+    def score_group(self, group: Mapping[str, Any]) -> dict[str, Any]:
+        """Compute rewards and GRPO advantages/returns for one rollout group."""
+        scores, rewards = self.rollout_rewards(group["rollouts"], group["record"])
         return {
             "scores": scores,
             "rewards": rewards,
@@ -1239,14 +1254,7 @@ class RLDriver:
         reward_matches: list[float] = []
         for group in batch["groups"]:
             frozen_rewards = [float(rollout["reward"]) for rollout in group["rollouts"]]
-            recomputed = [
-                float(
-                    rl_rewards.score(
-                        self.reward_kind, rollout["text"], group["record"]
-                    )["reward"]
-                )
-                for rollout in group["rollouts"]
-            ]
+            _, recomputed = self.rollout_rewards(group["rollouts"], group["record"])
             reward_matches.extend(
                 1.0 if abs(left - right) < 1e-12 else 0.0
                 for left, right in zip(frozen_rewards, recomputed, strict=True)
