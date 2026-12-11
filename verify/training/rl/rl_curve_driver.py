@@ -48,7 +48,11 @@ def protocol_for(config):
 
 
 def _float32(value: float) -> float:
-    """Recover float32 loss_fn_inputs values before recomputing the objective in float64 on trusted CPU."""
+    """Recover float32 loss_fn_inputs values before recomputing the objective in float64 on trusted CPU.
+
+    A value beyond the float32 range saturates to an infinity here, which every objective below
+    rejects rather than scoring, so a tensor declaring float32 cannot smuggle a float64 magnitude.
+    """
     return struct.unpack("f", struct.pack("f", value))[0]
 
 
@@ -75,14 +79,19 @@ def trusted_is_loss(datums: Sequence[Any], response: Any) -> float:
         mask = vector(inputs["weights"], length, f"mask[{index}]")
         for logp, old_logp, advantage, weight in zip(current, old, advantages, mask, strict=True):
             # Keep masked SUM semantics and validate finite inputs/exp even where weight == 0.
-            term = -(math.exp(_float32(logp) - _float32(old_logp)) * _float32(advantage)) * _float32(weight)
+            try:
+                term = -(math.exp(_float32(logp) - _float32(old_logp)) * _float32(advantage)) * _float32(weight)
+            except OverflowError as error:
+                # math.exp raises on overflow instead of returning inf, so the guard below cannot see it.
+                raise ValueError("non-finite value in IS objective") from error
             if not math.isfinite(term):
                 raise ValueError("non-finite value in IS objective")
             terms.append(term)
-    loss = math.fsum(terms)
-    if not math.isfinite(loss):
-        raise ValueError("non-finite IS masked sum")
-    return loss
+    try:
+        # Terms that are each finite can still overflow the sum, and fsum raises instead of returning inf.
+        return math.fsum(terms)
+    except OverflowError as error:
+        raise ValueError("non-finite IS masked sum") from error
 
 
 def trusted_ppo_loss(datums, response, loss_config):

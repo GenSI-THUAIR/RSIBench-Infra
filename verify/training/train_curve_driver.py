@@ -111,14 +111,19 @@ def trusted_is_loss(datums: Sequence[Any], response: Any) -> float:
         advantages = vector(inputs["advantages"], length, f"advantages[{index}]")
         mask = vector(inputs["weights"], length, f"mask[{index}]")
         for logp, old_logp, advantage, weight in zip(current, old, advantages, mask, strict=True):
-            term = -(math.exp(_float32(logp) - _float32(old_logp)) * _float32(advantage)) * _float32(weight)
+            try:
+                term = -(math.exp(_float32(logp) - _float32(old_logp)) * _float32(advantage)) * _float32(weight)
+            except OverflowError as error:
+                # math.exp raises on overflow instead of returning inf, so the guard below cannot see it.
+                raise ValueError("non-finite value in IS objective") from error
             if not math.isfinite(term):
                 raise ValueError("non-finite value in IS objective")
             terms.append(term)
-    loss = math.fsum(terms)
-    if not math.isfinite(loss):
-        raise ValueError("non-finite IS masked sum")
-    return loss
+    try:
+        # Terms that are each finite can still overflow the sum, and fsum raises instead of returning inf.
+        return math.fsum(terms)
+    except OverflowError as error:
+        raise ValueError("non-finite IS masked sum") from error
 
 
 TRUSTED_LOSS = {"cross_entropy": trusted_ce_loss, "importance_sampling": trusted_is_loss}
