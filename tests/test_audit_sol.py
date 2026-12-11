@@ -20,6 +20,9 @@ PRESET_TASKS = {
     'infer-qwen3p8-27b', 'infer-museglimmer-30b', 'infer-qwen3vl-32b',
     'infer-llada2p1mini-16b', 'infer-wan2p2ti2v-5b',
 }
+# The gate kind a curve result is reported under, taken from the task's own policy.
+CURVE_KIND = load_yaml(
+    ROOT / 'tasks' / TRAIN_TASK / 'task.yaml')['verifier']['scoring']['gate_policy']['version']
 
 
 def statuses(record: dict) -> dict[str, str]:
@@ -32,6 +35,13 @@ def failures(record: dict) -> list[str]:
 
 def details(record: dict) -> dict[str, str]:
     return {item['name']: item['detail'] for item in record['checks']}
+
+
+def gate_row(record: dict) -> str:
+    """Return the correctness-gate row the report renders for one audited result."""
+    [row] = [line.strip() for line in audit_sol.format_report([record]).splitlines()
+             if line.strip().startswith('correctness gate')]
+    return row
 
 
 def contract_baseline(task_id: str) -> float:
@@ -357,6 +367,60 @@ def test_prices_a_training_result_that_published_no_usable_gate_result(tmp_path)
     [record] = audit_sol.collect_results(broken, root=ROOT)
     assert sorted(failures(record)) == ['correctness_gate', 'gate_failure_count']
     assert 'not a JSON object' in details(record)['correctness_gate']
+
+
+def test_reports_a_curve_gate_by_its_status_and_failure_count(tmp_path):
+    """A curve gate measures no accuracy, so the row must not print three empty fields."""
+    passing = training_result(tmp_path / 'passing', gate_result=curve_gate_result())
+    [record] = audit_sol.collect_results(passing, root=ROOT)
+    assert record['gate']['status'] == 'PASS' and record['gate']['failure_count'] == 0
+    assert gate_row(record) == f'correctness gate   {CURVE_KIND} status=PASS failures=0 -> pass'
+    # The scalar quantities a curve gate does not define are no longer rendered at all.
+    assert 'accuracy=' not in gate_row(record) and 'tolerance=' not in gate_row(record)
+
+    failing = training_result(tmp_path / 'failing', gate_result=curve_gate_result(drifted=True))
+    [record] = audit_sol.collect_results(failing, root=ROOT)
+    assert record['gate']['status'] == 'FAIL' and record['gate']['failure_count'] == 1
+    assert gate_row(record) == f'correctness gate   {CURVE_KIND} status=FAIL failures=1 -> fail'
+
+    # A status scoring never publishes is named as itself, not folded into a plain `fail`.
+    scored = json.loads((failing / 'reward.json').read_text())
+    retried = training_result(tmp_path / 'retried', rewards=scored,
+                              gate_result=infra_error_result('node lost before readiness'))
+    [record] = audit_sol.collect_results(retried, root=ROOT)
+    assert gate_row(record) == (f'correctness gate   {CURVE_KIND} status=INFRA_ERROR '
+                                'failures=0 -> fail')
+
+
+def test_reports_an_unverified_curve_gate_when_the_gate_result_is_unusable(tmp_path):
+    """Nothing recomputed from a gate result may be reported when none was published."""
+    unverified = f'status={audit_sol.UNVERIFIED} failures={audit_sol.UNVERIFIED}'
+    directory = training_result(tmp_path / 'absent', gate_result=curve_gate_result())
+    scored = json.loads((directory / 'reward.json').read_text())
+    (directory / 'gate-result.json').unlink()
+    [record] = audit_sol.collect_results(directory, root=ROOT)
+    assert record['gate']['status'] is None and record['gate']['failure_count'] is None
+    # The recorded verdict still prices the reward, so the row reports it as a pass.
+    assert gate_row(record) == f'correctness gate   {CURVE_KIND} {unverified} -> pass'
+
+    broken = training_result(tmp_path / 'broken', gate_result=['not an object'], rewards=scored)
+    [record] = audit_sol.collect_results(broken, root=ROOT)
+    assert gate_row(record) == f'correctness gate   {CURVE_KIND} {unverified} -> pass'
+
+    manual = audit_sol.audit(TRAIN_TASK, contract_baseline(TRAIN_TASK))
+    assert gate_row(manual) == f'correctness gate   {CURVE_KIND} {unverified} -> assumed pass'
+
+
+def test_reports_a_scalar_gate_by_its_accuracy_and_threshold(tmp_path):
+    """The scalar gate row keeps the quantities a measured accuracy is judged against."""
+    scoring, reference, summary, rewards, runtime = complete_score_run(tmp_path, speedup=1.5)
+    directory = harbor_result(tmp_path, scoring, rewards, summary, runtime)
+    [record] = audit_sol.collect_results(directory, root=ROOT)
+    assert 'status' not in record['gate'] and 'failure_count' not in record['gate']
+    assert gate_row(record) == (
+        f"correctness gate   {scoring['gate']['kind']} "
+        f"accuracy={summary['gate']['accuracy']} center={float(scoring['gate']['center'])} "
+        f"tolerance={float(scoring['gate']['tolerance'])} -> pass")
 
 
 def test_an_inference_gate_result_is_not_read_as_a_curve_verdict(tmp_path):

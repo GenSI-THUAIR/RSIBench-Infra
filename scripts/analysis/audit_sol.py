@@ -33,6 +33,8 @@ from verify.training.rl_gate import NON_SCOREABLE_STATUSES, GateStatus, gate_fai
 CATALOG = 'assets/sol-presets.json'
 TOLERANCE = 1e-9
 OK, FAILED, SKIPPED = 'ok', 'failed', 'skipped'
+# Printed in place of a curve gate quantity no published gate result could supply.
+UNVERIFIED = 'unverified'
 # Published identity of a SOL reference. `baseline_source` is excluded on purpose:
 # compilation rewrites its path to the absolute location of the priced task snapshot,
 # so the baseline file's own SHA-256 is the path-independent identity.
@@ -124,8 +126,19 @@ def _number(value, label: str) -> float:
     return float(value)
 
 
+def _curve_verdict(passed: bool | None, status: str | None = None,
+                   failure_count: int | None = None) -> dict:
+    """Describe a curve gate the way the report renders it, instead of as a scalar gate.
+
+    `status` and `failure_count` are the quantities recomputed from the published gate
+    result; both are `None` when no usable gate result was recorded, which leaves
+    `passed` carrying whatever verdict the receipt itself recorded.
+    """
+    return {'passed': passed, 'status': status, 'failure_count': failure_count}
+
+
 def _curve_gate_checks(gate: dict, recorded: dict,
-                       gate_result: object) -> tuple[bool | None, list[dict]]:
+                       gate_result: object) -> tuple[dict, list[dict]]:
     """Recompute a training curve gate's verdict and failure count from its gate result.
 
     A curve cannot be replayed offline, but the train verifier writes the gate result it
@@ -134,11 +147,13 @@ def _curve_gate_checks(gate: dict, recorded: dict,
     quantities are reproducible from the published evidence. Without the file only the
     recorded verdict is available, and a result that records none is priced as a pass the
     same way a missing gate accuracy is.
+
+    Returns the recomputed verdict and the checks that support it.
     """
     kind = gate['kind']
     reported_passed = bool(recorded['gate_passed']) if 'gate_passed' in recorded else None
     if gate_result is None:
-        return reported_passed, [
+        return _curve_verdict(reported_passed), [
             _check('correctness_gate', SKIPPED,
                    f'curve gate {kind} verified by train verifier; assuming pass'
                    if reported_passed is None else
@@ -148,8 +163,8 @@ def _curve_gate_checks(gate: dict, recorded: dict,
         ]
     if not isinstance(gate_result, dict):
         detail = f'gate result is not a JSON object; curve gate {kind} is unverifiable'
-        return reported_passed, [_check('correctness_gate', FAILED, detail),
-                                 _check('gate_failure_count', FAILED, detail)]
+        return _curve_verdict(reported_passed), [_check('correctness_gate', FAILED, detail),
+                                                 _check('gate_failure_count', FAILED, detail)]
 
     # Derive the verdict exactly as train_verifier._build_rewards does.
     status = str(gate_result.get('status',
@@ -188,7 +203,7 @@ def _curve_gate_checks(gate: dict, recorded: dict,
     else:
         checks.append(_check('gate_failure_count', OK,
                              f'recomputed {total} failure(s), matching the record'))
-    return passed, checks
+    return _curve_verdict(passed, status, total), checks
 
 
 def _gate_accuracy_evidence(accuracy: float | None, recorded: dict,
@@ -285,11 +300,13 @@ def audit(task_id: str, throughput: float, *, hardware: str | None = None, root:
 
     gate = gate_spec(frozen)
     recorded = rewards or {}
+    curve_verdict = {}
     if gate['comparison'] == 'curve':
         # Only a curve gate publishes an `rl-gate-result` document. The inference gates
         # write a same-named file holding their measured accuracy, which the scalar
         # branch below reconciles against the accuracy that was scored.
-        gate_passed, curve_checks = _curve_gate_checks(gate, recorded, gate_result)
+        curve_verdict, curve_checks = _curve_gate_checks(gate, recorded, gate_result)
+        gate_passed = curve_verdict.pop('passed')
         checks.extend(curve_checks)
     else:
         if accuracy is None:
@@ -412,7 +429,9 @@ def audit(task_id: str, throughput: float, *, hardware: str | None = None, root:
         'task': task_id, 'hardware': hardware, 'mode': mode, 'source': source, 'unit': unit,
         'repository_baseline': repository_baseline, 'scored_baseline': scored_baseline,
         'baseline_origin': baseline_origin, 'measured_throughput': measured,
-        'gate': {**gate, 'accuracy': accuracy, 'passed': gate_passed},
+        # A curve gate also carries the status and failure count recomputed from the gate
+        # result; a scalar gate carries the accuracy it was priced against.
+        'gate': {**gate, 'accuracy': accuracy, 'passed': gate_passed, **curve_verdict},
         'speedup': speedup, 'performance_score': performance_score, 'reward': reward,
         'sol_reference_status': reference_status,
         'sol_throughput_estimate': applied['sol_throughput_estimate'] if applied else None,
@@ -506,6 +525,25 @@ def tally(records: list[dict]) -> dict[str, int]:
     return counts
 
 
+def _gate_row(gate: dict, verdict: str) -> str:
+    """Render the correctness-gate row with the quantities the audited gate kind defines.
+
+    A curve gate measures no accuracy against a center and a tolerance, so printing those
+    three fields reports nothing but `None` for a training result. What a reviewer can act
+    on is the status recomputed from the published gate result and the number of failures
+    it names; both read `unverified` when no usable gate result was recorded, and the
+    check rows below the summary say why.
+    """
+    if gate['comparison'] == 'curve':
+        status, failures = gate['status'], gate['failure_count']
+        measured = (f"status={UNVERIFIED if status is None else status} "
+                    f"failures={UNVERIFIED if failures is None else failures}")
+    else:
+        measured = (f"accuracy={gate['accuracy']} center={gate['center']} "
+                    f"tolerance={gate['tolerance']}")
+    return f"  correctness gate   {gate['kind']} {measured} -> {verdict}"
+
+
 def format_report(records: list[dict]) -> str:
     """Render a reviewable per-result report; values are shown exactly as audited."""
     lines = []
@@ -519,8 +557,7 @@ def format_report(records: list[dict]) -> str:
                      f"  [{record['baseline_origin']}]")
         lines.append(f"  measured           {record['measured_throughput']:.6f} {record['unit']}")
         lines.append(f"  speedup            {record['speedup']:.6f}")
-        lines.append(f"  correctness gate   {gate['kind']} accuracy={gate['accuracy']} "
-                     f"center={gate['center']} tolerance={gate['tolerance']} -> {verdict}")
+        lines.append(_gate_row(gate, verdict))
         lines.append(f"  reward             {record['reward']:.6f}")
         if record['sol_throughput_estimate'] is None:
             lines.append(f"  sol_score          unavailable ({record['sol_reference_status']})")

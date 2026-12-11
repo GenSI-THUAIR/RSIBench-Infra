@@ -49,7 +49,7 @@ number must not silently replace that evidence for every audited directory.
 | `baseline` | Denominator the audited result applied, with the file that defines it |
 | `measured` | Measured throughput in the task's unit |
 | `speedup` | `measured / baseline` |
-| `correctness gate` | Gate kind, recorded accuracy, threshold, and the recomputed verdict |
+| `correctness gate` | Gate kind and the recomputed verdict, with the quantities that gate kind defines: a scalar gate reports the recorded accuracy and its threshold, a training curve gate the status and failure count recomputed from its gate result |
 | `reward` | Speedup after the correctness, rollout, and request-success conditions |
 | `SOL estimate` | Analytical SOL throughput, its ratio to the denominator, protocol, and evidence status |
 | `sol_score` | SOL-normalized reward: Oracle = 0.5, analytical SOL = 1 |
@@ -109,6 +109,12 @@ whose gate result is `INCONCLUSIVE` or `INFRA_ERROR`, because
 [scoring raises on those statuses](../verify/README.md#training-gate-verdicts)
 instead of publishing a reward. Without that file only the recorded verdict is
 available, and both checks are skipped rather than trusted.
+
+A curve defines no accuracy, center, or tolerance, so the `correctness gate` row
+of a training result reports the status and the number of failures recomputed
+from the gate result, for example `train-curve/1 status=FAIL failures=1 -> fail`.
+Both read `unverified` when no usable gate result was recorded, and the
+`correctness_gate` check row below the summary says why.
 
 ## Hardware, denominators, and SOL references
 
