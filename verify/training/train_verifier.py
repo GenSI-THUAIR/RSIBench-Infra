@@ -30,6 +30,7 @@ from verify.delivery.patch_eval import (
     CONFIG_NAME,
     METADATA_NAME,
     assert_port_owned,
+    exec_detail,
     failure_log_tail,
     load_json_artifact,
     resolve_runtime_adapter,
@@ -153,13 +154,12 @@ def _positive_int(value: object, label: str) -> int:
 
 
 def _exec_failure(label: str, result: Any) -> RuntimeError:
-    """Name a failed remote exec by label, then by whichever stream spoke, else by its exit code.
+    """Name a failed remote exec by label, then by the shared exec description.
 
     A silent command must still say which step failed: reporting a bare stream leaves an operator
     with ``RuntimeError: None`` when the shell writes nothing.
     """
-    detail = (result.stderr or result.stdout or "").strip()
-    return RuntimeError(f"{label}: {detail or f'rc={result.return_code}, no output'}")
+    return RuntimeError(f"{label}: {exec_detail(result)}")
 
 
 def profile_pods(environment: MLPlatformEnvironment, profile: ExperimentConfig) -> list[str | None]:

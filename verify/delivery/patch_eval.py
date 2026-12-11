@@ -27,7 +27,7 @@ import urllib.request
 import uuid
 from collections.abc import Awaitable, Callable, Iterable, Mapping
 from pathlib import Path
-from typing import Protocol
+from typing import Any, Protocol
 
 from harbor_envs.abstract_mlplat.retry import TransientError, retry_async
 
@@ -678,6 +678,16 @@ async def failure_log_tail(
         logging.getLogger(__name__).warning("Log tail unavailable for %s: %s", tag, exc)
         return f"<log tail unavailable: {type(exc).__name__}: {exc}>"
     return tail.strip() or "<no log output>"
+
+
+def exec_detail(result: Any) -> str:
+    """Describe a failed remote exec by whichever stream spoke, else by its exit code.
+
+    A silent command must still carry its verdict: interpolating a bare stream leaves an operator
+    with the literal word ``None`` where the failure reason belongs.
+    """
+    detail = (result.stderr or result.stdout or "").strip()
+    return detail or f"rc={result.return_code}, no output"
 
 
 def load_json_artifact(path: Path) -> Mapping[str, object]:

@@ -60,7 +60,7 @@ import time
 import urllib.request
 from collections.abc import Mapping
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any, cast, override
 from urllib.parse import urlsplit
 
@@ -76,6 +76,8 @@ from verify.delivery.patch_eval import (
     ControllerExitError,
     ServiceEndpointError,
     assert_port_owned,
+    exec_detail,
+    failure_log_tail,
     run_detached,
     start_patched_service,
     submission_artifact,
@@ -184,6 +186,17 @@ class DeploymentFailed(RuntimeError):
 
 def _deployment_failure_rewards(exc: BaseException) -> dict[str, float | int]:
     return {"reward": 0.0, "deploy_success": 0}
+
+
+async def _serve_log_tail(serve_environment: MLPlatformEnvironment) -> str:
+    """Return the rank-0 serve log tail for a failure message, or a note saying why it is absent.
+
+    Both call sites already hold their verdict - a launch exit code, or a service that does not own
+    its port - and read the log only to explain it, so the fetch must never raise in their place.
+    The tag and directory are derived from SERVE_LOG_PATH to keep both tails on that one constant.
+    """
+    log = PurePosixPath(SERVE_LOG_PATH)
+    return await failure_log_tail(serve_environment, log.stem, str(log.parent))
 
 
 @dataclass(frozen=True)
@@ -670,12 +683,9 @@ class InferVerifier(GrmGradedVerifier):
         marker = lines[-1] if lines else ""
         if not marker.lstrip("-").isdigit() or int(marker) == 0:
             return
-        tail = await serve_environment.exec(
-            f"tail -c 3000 {SERVE_LOG_PATH}", cwd="/tmp", timeout_sec=120
-        )
         raise RuntimeError(
             f"Patched service launch exited (rc={marker}), failing fast; "
-            f"rank-0 log tail: {tail.stdout or tail.stderr}"
+            f"rank-0 log tail: {await _serve_log_tail(serve_environment)}"
         )
 
     @staticmethod
@@ -708,7 +718,7 @@ class InferVerifier(GrmGradedVerifier):
             ):
                 raise RuntimeError(
                     f"Unable to confirm per-pod rank-{rank} ({pod}) launch state: "
-                    f"{probe.stderr or probe.stdout}"
+                    f"{exec_detail(probe)}"
                 )
             # Allow launch.sh to daemonize and exit 0, matching the default path.
             if marker != "RUNNING" and int(marker) != 0:
@@ -815,7 +825,7 @@ class InferVerifier(GrmGradedVerifier):
         if result.return_code != 0:
             raise DeploymentFailed(
                 "Patched Serve job failed to start controller: "
-                f"{result.stderr or result.stdout}"
+                f"{exec_detail(result)}"
             )
 
         endpoint = await serve_environment.service_endpoint(serve_environment.service_port)
@@ -839,7 +849,7 @@ class InferVerifier(GrmGradedVerifier):
             if relaunch_result.return_code != 0:
                 raise DeploymentFailed(
                     "Patched Serve job failed to relaunch controller: "
-                    f"{relaunch_result.stderr or relaunch_result.stdout}"
+                    f"{exec_detail(relaunch_result)}"
                 )
             await self._wait_for_health(serve_environment, endpoint, config)
         # Confirm the service listening on the port belongs to this trial's launch process tree.
@@ -851,11 +861,8 @@ class InferVerifier(GrmGradedVerifier):
                 port=serve_environment.service_port,
             )
         except ServiceEndpointError as exc:
-            tail = await serve_environment.exec(
-                f"tail -c 2000 {SERVE_LOG_PATH}", cwd="/tmp", timeout_sec=120
-            )
             raise type(exc)(
-                f"{exc}; rank-0 log tail: {tail.stdout or tail.stderr}"
+                f"{exc}; rank-0 log tail: {await _serve_log_tail(serve_environment)}"
             ) from exc
         return endpoint
 
@@ -1167,13 +1174,11 @@ class InferVerifier(GrmGradedVerifier):
         """Collect artifacts from a completed benchmark driver under a dedicated budget."""
         video_benchmark = raw_cfg.get('video_benchmark', {})
         self.trial_paths.verifier_dir.mkdir(parents=True, exist_ok=True)
-        # Diagnostics first: capture clean_benchmark.log tail before checking exit status or artifacts.
-        tail = await self.environment.exec(
-            "tail -c 3000 /logs/verifier/clean-benchmark.log",
-            cwd="/tmp",
-            timeout_sec=120,
-        )
-        log_tail = tail.stdout or tail.stderr or ""
+        # Diagnostics first: archive the clean_benchmark.log tail before checking exit status or
+        # artifacts, so a passing run keeps it too. The fetch must not raise - the benchmark exit
+        # code below is the verdict, and a pod recycled between the two steps would otherwise void
+        # a run that had already passed. A failed fetch becomes a note in the archived tail.
+        log_tail = await failure_log_tail(self.environment, "clean-benchmark")
         (self.trial_paths.verifier_dir / "clean-benchmark.tail.log").write_text(
             log_tail
         )

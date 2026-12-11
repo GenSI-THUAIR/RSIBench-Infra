@@ -63,6 +63,7 @@ from verify.delivery.patch_eval import (
     ServiceEndpointError,
     ServiceNotListening,
     assert_port_owned,
+    exec_detail,
     failure_log_tail,
     load_json_artifact,
     raise_if_environment_stopped,
@@ -1215,6 +1216,27 @@ class FailureLogTailTest(unittest.IsolatedAsyncioTestCase):
         environment.respond("tail -c", _raising(asyncio.CancelledError()))
         with self.assertRaises(asyncio.CancelledError):
             await failure_log_tail(environment, "gate-driver")
+
+
+class ExecDetailTest(unittest.TestCase):
+    """A failed remote exec is described by whichever stream spoke, else by its exit code."""
+
+    def test_the_stream_that_spoke_is_reported_without_surrounding_space(self) -> None:
+        for stdout, stderr, expected in (
+            ("", "ImportError: no module named torch\n", "ImportError: no module named torch"),
+            ("  rank 0 aborted  ", None, "rank 0 aborted"),
+            ("stdout noise", "stderr wins", "stderr wins"),
+        ):
+            with self.subTest(expected=expected):
+                result = ExecResult(return_code=1, stdout=stdout, stderr=stderr)
+                self.assertEqual(exec_detail(result), expected)
+
+    def test_a_silent_command_is_named_by_its_exit_code(self) -> None:
+        """Interpolating a bare stream left the operator reading the literal word `None` instead."""
+        for stdout, stderr in ((None, None), ("", ""), ("  \n", None)):
+            with self.subTest(stdout=stdout):
+                result = ExecResult(return_code=137, stdout=stdout, stderr=stderr)
+                self.assertEqual(exec_detail(result), "rc=137, no output")
 
 
 class PortOwnershipTransportTest(unittest.IsolatedAsyncioTestCase):
