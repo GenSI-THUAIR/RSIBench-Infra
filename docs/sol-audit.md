@@ -66,6 +66,7 @@ number must not silently replace that evidence for every audited directory.
 | `correctness_gate` | The recomputed verdict contradicts the recorded `accuracy_within_tolerance`, or a training result's recorded verdict contradicts its gate result or is not scorable | Neither a gate accuracy nor a training gate result is available |
 | `gate_failure_count` | A training result's recorded failure count differs from the one its gate result names, or a failing verdict names no failure at all | The task has a scalar gate, or the result records no gate result |
 | `gate_accuracy_evidence` | Any published copy of an inference result's gate document differs from the scored accuracy, names no usable accuracy, or records one the receipt never published | The task gates a curve, the result records no published gate document, or it records a failed deployment |
+| `gate_document_copies` | The published copies of an inference result's gate document are not the same document, field for field | The task gates a curve, the result records fewer than two published copies, or it records a failed deployment |
 | `rollout_gate` | The recorded rollout verdict contradicts the solved-episode counts | The task configures no agentic rollout |
 | `sol_reference_identity` | The run's frozen SOL reference differs from the current repository preset | The result carries no frozen reference |
 | `sol_reference_sha256` | The frozen reference disagrees with the digest in `runtime.json` | The result carries no runtime snapshot |
@@ -99,10 +100,22 @@ can see how much corroboration a receipt carries. Scoring already rejects a
 disagreement between the two copies a benchmark run publishes before it computes
 a reward
 ([verifier phases](../verify/README.md#verifier-phases-and-infrastructure-receipts)),
-so this check covers a receipt edited after the run was published. The check
-compares only the accuracy: the reference gates
-(video, action, realtime video) and the C1 speech gate publish further fields
-such as per-case verdicts and WER, which the audit does not recompute.
+so this check covers a receipt edited after the run was published.
+
+`gate_document_copies` reconciles those copies against each other instead of
+against the accuracy, which is the other half of the same evidence. A gate
+publishes more than the one number that is priced: the reference gates (video,
+action, realtime video) publish per-case verdicts, the C1 speech gate publishes
+a word-error rate and a case count, and the text gates publish per-sample
+counts. Every copy is written from one object measured inside the sandbox, so
+the copies are the same document field for field, and comparing them whole
+catches an edit the accuracy comparison cannot see. The comparison is by
+canonical JSON, like the one scoring performs, because a reference gate can
+publish a non-finite metric and Python equality on `NaN` holds only by way of a
+shared parser constant. The audit does not recompute any of those fields: it
+holds the published copies to each other, and the gate itself is scored inside
+the sandbox. A result that recorded fewer than two copies has nothing to
+compare, and the detail then names the single copy it did record.
 
 The two training tasks gate a replayed optimizer curve, which the audit cannot
 replay. It reconciles the receipt instead: the train verifier writes the gate

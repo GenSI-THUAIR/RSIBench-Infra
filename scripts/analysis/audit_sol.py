@@ -265,6 +265,60 @@ def _gate_accuracy_evidence(accuracy: float | None, recorded: dict,
                             f'{_listed([label for label, _ in values])}')
 
 
+def _canonical(document: object) -> str:
+    """Render a gate document for comparison the way the verifier does at scoring time.
+
+    Canonical JSON instead of Python equality: a reference gate can publish a non-finite
+    metric, and `==` holds on NaN only because a single parse hands both copies one shared
+    object, which is not a property worth resting a review verdict on.
+    """
+    return json.dumps(document, sort_keys=True)
+
+
+def _diverging_fields(reference: object, copy: object) -> str:
+    """Name the gate fields two copies disagree on, so a reviewer sees what was edited."""
+    if not isinstance(reference, dict) or not isinstance(copy, dict):
+        return ''
+    fields = sorted(key for key in {*reference, *copy}
+                    if key not in reference or key not in copy
+                    or _canonical(reference[key]) != _canonical(copy[key]))
+    return f" on {_listed(fields)}" if fields else ''
+
+
+def _gate_document_copies(recorded: dict, copies: tuple[tuple[str, object], ...]) -> dict:
+    """Reconcile the published copies of an inference gate document against each other.
+
+    `gate_accuracy_evidence` reconciles each copy with the accuracy that was scored, which
+    leaves every other field a gate publishes unreconciled: the reference gates (video,
+    action, realtime video) publish per-case verdicts, the C1 speech gate publishes a WER
+    and a case count, and the text gates publish per-sample counts. Each copy is written
+    from one sandbox-side object, so the copies are identical documents, and comparing
+    them whole catches an edit the accuracy comparison cannot see.
+
+    Comparison is by canonical JSON, like the scoring-time reconciliation. The first
+    recorded copy is the reference for the wording only; any divergence fails. A result
+    that recorded fewer than two copies has nothing to compare, and a failed deployment
+    publishes no score for the documents to corroborate.
+    """
+    name = 'gate_document_copies'
+    published = [(label, document) for label, document in copies if document is not None]
+    if not published:
+        return _check(name, SKIPPED, 'no published gate document recorded with this result')
+    if recorded.get('deploy_success') == 0:
+        return _check(name, SKIPPED, 'result records a failed deployment')
+    (reference_label, reference), *rest = published
+    if not rest:
+        return _check(name, SKIPPED,
+                      f'{reference_label} is the only published copy recorded')
+    problems = [f'{label} differs from {reference_label}{_diverging_fields(reference, document)}'
+                for label, document in rest
+                if _canonical(document) != _canonical(reference)]
+    if problems:
+        return _check(name, FAILED, '; '.join(problems))
+    return _check(name, OK, f'{_listed([label for label, _ in published])} '
+                            'publish the same gate document')
+
+
 def audit(task_id: str, throughput: float, *, hardware: str | None = None, root: Path = ROOT,
           accuracy: float | None = None, scoring: dict | None = None,
           rewards: dict | None = None, runtime: dict | None = None,
@@ -355,8 +409,9 @@ def audit(task_id: str, throughput: float, *, hardware: str | None = None, root:
                                  f"recomputed {'pass' if gate_passed else 'fail'} vs recorded "
                                  f"accuracy_within_tolerance={recorded['accuracy_within_tolerance']} "
                                  f'for {threshold}'))
-        checks.append(_gate_accuracy_evidence(
-            accuracy, recorded, (('gate-result.json', gate_result), *summary_gates)))
+        published_gates = (('gate-result.json', gate_result), *summary_gates)
+        checks.append(_gate_accuracy_evidence(accuracy, recorded, published_gates))
+        checks.append(_gate_document_copies(recorded, published_gates))
 
     # Tasks that configure an agentic rollout also zero the reward when too few
     # episodes are solved; recompute that verdict from the recorded episode counts.
