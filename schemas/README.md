@@ -33,6 +33,16 @@ python -m schemas.sol_presets --hardware H200 --json
   truthy test would have compiled an unscored smoke snapshot, without a calibrated baseline or a
   SOL reference, for a run Harbor then scored. A value Harbor could not parse is refused at
   compile time rather than at launch.
+- Every run configuration section the launcher reads before Harbor validates it (`runtime`,
+  `runtime.resources`, each `runtime.resources.<phase>`, `environment`, `environment.kwargs`,
+  `verifier`, and `verifier.kwargs`) is named in the refusal when it is written as a scalar, a
+  list, or an empty section, instead of surfacing as `'str' object has no attribute 'get'` or as a
+  report of unknown single-character fields. A section the run YAML leaves out keeps its default.
+  The route is chosen from the resolved `runtime` mapping, so a string holding the word `training`
+  cannot send an inference run configuration to the training compiler; `environment` and
+  `environment.kwargs` are resolved before `runtime.evaluation_mode: local` installs its resource
+  guard in those same sections; and the verification mode is resolved once for the run before any
+  task directory is created, so a typo leaves no half-built snapshot behind.
 - `schemas/training_run.py` compiles only a task whose contract declares the training curve, which
   is the contract `TrainVerifier` grades. An inference task, a training kind the compiler does not
   implement, a task path holding no `task.yaml`, and every mis-shaped run section are refused

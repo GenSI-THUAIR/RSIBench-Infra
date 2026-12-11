@@ -32,6 +32,21 @@ INPUT_GROUP_KEYS = {'model': {'repository', 'revision', 'volume', 'manifest', 'm
                     'data': {'volume', 'manifest', 'manifest_sha256'}}
 
 
+def mapping_section(value, label: str, contents: str) -> dict:
+    """Resolve one run configuration section as a mapping, or name the section in the refusal.
+
+    Every section below is read with .get before Harbor validates the configuration, so a block
+    written as a scalar, a list, or an empty line used to surface as "'str' object has no attribute
+    'get'", which names neither the section nor the file the author has to fix. A section the run
+    YAML leaves out keeps its default and never reaches this check.
+    """
+    if isinstance(value, dict):
+        return value
+    name = type(value).__name__
+    shape = 'an empty section' if value is None else f'{"an" if name[0] in "aeiou" else "a"} {name}'
+    raise ValueError(f'{label} must be a mapping of {contents}, not {shape}')
+
+
 def verifier_disabled(verifier: dict) -> bool:
     """Resolve verifier.disable exactly as Harbor resolves it when it runs the compiled snapshot.
 
@@ -270,7 +285,9 @@ def modal_files(source: Path, cfg: dict, overrides: dict, mode: str,
 
 def prepare_run(config: dict, *, root: Path = ROOT, directory: Path | None = None) -> dict:
     """Generate an isolated task snapshot and return a native Harbor JobConfig (retained for Harbor resume)."""
-    if 'training' in config.get('runtime', {}):
+    # Resolve the runtime section before the route is chosen: a scalar there cannot select a route.
+    if 'training' in mapping_section(config.get('runtime', {}), 'runtime',
+                                     'resources, baseline_policy, evaluation_mode, and training sections'):
         from schemas.training_run import prepare_training_run
         return prepare_training_run(config, root=root, directory=directory)
     config = deepcopy(config)
@@ -283,15 +300,21 @@ def prepare_run(config: dict, *, root: Path = ROOT, directory: Path | None = Non
     evaluation_mode = runtime.get('evaluation_mode', 'separate')
     if evaluation_mode not in {'separate', 'local'}:
         raise ValueError(f'Unknown evaluation_mode: {evaluation_mode}')
+    # Resolved before local mode installs its resource guard in the very same two sections.
+    environment = mapping_section(config.get('environment', {}), 'environment', 'Harbor environment fields')
+    mapping_section(environment.get('kwargs', {}), 'environment.kwargs', 'environment keyword arguments')
     if evaluation_mode == 'local':
         configure_local_job(config)
     baseline_policy = runtime.get('baseline_policy','strict')
     if baseline_policy not in {'strict','reuse_resources'}:
         raise ValueError(f'Unknown baseline_policy: {baseline_policy}')
-    overrides = runtime.get('resources', {})
+    overrides = mapping_section(runtime.get('resources', {}), 'runtime.resources',
+                                'agent, benchmark, and serve allocation overrides')
     if set(overrides)-{'agent','benchmark','serve'}:
         raise ValueError('runtime.resources only accepts agent, benchmark, serve')
-    backend = BACKENDS.get(config.get('environment',{}).get('import_path'))
+    overrides = {phase: mapping_section(override, f'runtime.resources.{phase}', 'resource fields')
+                 for phase, override in overrides.items()}
+    backend = BACKENDS.get(environment.get('import_path'))
     if backend is None:
         raise ValueError('YAML task compilation requires a configured ML platform provider')
     if backend != 'modal' and baseline_policy != 'strict':
@@ -300,7 +323,19 @@ def prepare_run(config: dict, *, root: Path = ROOT, directory: Path | None = Non
         raise ValueError('Use explicit tasks paths in the run YAML; generated datasets are no longer configuration sources')
     if not config.get('tasks'):
         raise ValueError('Run YAML requires at least one task')
-    disabled = verifier_disabled(config.get('verifier', {}))
+    for entry in config['tasks']:
+        # A bare path, an entry with no path, and a non-string path are named here rather than
+        # surfacing later as a TypeError or a KeyError raised while resolving the task directory.
+        if not isinstance(entry, dict) or set(entry) != {'path'} or not isinstance(entry['path'], str):
+            raise ValueError('Compiled YAML tasks accept only a local path')
+    verifier = mapping_section(config.get('verifier', {}), 'verifier', 'Harbor verifier fields')
+    disabled = verifier_disabled(verifier)
+    kwargs = mapping_section(verifier.get('kwargs', {}), 'verifier.kwargs', 'verifier keyword arguments')
+    mode = kwargs.get('mode', 'score')
+    if mode not in {'score','smoke','calibrate'}:
+        raise ValueError(f'Unknown verification mode: {mode}')
+    if disabled:
+        mode = 'smoke'
     # Resolve all configuration before invoking Harbor without implicit external settings.
     work = root/'.agents/workdir'
     work.mkdir(parents=True,exist_ok=True)
@@ -310,8 +345,6 @@ def prepare_run(config: dict, *, root: Path = ROOT, directory: Path | None = Non
     manifest = []
     names = set()
     for entry in config['tasks']:
-        if set(entry)-{'path'}:
-            raise ValueError('Compiled YAML tasks accept only a local path')
         source = (root/entry['path']).resolve()
         if source.name in names:
             raise ValueError(f'Duplicate task name: {source.name}')
@@ -319,11 +352,6 @@ def prepare_run(config: dict, *, root: Path = ROOT, directory: Path | None = Non
         cfg = load_yaml(source/'task.yaml')
         destination = directory/'tasks'/source.name
         destination.mkdir(parents=True,exist_ok=False)
-        mode = config.get('verifier',{}).get('kwargs',{}).get('mode','score')
-        if mode not in {'score','smoke','calibrate'}:
-            raise ValueError(f'Unknown verification mode: {mode}')
-        if disabled:
-            mode = 'smoke'
         for relative, data in modal_files(source,cfg,overrides,mode,baseline_policy,evaluation_mode).items():
             target = destination/relative
             target.parent.mkdir(parents=True,exist_ok=True)

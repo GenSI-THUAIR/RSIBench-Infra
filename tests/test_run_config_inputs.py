@@ -8,6 +8,7 @@ from __future__ import annotations
 from copy import deepcopy
 import json
 from pathlib import Path
+import re
 import subprocess
 import sys
 
@@ -234,6 +235,110 @@ def test_rejects_a_malformed_run_configuration(tmp_path, invalid, message):
         job['verifier']['kwargs']['mode'] = 'audit'
     with pytest.raises(ValueError, match=message):
         prepare_run(job, directory=tmp_path)
+
+
+@pytest.mark.parametrize('section,value,shape', [
+    ('verifier', 'disable', 'a str'),
+    ('verifier', None, 'an empty section'),
+    ('verifier.kwargs', ['mode=score'], 'a list'),
+    ('verifier.kwargs', 'mode=score', 'a str'),
+    ('runtime', 5, 'an int'),
+    ('runtime', ['resources'], 'a list'),
+    ('runtime', None, 'an empty section'),
+    ('runtime.resources', 'agent', 'a str'),
+    ('runtime.resources', None, 'an empty section'),
+    ('runtime.resources.agent', 'cpus', 'a str'),
+    ('runtime.resources.agent', ['cpus=2'], 'a list'),
+    ('runtime.resources.agent', None, 'an empty section'),
+    ('environment', 'harbor_envs.modal:ModalEnvironment', 'a str'),
+    ('environment', None, 'an empty section'),
+    ('environment.kwargs', 'app_name=rsibench-open-lite', 'a str'),
+    ('environment.kwargs', ['app_name'], 'a list'),
+    ('environment.kwargs', None, 'an empty section'),
+])
+def test_a_mis_shaped_run_section_is_named_rather_than_read_blindly(tmp_path, section, value, shape):
+    """A section written as a scalar, a list, or an empty line must name itself in the refusal.
+
+    The launcher reads each of these sections with .get before Harbor validates the configuration,
+    so a block written as a scalar used to surface as "'str' object has no attribute 'get'", or as
+    a list of single characters in an unknown-field report, neither of which names the section the
+    author has to fix.
+    """
+    job = run_job()
+    parent = job
+    *path, leaf = section.split('.')
+    for key in path:
+        parent = parent[key]
+    parent[leaf] = value
+    with pytest.raises(ValueError, match=rf'^{re.escape(section)} must be a mapping of .+, not {shape}$'):
+        prepare_run(job, directory=tmp_path)
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_a_scalar_runtime_section_cannot_select_the_training_route(tmp_path):
+    """The route is chosen from a resolved mapping, not from a substring of whatever was written.
+
+    The training route is selected by a 'training' key in runtime, so a bare string containing
+    that word used to reach the training compiler and fail there, reporting a training contract
+    rule for a run configuration that declares an inference task.
+    """
+    job = run_job()
+    job['runtime'] = 'training'
+    with pytest.raises(ValueError, match='^runtime must be a mapping') as refusal:
+        prepare_run(job, directory=tmp_path)
+    assert 'Training runtime' not in str(refusal.value)
+    assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize('section', ['environment', 'environment.kwargs'])
+def test_local_mode_names_the_section_it_edits_in_place(tmp_path, section):
+    """Local mode writes its resource guard into these two sections, so it reads them first.
+
+    configure_local_job inspects environment.override_gpus and environment.kwargs.local_mode before
+    Harbor ever sees the configuration, so both sections are resolved ahead of that edit rather than
+    letting a scalar surface from inside the resource guard.
+    """
+    job = run_job()
+    job['runtime']['evaluation_mode'] = 'local'
+    parent = job
+    *path, leaf = section.split('.')
+    for key in path:
+        parent = parent[key]
+    parent[leaf] = 'local'
+    with pytest.raises(ValueError, match=rf'^{re.escape(section)} must be a mapping of .+, not a str$'):
+        prepare_run(job, directory=tmp_path)
+    assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize('entry', ['tasks/infer-qwen3p8-27b', {}, {'path': None}, ['tasks/infer-qwen3p8-27b'], 1])
+def test_a_task_entry_that_is_not_a_single_path_is_refused(tmp_path, entry):
+    # Every shape other than one {path: ...} mapping used to surface while resolving the task
+    # directory, as a KeyError on the missing key or a TypeError on the path operand.
+    job = run_job()
+    job['tasks'] = [entry]
+    with pytest.raises(ValueError, match='only a local path'):
+        prepare_run(job, directory=tmp_path)
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_an_unknown_verification_mode_is_refused_before_a_snapshot_exists(tmp_path):
+    # The mode is a property of the run, not of one task, so it is resolved before any task
+    # directory is created and a typo leaves no half-built snapshot behind.
+    job = run_job()
+    job['verifier']['kwargs']['mode'] = 'audit'
+    with pytest.raises(ValueError, match='Unknown verification mode'):
+        prepare_run(job, directory=tmp_path)
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_an_absent_section_keeps_its_default(tmp_path):
+    # Only a section the run YAML writes is shape-checked; an omitted one still takes its default,
+    # which for the verifier kwargs is a scored run.
+    job = run_job()
+    job['verifier'].pop('kwargs')
+    compiled = prepare_run(job, directory=tmp_path)
+    scoring = json.loads((Path(compiled['tasks'][0]['path']) / 'tests/modal-scoring.json').read_text())
+    assert 'sol_reference' in scoring
 
 
 def test_rejects_a_relaxed_baseline_policy_outside_modal_inference(tmp_path, monkeypatch):
