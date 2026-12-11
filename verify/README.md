@@ -56,6 +56,35 @@ attempt rather than being published as a zero quality score. A launch wrapper th
 itself broke is not infrastructure: that stays a candidate failure and is scored by the domain
 verifier.
 
+## Training gate verdicts
+
+`training/rl_gate.py` is the pure decision module both training tasks share: `evaluate_curve`
+compares the measured curve against the admitted reference under the semantic families the task
+contract declares, and the result is written to `<trial>/verifier/gate-result.json`. The status it
+returns decides what the reward record can say.
+
+| Status | Meaning | Effect on the score |
+| --- | --- | --- |
+| `PASS` | Every active family stayed inside its tolerance | The measured speedup is published |
+| `FAIL` | A family drifted, a signal was missing, or an exact invariant broke | `reward` is zeroed and the run stays a scored attempt |
+| `INCONCLUSIVE` | Nothing could decide: the family set was empty or fully quarantined, a family rule was unreadable, or a mixed or upper-bound error landed in the gray band between `pass_boundary` and `fail_boundary` | Unscoreable, so `_build_rewards` raises for the harness to retry |
+| `INFRA_ERROR` | Scheduling, network, or mount failure, which is never the candidate | Unscoreable in the same way, so no score is published |
+
+`infra_error_result` builds the `INFRA_ERROR` verdict for a caller that can attribute such a
+failure. No published path emits it from the gate itself: an infrastructure failure aborts the
+training run before the curve is compared, and is reported by the funnel receipt above.
+
+Two boundaries keep the candidate and the contract apart. Measured signals are untrusted, so a
+measurement whose schema the curve protocol refuses is reported as a candidate `FAIL` carrying the
+reason in `exact_failures`. The policy belongs to the task contract, so a
+`gate_policy.assets.frozen.sha256` that is not a 64-character lowercase hex digest raises instead of
+blaming a candidate, and a family whose boundaries or tolerance floors are not finite non-negative
+numbers is reported `INVALID`, which is inconclusive rather than a verdict.
+
+`gate_failure_count` in `reward.json` counts the failures the gate result names, under either
+result schema: the per-layer `failure_counts` of the legacy v1 shape, or the `fail_families`,
+`exact_failures`, and `performance_contract_failures` lists of `rl-gate-result/2`.
+
 ## Optional network preflight
 
 A multi-node training contract may add a `network_preflight` object to `verifier.scoring`, which

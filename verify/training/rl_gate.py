@@ -17,6 +17,7 @@ from typing import Any
 
 REL_EPS = 1e-12
 FINGERPRINT_EXACT_KEYS = ("shape", "dtype")
+_HEX_DIGITS = frozenset("0123456789abcdef")
 
 
 class GateStatus(StrEnum):
@@ -85,6 +86,21 @@ def _as_float(value: object) -> float | None:
         return None
     number = float(value)
     return number if math.isfinite(number) else None
+
+
+def _mixed_floors(rule: Mapping[str, Any]) -> dict[str, float] | None:
+    """Return the mixed-tolerance floors, or None when one is not a finite non-negative number.
+
+    Floors reach the gate from the task contract, so a value the normalizer cannot
+    use has to mark the family invalid instead of raising out of the decision.
+    """
+    floors: dict[str, float] = {}
+    for key in ("abs_floor", "rel_tol", "scale_floor"):
+        number = _as_float(rule.get(key, 0.0))
+        if number is None or number < 0:
+            return None
+        floors[key] = number
+    return floors
 
 
 def check_rule(
@@ -309,13 +325,21 @@ def evaluate_semantic_families(
             evidence[name] = {"status": "INVALID", "reason": "paths must be a non-empty list"}
             continue
         comparison = rule.get("comparison", "mixed")
-        pass_boundary = float(rule.get("pass_boundary", 0.0))
-        fail_boundary = float(rule.get("fail_boundary", 0.0))
+        pass_boundary = _as_float(rule.get("pass_boundary", 0.0))
+        fail_boundary = _as_float(rule.get("fail_boundary", 0.0))
+        floors = _mixed_floors(rule)
+        if pass_boundary is None or fail_boundary is None or floors is None:
+            invalid_families.append(name)
+            evidence[name] = {
+                "status": "INVALID",
+                "reason": "boundaries and tolerance floors must be finite non-negative numbers",
+            }
+            continue
         if comparison == "strict-relative":
             relative = _as_float(rule.get("rel_tol"))
             valid_boundaries = (
-                _as_float(rule.get("pass_boundary")) == 1
-                and _as_float(rule.get("fail_boundary")) == 1
+                pass_boundary == 1
+                and fail_boundary == 1
                 and _as_float(rule.get("abs_floor")) == 0
                 and _as_float(rule.get("scale_floor")) == 0
                 and relative is not None and relative > 0
@@ -357,20 +381,9 @@ def evaluate_semantic_families(
                     if left < 0:
                         missing.append(f"{resolved_path}: error must be nonnegative")
                     else:
-                        errors.append((resolved_path, left / float(rule["abs_floor"])))
+                        errors.append((resolved_path, left / floors["abs_floor"]))
                     continue
-                errors.append(
-                    (
-                        resolved_path,
-                        mixed_error(
-                            left,
-                            right,
-                            abs_floor=float(rule.get("abs_floor", 0.0)),
-                            rel_tol=float(rule.get("rel_tol", 0.0)),
-                            scale_floor=float(rule.get("scale_floor", 0.0)),
-                        ),
-                    )
-                )
+                errors.append((resolved_path, mixed_error(left, right, **floors)))
         family_error = max((value for _, value in errors), default=math.inf)
         if missing:
             status = GateStatus.FAIL
@@ -397,7 +410,7 @@ def evaluate_semantic_families(
         }
         if comparison == "strict-relative":
             evidence[name]["comparison"] = comparison
-            evidence[name]["relative_tolerance"] = float(rule["rel_tol"])
+            evidence[name]["relative_tolerance"] = floors["rel_tol"]
         elif comparison == "upper-bound":
             evidence[name]["comparison"] = comparison
 
@@ -434,6 +447,41 @@ def infra_error_result(reason: str) -> dict[str, object]:
     }
 
 
+def gate_failure_total(result: Mapping[str, object]) -> int:
+    """Count the named failures a gate result carries, for either result schema.
+
+    The legacy v1 shape reports per-layer counts, while `rl-gate-result/2` reports
+    failing families, exact-invariant breaches, and performance-contract breaches as
+    lists. A published failure count must not read zero merely because the result
+    uses the newer schema.
+    """
+    counts = result.get("failure_counts")
+    if isinstance(counts, Mapping):
+        return sum(int(value) for value in counts.values() if isinstance(value, (int, float)))
+    total = 0
+    for key in ("fail_families", "exact_failures", "performance_contract_failures"):
+        value = result.get(key)
+        if isinstance(value, Sequence) and not isinstance(value, (str, bytes)):
+            total += len(value)
+    return total
+
+
+def frozen_digest(policy: Mapping[str, Any]) -> str:
+    """Return the frozen-asset digest the measured signals must bind to.
+
+    The policy is part of the task contract, so an assets block this cannot read is
+    a contract error and must never be reported as a candidate gate failure.
+    """
+    assets = policy.get("assets")
+    frozen = assets.get("frozen") if isinstance(assets, Mapping) else None
+    digest = frozen.get("sha256") if isinstance(frozen, Mapping) else None
+    if not isinstance(digest, str) or len(digest) != 64 or not _HEX_DIGITS.issuperset(digest):
+        raise ValueError(
+            "gate_policy.assets.frozen.sha256 must be a 64-character lowercase hex digest"
+        )
+    return digest
+
+
 def evaluate_curve(
     measured: Mapping[str, object], reference, frozen, policy: Mapping[str, Any], protocol=None
 ) -> dict[str, object]:
@@ -447,11 +495,10 @@ def evaluate_curve(
         protocol = payload_module("rl_curve_protocol.py")
 
     protocol.validate_families(policy)
+    expected_frozen = frozen_digest(policy)
     # Treat untrusted measurement schema violations explicitly as FAIL.
     try:
-        signals = protocol.validate_signals(
-            measured, frozen, policy["assets"]["frozen"]["sha256"]
-        )
+        signals = protocol.validate_signals(measured, frozen, expected_frozen)
     except (ValueError, TypeError, KeyError) as exc:
         return {
             "schema": protocol.RESULT_SCHEMA, "status": str(GateStatus.FAIL),

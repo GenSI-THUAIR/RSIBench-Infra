@@ -48,7 +48,7 @@ from verify.grading.service_liveness import check_launches, run_with_service_wat
 from verify.resources import payload_module
 from verify.training.fp8_coverage import load_module_inventory
 from verify.training.fp8_coverage_run import FP8CoverageRun, REMOTE_AUDIT
-from verify.training.rl_gate import GateStatus, evaluate_curve
+from verify.training.rl_gate import GateStatus, evaluate_curve, gate_failure_total
 from verify.training.sft.sft_performance_contract import validate_sft_performance_manifest
 
 train_curve_protocol = payload_module("train_curve_protocol.py")
@@ -345,12 +345,7 @@ def _build_rewards(
     if status in {GateStatus.INCONCLUSIVE, GateStatus.INFRA_ERROR}:
         raise RuntimeError(f"Gate status {status} cannot be scored and must be retried by the harness")
     gate_passed = int(status == GateStatus.PASS)
-    counts = gate_result.get("failure_counts")
-    failure_total = (
-        sum(int(cast(Any, value)) for value in counts.values())
-        if isinstance(counts, Mapping)
-        else 0
-    )
+    failure_total = gate_failure_total(gate_result)
     return {
         "reward": speedup if gate_passed else 0.0,
         "deploy_success": 1,
