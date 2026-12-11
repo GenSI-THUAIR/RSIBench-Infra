@@ -9,6 +9,7 @@ from schemas.build import load_yaml
 from scripts.analysis import summarize_results
 from tests.test_audit_sol import (H20_TASK, LITE_TASK, benchmark_summary, complete_score_run,
                                   score_rewards, scored_contract, standalone_result)
+from tests.verifier_artifacts import harbor_documents, write_documents
 from verify.inference.infer_verifier import _build_rewards
 from verify.inference.sol_score import add_sol_score, reference_digest
 
@@ -18,7 +19,7 @@ VL_TASK = 'infer-qwen3vl-32b'
 
 def score_payload(*, speedup: float = 1.5, hardware: str = 'H200', task_id: str = LITE_TASK,
                   accuracy: float | None = None) -> dict:
-    """Build the four verifier documents a complete score run records, keyed by file name."""
+    """Build the verifier documents a complete score run records, keyed by file name."""
     scoring, reference = scored_contract(task_id, hardware)
     baseline = float(scoring['performance_baseline']['output_throughput'])
     gate = float(scoring['gate']['center']) if accuracy is None else accuracy
@@ -26,8 +27,7 @@ def score_payload(*, speedup: float = 1.5, hardware: str = 'H200', task_id: str 
     rewards = score_rewards(scoring, reference, summary)
     runtime = {'backend': 'modal', 'gpu': hardware, 'gpus': 1,
                'sol_reference_sha256': reference_digest(reference)}
-    return {'verifier-config.json': scoring, 'reward.json': rewards,
-            'benchmark-summary.json': summary, 'runtime.json': runtime}
+    return harbor_documents(scoring, rewards, summary, runtime)
 
 
 def extended_payload(*, speedup: float = 1.4, task_id: str = H20_TASK) -> dict:
@@ -38,9 +38,8 @@ def extended_payload(*, speedup: float = 1.4, task_id: str = H20_TASK) -> dict:
     summary = benchmark_summary(baseline * speedup, float(gate['center']))
     rewards = _build_rewards(summary, baseline, float(gate['center']), float(gate['tolerance']),
                              gate.get('comparison', 'two_sided'), gate_kind=gate['kind'])
-    return {'verifier-config.json': scoring, 'reward.json': rewards,
-            'benchmark-summary.json': summary,
-            'runtime.json': {'backend': 'modal', 'gpu': 'H20', 'gpus': 8}}
+    return harbor_documents(scoring, rewards, summary,
+                            {'backend': 'modal', 'gpu': 'H20', 'gpus': 8})
 
 
 def job_directory(root: Path, name: str) -> Path:
@@ -65,10 +64,7 @@ def write_trial(job: Path, task_id: str, trial: str, payload: dict | None, *,
         {'task': {'path': f'snapshot/tasks/{task_id}'}, 'trial_name': directory.name,
          'agent': {'name': agent, 'model_name': model}}))
     if payload is not None:
-        verifier = directory / 'steps' / 'optimize' / 'verifier'
-        verifier.mkdir()
-        for name, document in payload.items():
-            (verifier / name).write_text(json.dumps(document, indent=2))
+        write_documents(directory / 'steps' / 'optimize' / 'verifier', payload)
     return directory
 
 

@@ -7,6 +7,8 @@ import pytest
 from schemas.build import load_yaml
 from schemas.sol_presets import sol_reference
 from scripts.analysis import audit_sol
+from tests.verifier_artifacts import (DERIVED, write_documents, write_harbor_trial,
+                                      write_standalone_output)
 from verify.inference.infer_verifier import _build_rewards, _build_rollout_rewards
 from verify.inference.sol_score import add_sol_score, reference_digest
 from verify.training.rl_gate import evaluate_semantic_families, infra_error_result
@@ -83,30 +85,24 @@ def score_rewards(scoring: dict, reference: dict, summary: dict) -> dict:
     return add_sol_score(rewards, reference)
 
 
-def harbor_result(tmp_path: Path, scoring: dict, rewards: dict, summary: dict,
-                  runtime: dict, task_id: str = LITE_TASK) -> Path:
-    """Write a Harbor trial verifier directory; the task name comes from the trial path."""
-    directory = tmp_path / 'jobs' / 'job' / task_id / 'trial-1' / 'verifier'
-    directory.mkdir(parents=True)
-    (directory / 'verifier-config.json').write_text(json.dumps(scoring, indent=2))
-    (directory / 'reward.json').write_text(json.dumps(rewards, indent=2))
-    (directory / 'benchmark-summary.json').write_text(json.dumps(summary, indent=2))
-    (directory / 'runtime.json').write_text(json.dumps(runtime, indent=2))
-    return directory
+def harbor_result(tmp_path: Path, scoring: dict, rewards: dict, summary: object,
+                  runtime: dict, task_id: str = LITE_TASK, *,
+                  gate_result: object = DERIVED) -> Path:
+    """Write a Harbor trial verifier directory; the task name comes from the trial path.
+
+    The gate document is derived from the summary, the way the benchmark driver publishes it; a
+    check holding a receipt against a missing or edited copy passes `gate_result` itself.
+    """
+    return write_harbor_trial(tmp_path / 'jobs' / 'job' / task_id / 'trial-1' / 'verifier',
+                              scoring, rewards, summary, runtime, gate_result=gate_result)
 
 
-def standalone_result(tmp_path: Path, scoring: dict, rewards: dict, summary: dict,
-                      task_id: str = LITE_TASK, mode: str = 'score') -> Path:
-    """Write a standalone verifier output directory, whose reward.json is numeric only."""
-    directory = tmp_path / 'out' / task_id
-    directory.mkdir(parents=True)
-    numeric = {key: value for key, value in rewards.items()
-               if isinstance(value, (int, float)) and not isinstance(value, bool)}
-    (directory / 'reward.json').write_text(json.dumps(numeric, indent=2))
-    (directory / 'eval-summary.json').write_text(json.dumps(
-        {'rewards': rewards, 'mode': mode, 'summary': summary}, indent=2))
-    (directory / 'verifier-config.json').write_text(json.dumps(scoring, indent=2))
-    return directory
+def standalone_result(tmp_path: Path, scoring: dict, rewards: dict, summary: object,
+                      task_id: str = LITE_TASK, mode: str = 'score', *,
+                      published: object = DERIVED, gate_result: object = DERIVED) -> Path:
+    """Write a standalone verifier output directory, whose own writer filters its reward.json."""
+    return write_standalone_output(tmp_path / 'out' / task_id, scoring, rewards, summary,
+                                   mode=mode, published=published, gate_result=gate_result)
 
 
 def curve_gate_result(task_id: str = TRAIN_TASK, *, drifted: bool = False) -> dict:
@@ -137,13 +133,11 @@ def training_result(tmp_path: Path, *, gate_result: object, rewards: dict | None
     summary = {'timed_step_count': steps, 'timed_steps_sec': steps * 3600 / (baseline * speedup)}
     if rewards is None:
         rewards = _build_training_rewards(summary, gate_result, baseline)
-    directory = tmp_path / 'jobs' / 'job' / task_id / 'trial-1' / 'verifier'
-    directory.mkdir(parents=True)
-    (directory / 'verifier-config.json').write_text(json.dumps(scoring, indent=2))
-    (directory / 'reward.json').write_text(json.dumps(rewards, indent=2))
+    documents = {'verifier-config.json': scoring, 'reward.json': rewards}
     if gate_result is not None:
-        (directory / 'gate-result.json').write_text(json.dumps(gate_result, indent=2))
-    return directory
+        documents['gate-result.json'] = gate_result
+    return write_documents(tmp_path / 'jobs' / 'job' / task_id / 'trial-1' / 'verifier',
+                           documents)
 
 
 def complete_score_run(tmp_path: Path, *, speedup: float = 1.5, hardware: str = 'H200'):
@@ -429,9 +423,8 @@ def test_reports_a_scalar_gate_by_its_accuracy_and_threshold(tmp_path):
 
 def test_an_inference_gate_result_is_not_read_as_a_curve_verdict(tmp_path):
     scoring, reference, summary, rewards, runtime = complete_score_run(tmp_path, speedup=1.5)
+    # The inference route publishes a same-named file carrying the measured gate accuracy.
     directory = harbor_result(tmp_path, scoring, rewards, summary, runtime)
-    # The inference verifier writes a same-named file carrying the measured gate accuracy.
-    (directory / 'gate-result.json').write_text(json.dumps(summary['gate']))
 
     [record] = audit_sol.collect_results(directory, root=ROOT)
     assert statuses(record)['correctness_gate'] == audit_sol.OK
@@ -452,9 +445,8 @@ def test_rejects_an_inference_receipt_that_contradicts_its_gate_result(tmp_path)
 
     # A receipt edited in reward.json and benchmark-summary.json but not in the gate
     # document the benchmark driver published is no longer self-consistent.
-    directory = harbor_result(tmp_path / 'edited', scoring, rewards, summary, runtime)
-    (directory / 'gate-result.json').write_text(json.dumps({**summary['gate'],
-                                                            'accuracy': scored - 0.05}))
+    directory = harbor_result(tmp_path / 'edited', scoring, rewards, summary, runtime,
+                              gate_result={**summary['gate'], 'accuracy': scored - 0.05})
     [record] = audit_sol.collect_results(directory, root=ROOT)
     assert failures(record) == ['gate_accuracy_evidence', 'gate_document_copies']
     assert details(record)['gate_accuracy_evidence'] == (
@@ -474,8 +466,7 @@ def test_rejects_an_inference_receipt_that_contradicts_its_gate_result(tmp_path)
             ({'accuracy': 'high'}, "gate-result.json accuracy 'high' is not a finite number"),
             ({'accuracy': True}, 'gate-result.json accuracy True is not a finite number'))):
         directory = harbor_result(tmp_path / f'malformed-{index}', scoring, rewards, summary,
-                                  runtime)
-        (directory / 'gate-result.json').write_text(json.dumps(gate_result))
+                                  runtime, gate_result=gate_result)
         [record] = audit_sol.collect_results(directory, root=ROOT)
         assert failures(record) == ['gate_accuracy_evidence', 'gate_document_copies'], expected
         assert details(record)['gate_accuracy_evidence'] == expected
@@ -487,8 +478,8 @@ def test_rejects_an_inference_receipt_that_contradicts_its_gate_result(tmp_path)
     # Measured gate evidence beside a scoring receipt that published no accuracy at all.
     silent = {key: value for key, value in rewards.items() if key != 'gate_accuracy'}
     directory = harbor_result(tmp_path / 'silent', scoring, silent,
-                              {'performance': summary['performance']}, runtime)
-    (directory / 'gate-result.json').write_text(json.dumps(summary['gate']))
+                              {'performance': summary['performance']}, runtime,
+                              gate_result=summary['gate'])
     [record] = audit_sol.collect_results(directory, root=ROOT)
     assert statuses(record)['correctness_gate'] == audit_sol.SKIPPED
     assert failures(record) == ['gate_accuracy_evidence']
@@ -504,8 +495,8 @@ def test_rejects_an_inference_receipt_whose_benchmark_summary_was_edited(tmp_pat
     # The gate document and the reward record still agree; only the summary was edited,
     # which leaves the published score untouched and the receipt no longer reproducible.
     edited = {**summary, 'gate': {**summary['gate'], 'accuracy': scored - 0.05}}
-    directory = harbor_result(tmp_path / 'edited', scoring, rewards, edited, runtime)
-    (directory / 'gate-result.json').write_text(json.dumps(summary['gate']))
+    directory = harbor_result(tmp_path / 'edited', scoring, rewards, edited, runtime,
+                              gate_result=summary['gate'])
     [record] = audit_sol.collect_results(directory, root=ROOT)
     assert failures(record) == ['gate_accuracy_evidence', 'gate_document_copies']
     assert details(record)['gate_accuracy_evidence'] == (
@@ -516,17 +507,14 @@ def test_rejects_an_inference_receipt_whose_benchmark_summary_was_edited(tmp_pat
     # A standalone run records a third copy inside eval-summary.json; every copy must
     # agree, and the detail names each one that corroborated the scored accuracy.
     standalone = standalone_result(tmp_path / 'standalone', scoring, rewards, summary)
-    (standalone / 'benchmark-summary.json').write_text(json.dumps(summary))
-    (standalone / 'gate-result.json').write_text(json.dumps(summary['gate']))
     [record] = audit_sol.collect_results(standalone, root=ROOT)
     assert failures(record) == []
     assert details(record)['gate_accuracy_evidence'] == (
         f'scored accuracy {scored} matches gate-result.json, the benchmark-summary.json '
         'gate and the eval-summary.json summary gate')
 
-    drifted = standalone_result(tmp_path / 'drifted', scoring, rewards, edited)
-    (drifted / 'benchmark-summary.json').write_text(json.dumps(summary))
-    (drifted / 'gate-result.json').write_text(json.dumps(summary['gate']))
+    drifted = standalone_result(tmp_path / 'drifted', scoring, rewards, edited,
+                                published=summary)
     [record] = audit_sol.collect_results(drifted, root=ROOT)
     assert failures(record) == ['gate_accuracy_evidence', 'gate_document_copies']
     assert details(record)['gate_accuracy_evidence'] == (
@@ -553,7 +541,6 @@ def test_rejects_a_published_gate_copy_edited_outside_its_accuracy(tmp_path):
     assert gate != json.loads(json.dumps(gate))
     assert audit_sol._canonical(gate) == audit_sol._canonical(json.loads(json.dumps(gate)))
     directory = harbor_result(tmp_path / 'intact', scoring, rewards, measured, runtime)
-    (directory / 'gate-result.json').write_text(json.dumps(gate))
     [record] = audit_sol.collect_results(directory, root=ROOT)
     assert failures(record) == []
     assert details(record)['gate_document_copies'] == (
@@ -564,8 +551,7 @@ def test_rejects_a_published_gate_copy_edited_outside_its_accuracy(tmp_path):
     flipped = json.loads(json.dumps(gate))
     flipped['cases'][1]['passed'] = False
     directory = harbor_result(tmp_path / 'flipped', scoring, rewards,
-                              {**summary, 'gate': flipped}, runtime)
-    (directory / 'gate-result.json').write_text(json.dumps(gate))
+                              {**summary, 'gate': flipped}, runtime, gate_result=gate)
     [record] = audit_sol.collect_results(directory, root=ROOT)
     assert failures(record) == ['gate_document_copies']
     assert statuses(record)['gate_accuracy_evidence'] == audit_sol.OK
@@ -575,8 +561,8 @@ def test_rejects_a_published_gate_copy_edited_outside_its_accuracy(tmp_path):
 
     # A field present in one copy only, which carries no differing value to compare.
     directory = harbor_result(tmp_path / 'appended', scoring, rewards,
-                              {**summary, 'gate': {**gate, 'invalid_rate': 0.0}}, runtime)
-    (directory / 'gate-result.json').write_text(json.dumps(gate))
+                              {**summary, 'gate': {**gate, 'invalid_rate': 0.0}}, runtime,
+                              gate_result=gate)
     [record] = audit_sol.collect_results(directory, root=ROOT)
     assert failures(record) == ['gate_document_copies']
     assert details(record)['gate_document_copies'] == (
@@ -584,9 +570,7 @@ def test_rejects_a_published_gate_copy_edited_outside_its_accuracy(tmp_path):
 
     # A standalone run records three copies; all of them are compared.
     drifted = standalone_result(tmp_path / 'drifted', scoring, rewards,
-                                {**summary, 'gate': flipped})
-    (drifted / 'benchmark-summary.json').write_text(json.dumps(measured))
-    (drifted / 'gate-result.json').write_text(json.dumps(gate))
+                                {**summary, 'gate': flipped}, published=measured)
     [record] = audit_sol.collect_results(drifted, root=ROOT)
     assert failures(record) == ['gate_document_copies']
     assert details(record)['gate_document_copies'] == (
@@ -595,16 +579,15 @@ def test_rejects_a_published_gate_copy_edited_outside_its_accuracy(tmp_path):
     # One copy corroborates nothing on its own, and a non-scoring run publishes no
     # document a reviewer can hold the receipt to.
     single = harbor_result(tmp_path / 'single', scoring, rewards,
-                           {'performance': summary['performance']}, runtime)
-    (single / 'gate-result.json').write_text(json.dumps(gate))
+                           {'performance': summary['performance']}, runtime, gate_result=gate)
     [record] = audit_sol.collect_results(single, root=ROOT)
     assert statuses(record)['gate_document_copies'] == audit_sol.SKIPPED
     assert details(record)['gate_document_copies'] == (
         'gate-result.json is the only published copy recorded')
 
     failed = add_sol_score({'reward': 0.0, 'deploy_success': 0}, reference)
-    directory = harbor_result(tmp_path / 'failed', scoring, failed, {'gate': flipped}, runtime)
-    (directory / 'gate-result.json').write_text(json.dumps(gate))
+    directory = harbor_result(tmp_path / 'failed', scoring, failed, {'gate': flipped}, runtime,
+                              gate_result=gate)
     [record] = audit_sol.collect_results(directory, root=ROOT)
     assert statuses(record)['gate_document_copies'] == audit_sol.SKIPPED
     assert details(record)['gate_document_copies'] == 'result records a failed deployment'
@@ -613,7 +596,8 @@ def test_rejects_a_published_gate_copy_edited_outside_its_accuracy(tmp_path):
 
 def test_prices_an_inference_result_that_published_no_gate_result(tmp_path):
     scoring, reference, summary, rewards, runtime = complete_score_run(tmp_path, speedup=1.5)
-    directory = harbor_result(tmp_path / 'absent', scoring, rewards, summary, runtime)
+    directory = harbor_result(tmp_path / 'absent', scoring, rewards, summary, runtime,
+                              gate_result=None)
     [record] = audit_sol.collect_results(directory, root=ROOT)
     # The summary still publishes the gate object, so one copy corroborates the score.
     assert statuses(record)['gate_accuracy_evidence'] == audit_sol.OK
@@ -639,8 +623,8 @@ def test_prices_an_inference_result_that_published_no_gate_result(tmp_path):
     # A deployment failure publishes no accuracy; a gate document the driver left behind
     # before the run failed is diagnostic evidence, not a scored quantity.
     failed = add_sol_score({'reward': 0.0, 'deploy_success': 0}, reference)
-    directory = harbor_result(tmp_path / 'failed', scoring, failed, {}, runtime)
-    (directory / 'gate-result.json').write_text(json.dumps(summary['gate']))
+    directory = harbor_result(tmp_path / 'failed', scoring, failed, {}, runtime,
+                              gate_result=summary['gate'])
     [record] = audit_sol.collect_results(directory, root=ROOT)
     assert statuses(record)['gate_accuracy_evidence'] == audit_sol.SKIPPED
     assert details(record)['gate_accuracy_evidence'] == 'result records a failed deployment'
@@ -695,11 +679,8 @@ def test_rollout_gate_zeroes_the_recomputed_reward(tmp_path):
 def test_deployment_failure_scores_zero_without_a_measurement(tmp_path):
     scoring, reference, summary, _, runtime = complete_score_run(tmp_path)
     rewards = add_sol_score({'reward': 0.0, 'deploy_success': 0}, reference)
-    directory = tmp_path / 'jobs' / 'job' / LITE_TASK / 'trial-1' / 'verifier'
-    directory.mkdir(parents=True)
-    (directory / 'verifier-config.json').write_text(json.dumps(scoring))
-    (directory / 'reward.json').write_text(json.dumps(rewards))
-    (directory / 'runtime.json').write_text(json.dumps(runtime))
+    # A run that failed to deploy published neither a benchmark summary nor a gate document.
+    directory = harbor_result(tmp_path, scoring, rewards, None, runtime)
 
     [record] = audit_sol.collect_results(directory, root=ROOT)
     assert record['measured_throughput'] == 0.0
@@ -710,12 +691,8 @@ def test_deployment_failure_scores_zero_without_a_measurement(tmp_path):
 
 def test_resolves_the_task_from_a_harbor_trial_result_file(tmp_path):
     scoring, reference, summary, rewards, runtime = complete_score_run(tmp_path)
-    directory = tmp_path / 'job' / 'trial-1' / 'verifier'
-    directory.mkdir(parents=True)
-    (directory / 'verifier-config.json').write_text(json.dumps(scoring))
-    (directory / 'reward.json').write_text(json.dumps(rewards))
-    (directory / 'runtime.json').write_text(json.dumps(runtime))
-    (directory / 'benchmark-summary.json').write_text(json.dumps(summary))
+    directory = write_harbor_trial(tmp_path / 'job' / 'trial-1' / 'verifier',
+                                   scoring, rewards, summary, runtime)
     (directory.parent / 'result.json').write_text(
         json.dumps({'task_name': f'rsibench/{LITE_TASK}'}))
 
