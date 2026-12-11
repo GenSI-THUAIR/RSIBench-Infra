@@ -78,6 +78,29 @@ def test_changed_resources_require_recalibration_for_score_but_allow_calibrate(t
     assert json.loads((task/'tests/modal-scoring.json').read_text())['performance_baseline']['status']=='UNCALIBRATED'
 
 
+@pytest.mark.parametrize('disable,scored',[(False,True),('false',True),('off',True),(True,False)])
+def test_verifier_disable_is_read_the_way_harbor_reads_it(tmp_path,disable,scored):
+    """A snapshot is compiled for scoring exactly when Harbor will score the run.
+
+    Harbor parses verifier.disable through VerifierConfig, so 'false' and 'off' leave the verifier
+    enabled; reading the raw value as a truthy test downgraded those runs to a smoke snapshot with
+    no calibrated baseline requirement and no SOL reference, while Harbor still scored them.
+    """
+    job=config(mode='score')
+    job['verifier']['disable']=disable
+    assert JobConfig.model_validate({'verifier':{'disable':disable}}).verifier.disable==(not scored)
+    compiled=prepare_run(job,directory=tmp_path)
+    task=Path(compiled['tasks'][0]['path'])
+    scoring=json.loads((task/'tests/modal-scoring.json').read_text())
+    assert ('sol_reference' in scoring) is scored
+    assert ('sol_reference_sha256' in json.loads((task/'tests/runtime.json').read_text())) is scored
+
+
+def test_unparseable_verifier_disable_is_refused(tmp_path):
+    job=config()
+    job['verifier']['disable']='maybe'
+    with pytest.raises(ValueError,match='must be a boolean'):
+        prepare_run(job,directory=tmp_path)
 
 
 

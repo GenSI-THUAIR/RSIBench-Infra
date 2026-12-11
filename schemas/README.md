@@ -28,6 +28,22 @@ python -m schemas.sol_presets --hardware H200 --json
   the task directory, and no rewrite of `task.yaml`.
 - `schemas/run_config.py` materializes a temporary snapshot, so launching a run never mutates
   `tasks/<task>/`.
+- `verifier.disable` is resolved through Harbor's own `VerifierConfig`, because that is what grades
+  the run. The strings `false`, `no`, `0`, and `off` all leave the verifier enabled, so a plain
+  truthy test would have compiled an unscored smoke snapshot, without a calibrated baseline or a
+  SOL reference, for a run Harbor then scored. A value Harbor could not parse is refused at
+  compile time rather than at launch.
+- `schemas/training_run.py` compiles only a task whose contract declares the training curve, which
+  is the contract `TrainVerifier` grades. An inference task, a training kind the compiler does not
+  implement, a task path holding no `task.yaml`, and every mis-shaped run section are refused
+  before the snapshot directory exists, so a mistake leaves no half-built snapshot and never
+  surfaces as a message about a unit the task never declared.
+- A training caller owns the cluster-specific image, mounts, and credentials it injects through
+  `runtime.training.task_env` and `runtime.training.driver_env`; `task.yaml` owns everything the
+  verifier grades. A caller variable that collides with one the contract declares is refused
+  instead of replacing it. The compiled `sources.json` records both `task.yaml` digests, the
+  provider, the training kind, the resolved verifier state, and the injected key names, never the
+  values, which may carry credentials.
 - Every read-only Modal input group (`platforms.modal.model`, `platforms.modal.data`, and each
   `platforms.modal.extra_models` entry) is resolved at launch time into one runtime input with a
   pinned volume, a manifest verified against its recorded digest, and an absolute mount path. The

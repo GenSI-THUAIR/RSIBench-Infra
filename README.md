@@ -83,7 +83,9 @@ protocol (`verify/training/train_verifier.py`):
 Training runs are compiled via `schemas/training_run.py` and require an H20-capable cluster
 provider supplying the container image and asset mounts through `runtime.training.task_env` and
 `runtime.training.driver_env` (the Modal inference-lite provider does not host these H20 training
-tasks). See each task directory's `README.md` for full contracts, pinned revisions, and asset hashes.
+tasks). Those caller variables may not replace a variable `task.yaml` already declares, so the
+graded contract always stays with the task. See each task directory's `README.md` for full
+contracts, pinned revisions, and asset hashes.
 
 ## Leaderboard summary
 

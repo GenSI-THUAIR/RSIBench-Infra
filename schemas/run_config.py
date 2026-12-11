@@ -20,8 +20,9 @@ from harbor_envs.modal.local_mode import configure_local_job, local_allocations
 from verify.inference.baseline import baseline_conditions, check_baseline_policy
 from verify.inference.sol_score import reference_digest, validate_reference
 from verify.resources import evaluator_sha256
-from harbor.models.job.config import JobConfig
+from harbor.models.job.config import JobConfig, VerifierConfig
 from harbor.models.task.task import Task
+from pydantic import ValidationError
 
 ROOT = Path(__file__).resolve().parents[1]
 # Ordered so a compiled snapshot keeps the same allocation field order in every interpreter.
@@ -29,6 +30,21 @@ RESOURCE_KEYS = ('nodes', 'gpus', 'gpu_types', 'cpus', 'memory_mb', 'storage_mb'
 BACKENDS = {'harbor_envs.modal:ModalEnvironment': 'modal'}
 INPUT_GROUP_KEYS = {'model': {'repository', 'revision', 'volume', 'manifest', 'manifest_sha256'},
                     'data': {'volume', 'manifest', 'manifest_sha256'}}
+
+
+def verifier_disabled(verifier: dict) -> bool:
+    """Resolve verifier.disable exactly as Harbor resolves it when it runs the compiled snapshot.
+
+    Harbor parses the field through VerifierConfig, where the strings 'false', 'no', '0', and
+    'off' all mean an enabled verifier. Reading the raw value as a plain truthy test would compile
+    an unscored smoke snapshot for a run Harbor then scores, so both sides read the one model.
+    A value Harbor could not parse is refused here instead of at launch.
+    """
+    raw = verifier.get('disable', False)
+    try:
+        return VerifierConfig.model_validate({'disable': raw}).disable
+    except ValidationError as error:
+        raise ValueError(f'verifier.disable must be a boolean, got {raw!r}') from error
 
 
 def resources(base, override):
@@ -284,6 +300,7 @@ def prepare_run(config: dict, *, root: Path = ROOT, directory: Path | None = Non
         raise ValueError('Use explicit tasks paths in the run YAML; generated datasets are no longer configuration sources')
     if not config.get('tasks'):
         raise ValueError('Run YAML requires at least one task')
+    disabled = verifier_disabled(config.get('verifier', {}))
     # Resolve all configuration before invoking Harbor without implicit external settings.
     work = root/'.agents/workdir'
     work.mkdir(parents=True,exist_ok=True)
@@ -305,13 +322,13 @@ def prepare_run(config: dict, *, root: Path = ROOT, directory: Path | None = Non
         mode = config.get('verifier',{}).get('kwargs',{}).get('mode','score')
         if mode not in {'score','smoke','calibrate'}:
             raise ValueError(f'Unknown verification mode: {mode}')
-        if config.get('verifier',{}).get('disable'):
+        if disabled:
             mode = 'smoke'
         for relative, data in modal_files(source,cfg,overrides,mode,baseline_policy,evaluation_mode).items():
             target = destination/relative
             target.parent.mkdir(parents=True,exist_ok=True)
             target.write_bytes(data)
-        Task(destination,disable_verification=config.get('verifier',{}).get('disable',False))
+        Task(destination,disable_verification=disabled)
         manifest.append({'source':str(source),'task_yaml_sha256':sha((source/'task.yaml').read_bytes()),'compiled':str(destination)})
         entry['path'] = str(destination)
     (directory/'sources.json').write_text(json.dumps(manifest,indent=2)+'\n')

@@ -1,22 +1,25 @@
 """Compile Harbor training snapshots and verify pending rejection and environment isolation."""
+import json
 from pathlib import Path
 import shutil
 
 import pytest
 import yaml
 
+from harbor.models.job.config import JobConfig
 from harbor.models.task.task import Task
 from schemas.build import load_yaml
 from schemas.run_config import prepare_run
 
 ROOT = Path(__file__).resolve().parents[1]
+TASK = "tasks/train-mimo-7b-sft-fp8"
 
 
 def run_config():
     return {
         "agents": [{"name": "oracle"}],
         "environment": {"import_path": "external_provider:TrainingEnvironment"},
-        "tasks": [{"path": "tasks/train-mimo-7b-sft-fp8"}],
+        "tasks": [{"path": TASK}],
         "runtime": {"training": {
             "task_env": {"EXAMPLE_TRAIN_RUNTIME": "caller-provided"},
             "driver_env": {"EXAMPLE_DRIVER_RUNTIME": "caller-provided"},
@@ -24,19 +27,56 @@ def run_config():
     }
 
 
-def test_pending_scoring_rejected_before_runtime(tmp_path):
+def stage_task(tmp_path, edit=None):
+    """Copy the training task into a private root so a test may edit its contract."""
     root = tmp_path / "source"
-    source = root / "tasks/train-mimo-7b-sft-fp8"
-    shutil.copytree(ROOT / "tasks/train-mimo-7b-sft-fp8", source,
-                    ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
-    task = load_yaml(source / "task.yaml")
-    task["verifier"]["scoring"]["performance_baseline"] = {
-        "status": "pending_real_cluster_calibration", "steps_per_hour": None,
-        "unit": "step/hour", "higher_is_better": True,
-    }
-    (source / "task.yaml").write_text(yaml.safe_dump(task, sort_keys=False, allow_unicode=True))
+    source = root / TASK
+    shutil.copytree(ROOT / TASK, source, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+    if edit is not None:
+        task = load_yaml(source / "task.yaml")
+        edit(task)
+        (source / "task.yaml").write_text(yaml.safe_dump(task, sort_keys=False, allow_unicode=True))
+    return root
+
+
+def test_pending_scoring_rejected_before_runtime(tmp_path):
+    def pending(task):
+        task["verifier"]["scoring"]["performance_baseline"] = {
+            "status": "pending_real_cluster_calibration", "steps_per_hour": None,
+            "unit": "step/hour", "higher_is_better": True,
+        }
+
+    root = stage_task(tmp_path, pending)
     with pytest.raises(ValueError, match="cannot be scored"):
         prepare_run(run_config(), root=root, directory=tmp_path / "compiled")
+
+
+@pytest.mark.parametrize("disable", [False, "false", "no", "0", "off"])
+def test_enabled_verifier_spelled_as_a_string_still_blocks_a_pending_recipe(tmp_path, disable):
+    """A run Harbor will score must not compile through the relaxed calibration contract.
+
+    Harbor reads verifier.disable through VerifierConfig, so each of these spellings leaves the
+    verifier enabled; a plain truthy test would have admitted an uncalibrated recipe as scoreable.
+    """
+    def pending(task):
+        task["verifier"]["scoring"]["performance_baseline"] = {
+            "status": "pending_real_cluster_calibration", "steps_per_hour": None,
+            "unit": "step/hour", "higher_is_better": True,
+        }
+
+    root = stage_task(tmp_path, pending)
+    config = run_config()
+    config["verifier"] = {"disable": disable}
+    assert JobConfig.model_validate({"verifier": {"disable": disable}}).verifier.disable is False
+    with pytest.raises(ValueError, match="cannot be scored"):
+        prepare_run(config, root=root, directory=tmp_path / "compiled")
+
+
+def test_unparseable_verifier_disable_is_refused(tmp_path):
+    config = run_config()
+    config["verifier"] = {"disable": "maybe"}
+    with pytest.raises(ValueError, match="must be a boolean"):
+        prepare_run(config, directory=tmp_path)
 
 
 def test_development_snapshot_is_independent_and_preserves_hardware(tmp_path):
@@ -57,6 +97,89 @@ def test_development_snapshot_is_independent_and_preserves_hardware(tmp_path):
     assert (destination / "environment/launch.sh").read_bytes() == (source / "environment/launch.sh").read_bytes()
     assert (source / "task.yaml").read_bytes() == before
     assert load_yaml(destination / "task.yaml")["verifier"]["scoring"] == load_yaml(source / "task.yaml")["verifier"]["scoring"]
+    recorded = json.loads((tmp_path / "sources.json").read_text())
+    assert recorded["source"] == str(source)
+    assert recorded["compiled"] == str(destination)
+    assert recorded["training_kind"] == "sft"
+    assert recorded["verifier_disabled"] is True
+    # Key names identify what the caller supplied; a value may be a credential and is never recorded.
+    assert recorded["injected_env_keys"] == {"task_env": ["EXAMPLE_TRAIN_RUNTIME"],
+                                             "driver_env": ["EXAMPLE_DRIVER_RUNTIME"]}
+    assert "caller-provided" not in (tmp_path / "sources.json").read_text()
+    assert recorded["compiled_task_yaml_sha256"] != recorded["task_yaml_sha256"]
+
+
+def test_default_work_directory_stays_under_the_run_root(tmp_path):
+    """Without an explicit directory the snapshot lands beside the run, never in the task tree."""
+    root = stage_task(tmp_path)
+    source = root / TASK
+    before = sorted(path.relative_to(source) for path in source.rglob("*"))
+    result = prepare_run(run_config(), root=root)
+    destination = Path(result["tasks"][0]["path"])
+    work = root / "jobs/.compiled-training"
+    assert destination.parent.parent.parent == work
+    assert destination.parent.name == "tasks" and destination.name == source.name
+    assert destination.parent.parent.name.startswith("training-")
+    assert json.loads((destination.parent.parent / "sources.json").read_text())["verifier_disabled"] is False
+    assert sorted(path.relative_to(source) for path in source.rglob("*")) == before
+
+
+@pytest.mark.parametrize("section,key", [("environment", "task_env"),
+                                         ("verifier", "driver_env")])
+def test_caller_environment_cannot_replace_a_contract_variable(tmp_path, section, key):
+    """task.yaml owns every variable the verifier grades, so a collision is refused, not merged."""
+    def declare(task):
+        target = task["environment"] if section == "environment" else task["verifier"]["environment"]
+        target["env"] = {"EXAMPLE_CONTRACT_SETTING": "fixed-by-task"}
+
+    root = stage_task(tmp_path, declare)
+    config = run_config()
+    config["runtime"]["training"][key]["EXAMPLE_CONTRACT_SETTING"] = "caller-provided"
+    with pytest.raises(ValueError, match="may not replace variables task.yaml declares"):
+        prepare_run(config, root=root, directory=tmp_path / "compiled")
+    assert not (tmp_path / "compiled").exists()
+
+
+def test_inference_task_is_refused_by_the_training_route(tmp_path):
+    """The training route grades a curve, so an inference task is named instead of half-compiled."""
+    config = run_config()
+    config["tasks"] = [{"path": "tasks/infer-qwen3vl-32b"}]
+    with pytest.raises(ValueError, match="not a training.*curve"):
+        prepare_run(config, directory=tmp_path / "compiled")
+    assert not (tmp_path / "compiled").exists()
+
+
+def test_unsupported_training_kind_is_refused(tmp_path):
+    root = stage_task(tmp_path, lambda task: task["verifier"]["scoring"].update(training_kind="distillation"))
+    with pytest.raises(ValueError, match="only supports"):
+        prepare_run(run_config(), root=root, directory=tmp_path / "compiled")
+    assert not (tmp_path / "compiled").exists()
+
+
+@pytest.mark.parametrize("mutate,message", [
+    (lambda c: c["runtime"].update(resources={}), "only accepts the training section"),
+    (lambda c: c["runtime"].update(training="EXAMPLE_TRAIN_RUNTIME=caller-provided"), "task_env/driver_env"),
+    (lambda c: c["runtime"]["training"].update(launch_env={}), "task_env/driver_env"),
+    (lambda c: c["runtime"]["training"].update(task_env={"EXAMPLE_TRAIN_PORT": 8000}), "string mappings"),
+    (lambda c: c.update(environment="external_provider:TrainingEnvironment"), "environment section"),
+    (lambda c: c["environment"].update(import_path="TrainingEnvironment"), "provider import_path"),
+    (lambda c: c.update(tasks={"path": TASK}), "exactly one explicit task path"),
+    (lambda c: c["tasks"].append({"path": TASK}), "exactly one explicit task path"),
+    (lambda c: c["tasks"][0].update(name="training"), "exactly one explicit task path"),
+    (lambda c: c.update(datasets=["rsibench-infra"]), "exactly one explicit task path"),
+    (lambda c: c.update(concurrent_trials=2), "Unknown training run fields"),
+    (lambda c: c.update(verifier="disable"), "must be a mapping"),
+    (lambda c: c.update(verifier={"import_path": "verify.inference.verifier:Verifier"}), "without inference mode"),
+    (lambda c: c.update(verifier={"kwargs": {"mode": "smoke"}}), "without inference mode"),
+    (lambda c: c["tasks"][0].update(path="docs"), "No task.yaml"),
+])
+def test_malformed_training_configuration_is_refused_by_name(tmp_path, mutate, message):
+    """Every rejected run configuration reports what is wrong and materializes nothing."""
+    config = run_config()
+    mutate(config)
+    with pytest.raises(ValueError, match=message):
+        prepare_run(config, directory=tmp_path / "compiled")
+    assert not (tmp_path / "compiled").exists()
 
 
 @pytest.mark.parametrize("field,value", [("override_gpus", 1), ("override_cpus", 2)])
