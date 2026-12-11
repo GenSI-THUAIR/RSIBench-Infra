@@ -38,6 +38,17 @@ python -m schemas.sol_presets --hardware H200 --json
   declared. A mapping keyed by paths belongs under `verifier.scoring`, which is emitted as JSON.
 - The instruction template is authoritative for all agent-facing wording, including the
   contamination canary. Change the template and recompile; never patch a generated `instruction.md`.
+- A task declares at most one of the dedicated performance protocols (`agentic_rollout`,
+  `video_benchmark`, `action_benchmark`, `realtime_video_benchmark`, `tts_benchmark`); a task that
+  declares none is measured by `bench_serving`. Each protocol renders its own success criteria and
+  its own final-reward definition, so a second declaration is refused instead of publishing two
+  contradictory rewards in one instruction.
+- `bench_serving.extra_args` is indexed by option name, because the replay trace file and its
+  slowdown factor, the context budget, the prompt protocol that budget selects, and the image
+  geometry are all published into the instruction out of that list.
+  `--option value`, `--option=value`, and a valueless boolean flag are all read; a token that is
+  not an option name is refused, so a mis-shaped list cannot shift a value onto the wrong option.
+  Arrival scheduling stays out of that list and comes from `bench_serving.arrival_mode`.
 - Workload identity, model precision, correctness thresholds, and the baseline denominator come
   from `task.yaml`. The compiler validates them and refuses a `score` run without a `CALIBRATED`
   baseline.

@@ -9,6 +9,7 @@ registers only the ``round2`` filter beyond Jinja built-ins.
 from __future__ import annotations
 
 import json
+import re
 import shlex
 from pathlib import Path
 from typing import Any
@@ -140,6 +141,25 @@ def build_context(cfg: dict[str, Any]) -> dict[str, Any]:
     has_action = vc.get("action_benchmark") is not None
     has_realtime = vc.get("realtime_video_benchmark") is not None
     has_tts = vc.get("tts_benchmark") is not None
+    # Each performance protocol renders its own success criteria and its own final-reward
+    # definition, so two declared protocols would publish two contradictory definitions in one
+    # instruction. Exactly one protocol owns the measured denominator.
+    declared = [
+        name
+        for name, present in (
+            ("agentic_rollout", has_rollout),
+            ("video_benchmark", has_video),
+            ("action_benchmark", has_action),
+            ("realtime_video_benchmark", has_realtime),
+            ("tts_benchmark", has_tts),
+        )
+        if present
+    ]
+    if len(declared) > 1:
+        raise ValueError(
+            "verifier.scoring declares more than one performance protocol: "
+            + ", ".join(declared)
+        )
     bench = vc.get("bench_serving") or {}
     perf_is_window = "window_duration_sec" in bench
     arrival_mode = bench.get("arrival_mode", "trace")
@@ -554,8 +574,38 @@ def _gate_data_label(kind: str) -> str:
     }[kind]
 
 
+# An option name carries one or two leading dashes followed by a letter, so a negative numeric
+# value such as "-1.0" reads as a value rather than as the next option.
+_OPTION_NAME = re.compile(r"-{1,2}[A-Za-z][\w-]*\Z")
+
+
 def _pairs(args: list[Any]) -> dict[str, str]:
-    return {str(args[i]): str(args[i + 1]) for i in range(0, len(args) - 1, 2)}
+    """Index ``bench_serving.extra_args`` by option name.
+
+    The rendered instruction publishes the replay trace path, the context budget, the prompt
+    protocol that budget selects, and the image geometry out of this list, so a shape this
+    function cannot read unambiguously is refused at compile time instead of silently shifting
+    every later option onto the wrong value. Both ``--option value`` and ``--option=value`` are
+    accepted, and a boolean flag consumes no value.
+    """
+    tokens = [str(arg) for arg in args]
+    options: dict[str, str] = {}
+    index = 0
+    while index < len(tokens):
+        name, separator, inline = tokens[index].partition("=")
+        if not _OPTION_NAME.match(name):
+            raise ValueError(
+                f"bench_serving.extra_args[{index}] is not an option name: {tokens[index]!r}"
+            )
+        if separator:
+            options[name] = inline
+        elif index + 1 < len(tokens) and not _OPTION_NAME.match(
+            tokens[index + 1].partition("=")[0]
+        ):
+            options[name] = tokens[index + 1]
+            index += 1
+        index += 1
+    return options
 
 
 def _trim_float(value: Any) -> str:
