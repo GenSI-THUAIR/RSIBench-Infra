@@ -191,6 +191,42 @@ def _curve_gate_checks(gate: dict, recorded: dict,
     return passed, checks
 
 
+def _gate_accuracy_evidence(accuracy: float | None, recorded: dict,
+                            gate_result: object) -> dict:
+    """Reconcile the gate document an inference benchmark published with the scored accuracy.
+
+    Every inference gate writes its summary to `gate-result.json` beside `reward.json`,
+    and the `gate` block of `benchmark-summary.json` is that same object, so the accuracy
+    the reward record was derived from always has an independent published copy. The
+    verifier only reconciles the two for the video gate, so without this check a receipt
+    whose accuracy was edited in one file but not the other audits clean.
+    """
+    name = 'gate_accuracy_evidence'
+    if gate_result is None:
+        return _check(name, SKIPPED, 'no gate result recorded with this result')
+    if recorded.get('deploy_success') == 0:
+        # A deployment failure publishes no accuracy, and the benchmark driver may have
+        # left a gate document behind before the run failed; that is diagnostic evidence
+        # of a non-scoring run, not a quantity the receipt claims.
+        return _check(name, SKIPPED, 'result records a failed deployment')
+    if not isinstance(gate_result, dict):
+        return _check(name, FAILED, 'gate result is not a JSON object')
+    published = gate_result.get('accuracy')
+    if published is None:
+        return _check(name, FAILED, 'gate result publishes no accuracy to reconcile')
+    if (isinstance(published, bool) or not isinstance(published, (int, float))
+            or not math.isfinite(published)):
+        return _check(name, FAILED,
+                      f'gate result accuracy {published!r} is not a finite number')
+    if accuracy is None:
+        return _check(name, FAILED, f'gate result records accuracy {published} but the '
+                                    'result published none')
+    if _close(published, accuracy):
+        return _check(name, OK, f'gate result accuracy {published} matches the scored accuracy')
+    return _check(name, FAILED,
+                  f'gate result accuracy {published} vs scored accuracy {accuracy}')
+
+
 def audit(task_id: str, throughput: float, *, hardware: str | None = None, root: Path = ROOT,
           accuracy: float | None = None, scoring: dict | None = None,
           rewards: dict | None = None, runtime: dict | None = None,
@@ -250,8 +286,9 @@ def audit(task_id: str, throughput: float, *, hardware: str | None = None, root:
     gate = gate_spec(frozen)
     recorded = rewards or {}
     if gate['comparison'] == 'curve':
-        # Only a curve gate publishes an `rl-gate-result` document; the inference gates
-        # write a same-named file holding their measured accuracy instead.
+        # Only a curve gate publishes an `rl-gate-result` document. The inference gates
+        # write a same-named file holding their measured accuracy, which the scalar
+        # branch below reconciles against the accuracy that was scored.
         gate_passed, curve_checks = _curve_gate_checks(gate, recorded, gate_result)
         checks.extend(curve_checks)
     else:
@@ -276,6 +313,7 @@ def audit(task_id: str, throughput: float, *, hardware: str | None = None, root:
                                  f"recomputed {'pass' if gate_passed else 'fail'} vs recorded "
                                  f"accuracy_within_tolerance={recorded['accuracy_within_tolerance']} "
                                  f'for {threshold}'))
+        checks.append(_gate_accuracy_evidence(accuracy, recorded, gate_result))
 
     # Tasks that configure an agentic rollout also zero the reward when too few
     # episodes are solved; recompute that verdict from the recorded episode counts.

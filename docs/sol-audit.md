@@ -65,6 +65,7 @@ number must not silently replace that evidence for every audited directory.
 | `baseline_direction` | A task contract baseline is not `higher_is_better` | A published preset supplies the baseline |
 | `correctness_gate` | The recomputed verdict contradicts the recorded `accuracy_within_tolerance`, or a training result's recorded verdict contradicts its gate result or is not scorable | Neither a gate accuracy nor a training gate result is available |
 | `gate_failure_count` | A training result's recorded failure count differs from the one its gate result names, or a failing verdict names no failure at all | The task has a scalar gate, or the result records no gate result |
+| `gate_accuracy_evidence` | The accuracy in an inference result's `gate-result.json` differs from the scored accuracy, the file names no usable accuracy, or it records one the receipt never published | The task gates a curve, the result records no gate result, or it records a failed deployment |
 | `rollout_gate` | The recorded rollout verdict contradicts the solved-episode counts | The task configures no agentic rollout |
 | `sol_reference_identity` | The run's frozen SOL reference differs from the current repository preset | The result carries no frozen reference |
 | `sol_reference_sha256` | The frozen reference disagrees with the digest in `runtime.json` | The result carries no runtime snapshot |
@@ -84,6 +85,15 @@ gate zeroed the published reward, so a vetoed run is still reproducible.
 When no gate accuracy is available, the tool reports `assumed pass` and prices
 the throughput as if the correctness gate had passed. That is a pricing
 convenience, not a verdict: a formal score requires the recorded gate outcome.
+
+The scored accuracy has an independent published copy. Every inference gate
+writes its summary to `gate-result.json`, the `gate` block of
+`benchmark-summary.json` is that same object, and `gate_accuracy` in the reward
+record is derived from it, so `gate_accuracy_evidence` reconciles the gate
+document with the accuracy the audit priced. A receipt edited in one file but not
+the other is a failure. The check compares only the accuracy: the reference gates
+(video, action, realtime video) and the C1 speech gate publish further fields
+such as per-case verdicts and WER, which the audit does not recompute.
 
 The two training tasks gate a replayed optimizer curve, which the audit cannot
 replay. It reconciles the receipt instead: the train verifier writes the gate
@@ -148,9 +158,9 @@ gate converts a WER limit into the same pass/fail accuracy.
 ## Reviewing a submission
 
 1. Obtain the complete result directory: `config.json`, `result.json`, per-trial
-   `lock.json`, and the verifier's `reward.json`, `verifier-config.json`,
-   `runtime.json`, and `benchmark-summary.json` — or, on the training route,
-   `gate-result.json` instead of the last two.
+   `lock.json`, and the verifier's `reward.json`, `verifier-config.json`, and
+   `gate-result.json`, plus the `runtime.json` and `benchmark-summary.json` that
+   only the inference route records.
 2. Confirm the repository checkout matches the submitted commit, then run
    `python -m schemas.build --check tasks/*/` so the generated task snapshots
    agree with the authoritative `task.yaml`.

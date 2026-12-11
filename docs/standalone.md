@@ -353,6 +353,7 @@ Rank 0 writes to the output directory:
 | `reward.json` | Numeric scores only: `reward`, `deploy_success`, `performance_score`, `gate_accuracy`, `output_throughput`, latency percentiles, and `sol_score` when a SOL reference is bundled |
 | `eval-summary.json` | The same rewards plus mode, `grm_status`, asset receipts, and the benchmark summary |
 | `benchmark-summary.json` | Raw gate and performance measurements from the trusted benchmark driver |
+| `gate-result.json` | The gate document the driver published, which the audit reconciles against the scored accuracy |
 | `verifier-config.json` | The scoring contract actually applied, including smoke overrides |
 | `inputs.json` | Model and data verification receipts |
 | `rank-0.log`, `rank-0.rc`, `oci-layer-rank-0.json`, `clean-benchmark.log` | Service and submission diagnostics |

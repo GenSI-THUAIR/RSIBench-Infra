@@ -91,7 +91,7 @@ body:
         Harbor Hub job link or a downloadable archive of the complete job directory, including
         `config.json`, `result.json`, per-trial `lock.json`, `verifier/reward.json`,
         `verifier/verifier-config.json`, `verifier/runtime.json`, `verifier/benchmark-summary.json`,
-        `artifacts/submit_oci.tar.gz`, and the agent trajectories.
+        `verifier/gate-result.json`, `artifacts/submit_oci.tar.gz`, and the agent trajectories.
     validations:
       required: true
   - type: textarea
