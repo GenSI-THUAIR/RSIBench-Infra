@@ -38,6 +38,16 @@ python -m schemas.sol_presets --hardware H200 --json
   plan could honour only by dropping one of them.
 - The compiled allocation keeps a fixed field order, so one run configuration and `task.yaml`
   compile to the same snapshot bytes in any interpreter.
+- `schemas/modal_recipe.py` renders one Dockerfile that builds both the agent sandbox and the
+  trusted verifier image, pinned by `dockerfile_sha256`. The base image reference and the engine
+  repository land verbatim in `FROM` and `ENV`, so each must be a single registry reference or
+  absolute container path: a value carrying whitespace, quoting, a shell metacharacter, or a `$`
+  the image builder would substitute is refused rather than reshaping a directive of an image the
+  verifier trusts. An `entrypoint` override must be a list of strings, where the empty list is a
+  deliberate reset of an inherited engine entrypoint.
+- A resolved mount is an absolute path for both shared asset groups, including the defaults taken
+  from the scoring model path and the shared data mount. The standalone bundle manifest and the
+  Harbor Hub `task-meta.json` publish that path as the asset location without re-checking it.
 - `--check` writes nothing and fails when an artifact the contract would generate is missing, when
   `task.toml` or `tests/verifier-config.json` differs from `task.yaml` in meaning, or when
   `instruction.md` differs from the rendered template by a single byte. A path that holds no
