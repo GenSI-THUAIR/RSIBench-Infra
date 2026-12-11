@@ -3,6 +3,8 @@
 Args: optional --output tar.gz path (scan-only when omitted).
 Example: python scripts/release/export_source.py --output /tmp/rsibench-infra.tar.gz
 Includes only tracked regular files from the Git index and rejects symlinks, credentials, or private paths.
+The scan reports every file it can read, so one unreadable archive never hides the rest of the report.
+The archive is byte-reproducible: entry order, permissions, ownership, and timestamps come from the index, not the checkout.
 Automated scanning complements, rather than replaces, manual review of new files and binaries.
 """
 from __future__ import annotations
@@ -14,6 +16,7 @@ from pathlib import Path, PurePosixPath
 import re
 import subprocess
 import tarfile
+import zlib
 
 ROOT = Path(__file__).resolve().parents[2]
 EXCLUDED = {'.git', '.agents', '.venv', '.env', '.modal.toml', '__pycache__',
@@ -46,25 +49,47 @@ def findings(name: str, data: bytes) -> list[str]:
     if name.endswith(('.json.gz', '.jsonl.gz', '.txt.gz')):
         try:
             result.extend(findings(f'{name}!decompressed', gzip.decompress(data)))
-        except (OSError, EOFError):
+        except (OSError, EOFError, zlib.error):
             result.append(f'{name}: invalid gzip stream')
     elif name.endswith(('.tar.gz', '.tgz', '.tar')):
-        with tarfile.open(fileobj=io.BytesIO(data)) as archive:
-            for member in archive.getmembers():
-                if member.isfile():
-                    if member.size > 16 * 1024 * 1024:
-                        result.append(f'{name}: oversized nested archive member requires review')
-                    else:
-                        result.extend(findings(f'{name}!{member.name}', archive.extractfile(member).read()))
+        try:
+            with tarfile.open(fileobj=io.BytesIO(data)) as archive:
+                for member in archive.getmembers():
+                    if member.isfile():
+                        if member.size > 16 * 1024 * 1024:
+                            result.append(f'{name}: oversized nested archive member requires review')
+                        else:
+                            result.extend(findings(f'{name}!{member.name}', archive.extractfile(member).read()))
+        except (tarfile.TarError, OSError, EOFError, zlib.error) as exc:
+            # Keep the findings already collected: a corrupt archive is one more problem to review,
+            # not a reason to abort the release scan and hide every other blocker in the checkout.
+            # A damaged member deep in the stream surfaces only once reading reaches it, as a bare
+            # zlib 'error', so name every cause by its module to keep the report worth reading.
+            kind = type(exc)
+            label = kind.__name__ if kind.__module__ == 'builtins' else f'{kind.__module__}.{kind.__name__}'
+            result.append(f'{name}: unreadable archive stream ({label})')
     return result
 
 
-def source_files(root: Path = ROOT) -> list[Path]:
-    entries = subprocess.check_output(['git', 'ls-files', '-z'], cwd=root).decode().split('\0')
+def index_entries(root: Path = ROOT) -> list[tuple[str, int]]:
+    """Return indexed (path, index mode) pairs ordered by path, refusing an unmerged index."""
+    records = subprocess.check_output(['git', 'ls-files', '--stage', '-z'], cwd=root).decode().split('\0')
+    entries = {}
+    for record in filter(None, records):
+        meta, name = record.split('\t', 1)
+        mode, _, stage = meta.split()
+        if stage != '0':
+            raise ValueError(f'Source export refuses unmerged index entry: {name}')
+        entries[name] = int(mode, 8)
+    return sorted(entries.items())
+
+
+def source_files(root: Path = ROOT) -> list[tuple[Path, int]]:
+    """Return indexed ordinary files paired with the archive permissions their index mode implies."""
     files = []
-    for name in sorted(set(entries) - {''}):
+    for name, index_mode in index_entries(root):
         path = root / name
-        if path.is_symlink():
+        if index_mode == 0o120000 or path.is_symlink():
             raise ValueError(f'Source export refuses symlink: {name}')
         if not path.exists():
             continue
@@ -72,7 +97,7 @@ def source_files(root: Path = ROOT) -> list[Path]:
             raise ValueError(f'Private/runtime path tracked: {name}')
         if not path.is_file():
             raise ValueError(f'Source export requires ordinary files: {name}')
-        files.append(path)
+        files.append((path, 0o755 if index_mode & 0o111 else 0o644))
     if not files:
         raise ValueError('No indexed source files')
     return files
@@ -80,21 +105,23 @@ def source_files(root: Path = ROOT) -> list[Path]:
 
 def export(output: Path | None = None, *, root: Path = ROOT) -> int:
     files = source_files(root)
-    problems = [item for path in files for item in findings(str(path.relative_to(root)), path.read_bytes())]
+    problems = [item for path, _ in files for item in findings(str(path.relative_to(root)), path.read_bytes())]
     if problems:
         raise ValueError('Release scan failed:\n' + '\n'.join(problems))
     if output is not None:
         if output.exists():
             raise FileExistsError(output)
         output.parent.mkdir(parents=True, exist_ok=True)
-        with tarfile.open(output, 'w:gz') as archive:
-            for path in files:
-                entry = archive.gettarinfo(str(path), arcname=f'rsibench-lite/{path.relative_to(root)}')
-                entry.uid = entry.gid = 0
-                entry.uname = entry.gname = ''
-                entry.mtime = 0
-                with path.open('rb') as stream:
-                    archive.addfile(entry, stream)
+        # Zero the gzip timestamp and name fields and take permissions from the index, so the same
+        # index exports the same bytes from any checkout, output path, umask, or clock.
+        with output.open('wb') as raw, gzip.GzipFile(filename='', mode='wb', fileobj=raw, mtime=0) as compressed:
+            with tarfile.open(fileobj=compressed, mode='w') as archive:
+                for path, mode in files:
+                    entry = tarfile.TarInfo(f'rsibench-lite/{path.relative_to(root)}')
+                    entry.size = path.stat().st_size
+                    entry.mode = mode
+                    with path.open('rb') as stream:
+                        archive.addfile(entry, stream)
     return len(files)
 
 
