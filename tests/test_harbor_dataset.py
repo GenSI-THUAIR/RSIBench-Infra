@@ -10,7 +10,8 @@ import tomllib
 
 import pytest
 import yaml
-from harbor.models.task.config import TaskConfig
+from harbor.models.task.config import PackageInfo, TaskConfig
+from pydantic import ValidationError
 from schemas.build import _materialize, load_yaml
 from schemas.modal_recipe import DEFAULT_DATA_MOUNT, input_mounts
 from schemas.sol_presets import sol_reference
@@ -23,11 +24,15 @@ from scripts.release.build_harbor_dataset import (
     _agent_dockerfile,
     _verifier_dockerfile,
     _write_task_toml,
+    build_dataset,
     build_task_package,
     check_hub_support,
     dataset_readme,
     main,
+    package_name,
     prebuilt_bases,
+    release_name,
+    release_version,
     stage_task_data,
     task_release_summary,
 )
@@ -374,6 +379,122 @@ def test_a_base_reference_reaches_the_from_line_only_intact(render):
         render("task-image:v1", "/opt/engine", False, prebuilt_base="ghcr.io/base:v1\nUSER agent")
 
 
+def test_release_names_resolve_the_published_dataset_and_its_packages():
+    assert release_name("dataset name", "rsibench-infra/rsibench-infra-lite") == (
+        "rsibench-infra/rsibench-infra-lite"
+    )
+    for task_id in DEFAULT_TASKS:
+        published = f"rsibench-infra/lite-{task_id}"
+        assert package_name(org="rsibench-infra", prefix="lite-", task_id=task_id) == published
+        # The published names are also what the release guide documents as the Harbor packages.
+        assert f"`{published}`" in (ROOT / "datasets/rsibench-open-lite/README.md").read_text()
+    assert release_version("1.1.0") == "1.1.0"
+
+
+@pytest.mark.parametrize(
+    "org,prefix",
+    [
+        (ORG, "../escaped-"),
+        (ORG, "lite/sub-"),
+        (ORG, "demo -"),
+        (ORG, ".hidden-"),
+        (ORG, "demo..-"),
+        ("", PREFIX),
+        ("../escaped", PREFIX),
+        ("demo org", PREFIX),
+        (".demo", PREFIX),
+    ],
+)
+def test_a_package_name_harbor_could_not_publish_is_rejected(org, prefix):
+    with pytest.raises(ValueError, match="package name .--org with --prefix."):
+        package_name(org=org, prefix=prefix, task_id=LITE_TASK)
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        f"{ORG}/{PREFIX}{LITE_TASK}",
+        "rsibench-infra/rsibench-infra-lite",
+        "a/b",
+        f"{ORG}/../escaped-{LITE_TASK}",
+        f"{ORG}/lite/sub-{LITE_TASK}",
+        f"{ORG}/demo -{LITE_TASK}",
+        f"{ORG}/.hidden-{LITE_TASK}",
+        f"{ORG}/demo..-{LITE_TASK}",
+        f"/{PREFIX}{LITE_TASK}",
+        f"demo org/{PREFIX}{LITE_TASK}",
+        f".demo/{PREFIX}{LITE_TASK}",
+        f"{ORG}/{PREFIX}{LITE_TASK}\nname = 'other/package'",
+        ORG,
+        "",
+    ],
+)
+def test_an_early_name_rejection_matches_what_the_task_toml_validator_would_refuse(name):
+    """The pre-flight must not drift from the rule Harbor applies when task.toml is written."""
+    try:
+        release_name("package name", name)
+    except ValueError:
+        rejected_early = True
+    else:
+        rejected_early = False
+    try:
+        PackageInfo(name=name)
+    except ValidationError:
+        rejected_by_harbor = True
+    else:
+        rejected_by_harbor = False
+    assert rejected_early == rejected_by_harbor
+
+
+def test_an_escaping_prefix_is_rejected_before_any_package_directory_exists(tmp_path, monkeypatch):
+    """`dest_dir / f"{prefix}{task_id}"` left a staged package outside --output on a bad prefix."""
+    data_root, _ = stage_placeholder_data(LITE_TASK, tmp_path, monkeypatch)
+    dest = tmp_path / "out"
+
+    with pytest.raises(ValueError, match="package name .--org with --prefix."):
+        build_task_package(
+            LITE_TASK,
+            data_root=data_root,
+            dest_dir=dest,
+            org=ORG,
+            dataset=DATASET,
+            prefix="../escaped-",
+        )
+
+    assert not dest.exists(), "a rejected name must leave no package directory behind"
+    assert [path.name for path in tmp_path.iterdir()] == ["data-root"], (
+        "a rejected name must write nothing beside --output either"
+    )
+
+
+@pytest.mark.parametrize(
+    "overrides,message",
+    [
+        ({"prefix": "../escaped-"}, "package name"),
+        ({"prefix": "demo lite-"}, "package name"),
+        ({"dataset": "demo/lite"}, "dataset name"),
+        ({"dataset": ""}, "dataset name"),
+        ({"org": "demo org"}, "dataset name"),
+        ({"version": ""}, "dataset version"),
+    ],
+)
+def test_a_release_name_is_rejected_before_the_dataset_directory_exists(tmp_path, overrides, message):
+    """Both names were validated by the models that write them, after the packages were staged."""
+    output = tmp_path / "dataset"
+    arguments = dict(
+        data_root=tmp_path / "data-root",
+        output_dir=output,
+        org=ORG,
+        dataset=DATASET,
+        prefix=PREFIX,
+        version="9.9.9",
+    )
+
+    with pytest.raises(ValueError, match=message):
+        build_dataset(**{**arguments, **overrides})
+    assert not output.exists()
+
+
 def test_cli_builds_one_dataset_directory_from_the_validated_bases(tmp_path, monkeypatch, capsys):
     # One published task keeps the staged data small; the route is the same for the full selection.
     monkeypatch.setattr(build_harbor_dataset, "DEFAULT_TASKS", (LITE_TASK,))
@@ -432,6 +553,26 @@ def test_cli_rejects_a_prebuilt_manifest_before_writing_a_package(tmp_path, caps
     captured = capsys.readouterr()
     assert captured.err.startswith("error: ") and str(absent) in captured.err
     assert not output.exists()
+
+
+def test_cli_rejects_an_escaping_prefix_before_it_writes_anything(tmp_path, capsys):
+    output = tmp_path / "nested" / "dataset"
+    argv = ["--data-root", str(tmp_path / "data-root"), "--output", str(output)]
+
+    assert main([*argv, "--prefix", "../escaped-"]) == 2
+    captured = capsys.readouterr()
+    assert captured.err.startswith("error: package name (--org with --prefix) must be")
+    assert "Traceback" not in captured.err and captured.out == ""
+    assert not output.parent.exists(), "a rejected prefix must leave no dataset directory behind"
+    assert list(tmp_path.iterdir()) == [], "and nothing outside --output either"
+
+    assert main([*argv, "--dataset", "demo/lite"]) == 2
+    assert capsys.readouterr().err.startswith("error: dataset name (--org with --dataset) must be")
+    assert list(tmp_path.iterdir()) == []
+
+    assert main([*argv, "--version", ""]) == 2
+    assert capsys.readouterr().err.startswith("error: dataset version (--version) must be")
+    assert list(tmp_path.iterdir()) == []
 
 
 def test_a_missing_staged_data_file_names_the_task_it_came_from(tmp_path, monkeypatch):

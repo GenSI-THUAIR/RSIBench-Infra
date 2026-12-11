@@ -42,6 +42,12 @@ Every prebuilt entry must name a published task and carry a plain registry refer
 absent reference, or a reference the `FROM` directive could not take verbatim stops the build
 instead of quietly falling back to a source build.
 
+The dataset name (`--org` with `--dataset`), every package name (`--org` with `--prefix`), and the
+version are resolved before the output directory is created. A name Harbor could not publish - one
+that is not `org/name` of alphanumeric characters, hyphens, underscores, and dots, such as a prefix
+carrying `/` or `..` - therefore costs no staged package: a package name is also the directory the
+package is written to, so the build never creates one outside `--output`.
+
 The output directory contains `dataset.toml`, a generated `README.md`, and one self-contained
 directory per package with `task.toml`, `instruction.md`, `environment/`, `steps/`, `solution/`,
 and the verifier `tests/` tree. Building twice from the same checkout and the same staged data

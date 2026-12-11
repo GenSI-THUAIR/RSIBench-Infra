@@ -13,7 +13,9 @@ Arguments:
                          plain registry reference, so a typo cannot publish a source-built package
 
 Every published number is derived from the task contract, so recalibrating a task only requires
-rebuilding. See datasets/rsibench-open-lite/README.md for the release procedure.
+rebuilding. Every name the operator supplies is resolved before --output is created, so a name
+Harbor Hub could not publish never costs a staged package. See
+datasets/rsibench-open-lite/README.md for the release procedure.
 """
 from __future__ import annotations
 
@@ -137,6 +139,36 @@ def _sha256_file(path: Path) -> str:
         for chunk in iter(lambda: f.read(4 * 1024 * 1024), b""):
             h.update(chunk)
     return h.hexdigest()
+
+
+def release_name(label: str, name: str) -> str:
+    """Reject a release name Harbor Hub could not publish, before anything is written under it.
+
+    The dataset name and every package name are composed from operator input (`--org`, `--dataset`,
+    `--prefix`), and a package name is also the directory the package is written to. Harbor's own
+    `org/name` rule decides what can be published, so it is reused here rather than restated: a
+    prefix carrying `/` or `..`, a leading dot, or whitespace is named by the flag that produced it
+    instead of surfacing from `TaskConfig` validation once the package directory already holds the
+    frozen evaluation data - or, on a rebuild, once a tree outside `--output` was removed.
+    """
+    if not DatasetInfo.is_valid_name_format(name):
+        raise ValueError(
+            f"{label} must be a Harbor 'org/name' reference of alphanumeric characters, hyphens, "
+            f"underscores, and dots, and may neither start with a dot nor contain '..': {name!r}"
+        )
+    return name
+
+
+def package_name(*, org: str, prefix: str, task_id: str) -> str:
+    """Compose the published Harbor Hub package name of one task and validate it as a release name."""
+    return release_name("package name (--org with --prefix)", f"{org}/{prefix}{task_id}")
+
+
+def release_version(version: str) -> str:
+    """Reject an empty dataset version, which the manifest refuses only after every package is built."""
+    if not version:
+        raise ValueError("dataset version (--version) must be a nonempty string")
+    return version
 
 
 def check_hub_support(task_id: str, cfg: dict) -> None:
@@ -385,6 +417,11 @@ def build_task_package(
     prefix: str,
     prebuilt_base: str | None = None,
 ) -> dict:
+    # The package name is pure operator input and decides where the package is written, so it is
+    # resolved before the first contract read. Harbor's rule leaves exactly one `/` and forbids
+    # `..`, which is what keeps the package directory below inside dest_dir.
+    pkg_name = package_name(org=org, prefix=prefix, task_id=task_id)
+    pkg_short = pkg_name.split("/", 1)[1]
     summary = task_release_summary(task_id)
     source = ROOT / "tasks" / task_id
     cfg = load_yaml(source / "task.yaml")
@@ -419,8 +456,6 @@ def build_task_package(
     driver_env = modal_driver_env(backend_kind)
     env_vars = {**modal_network_env(), **driver_env}
 
-    pkg_short = f"{prefix}{task_id}"
-    pkg_name = f"{org}/{pkg_short}"
     task_out = dest_dir / pkg_short
     if task_out.exists():
         shutil.rmtree(task_out)
@@ -623,6 +658,13 @@ def build_dataset(
     prebuilt_images: dict[str, str] | None = None,
 ) -> DatasetManifest:
     prebuilt_images = prebuilt_bases(prebuilt_images or {})
+    # Resolve every published name first: the dataset name is validated only when dataset.toml is
+    # written, after the last package, and a package name only when its task.toml is written, after
+    # that package already carries the frozen evaluation data.
+    dataset_name = release_name("dataset name (--org with --dataset)", f"{org}/{dataset}")
+    version = release_version(version)
+    for task_id in DEFAULT_TASKS:
+        package_name(org=org, prefix=prefix, task_id=task_id)
     output_dir.mkdir(parents=True, exist_ok=True)
     receipts = [
         build_task_package(
@@ -642,7 +684,7 @@ def build_dataset(
 
     manifest = DatasetManifest(
         dataset=DatasetInfo(
-            name=f"{org}/{dataset}",
+            name=dataset_name,
             version=version,
             description="RSIBench-Infra (Lite): five self-contained single-H200 inference optimization tasks (SGLang, vLLM, vLLM-Omni) runnable out of the box via Harbor.",
             authors=[Author(name="RSIBench Contributors")],
