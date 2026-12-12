@@ -14,6 +14,13 @@ up as a row that no longer describes the run. A label the opening function takes
 reported as one that module cannot name, because the receipt carries whatever a caller passed, and
 the calls reaching such a helper are what a guide is then held at.
 
+What one phase sits inside is read the same way, by walking the calls an entry point makes: a route
+opens a phase around a call and the next one two functions deeper, so the chain a label hangs from
+is held against that walk rather than against the nesting of any one body. The refusals of that
+reading are held here as well, since each is a chain no row could state - a phase reached under two
+different chains, one opened outside a `with` statement, one named by a caller - and so are the two
+spellings a row states its own nesting in.
+
 A table that covers a module completely is read the other way round as well, so the raised side is
 read per `raise` statement rather than per literal: what a row has to cover is a rejection, and the
 exception each one builds is what separates a failure an operator reads from an invariant about the
@@ -35,6 +42,7 @@ from tests.guide_tables import (
     coverage,
     dispatched_names,
     imported_names,
+    nesting,
     phases,
     raised_texts,
     reachable_rejections,
@@ -809,3 +817,148 @@ def test_a_phase_given_two_rows_of_its_own_is_refused(tmp_path):
 
     with pytest.raises(AssertionError, match="two rows of its own"):
         Guide(str(guide)).phase_rows("Launch")
+
+
+def test_a_phase_is_placed_under_the_phases_open_where_its_work_is_handed_over(tmp_path):
+    """A phase is rarely opened where the one enclosing it is: a route opens a phase around a call
+    and the next one two functions deeper, and carries a readiness watch into it as a name handed
+    over out of the scope that defines it. The chain is therefore walked from the entry point rather
+    than read off the `async with` nesting of any one body, and a cleanup phase roots a chain of its
+    own because it takes no deadline from the phase it sits inside."""
+    module = written(tmp_path, """
+        async def verify(self, paths, config):
+            async with phase(paths / "phases", "verifier", config.timeout_sec):
+                await self.drive(paths, config)
+
+        async def drive(self, paths, config):
+            async with phase(paths / "phases", "serve-start", config.start_timeout_sec):
+                await self.launch(paths)
+            try:
+                await self.collect()
+            finally:
+                async with phase(paths / "phases", "serve-teardown", 180, cleanup=True):
+                    await self.stop()
+
+        async def launch(self, paths):
+            async def readiness():
+                async with phase(paths / "phases", "serve-readiness", 300):
+                    await poll()
+            await watch(readiness)
+    """)
+
+    found = nesting(module, "verify")
+
+    assert found.parents() == {"verifier": None, "serve-start": "verifier",
+                               "serve-readiness": "serve-start", "serve-teardown": None}
+    assert found.enclosing["serve-readiness"] == ("verifier", "serve-start")
+    # The work the readiness phase bounds is read under the whole chain, which is what says the 300
+    # seconds of that phase are only what is left of the start phase and of the trial-wide one.
+    assert found.handed["poll"] == frozenset({("verifier", "serve-start", "serve-readiness")})
+
+
+def test_a_branch_handed_over_as_a_lambda_is_read_where_it_is_written(tmp_path):
+    """A lambda has no name to be handed over by, so the call it wraps belongs to the statement
+    around it: reading it anywhere else would place the phases it reaches under the wrong chain."""
+    module = written(tmp_path, """
+        async def verify(paths, config):
+            async with phase(paths / "phases", "verifier", config.timeout_sec):
+                await watch(lambda: collect(paths))
+    """)
+
+    assert nesting(module, "verify").handed["collect"] == frozenset({("verifier",)})
+
+
+def test_a_phase_reached_under_two_chains_of_phases_is_refused(tmp_path):
+    """A helper entered from inside one phase and again from outside it opens a phase whose deadline
+    depends on who called it, so no row of a table could state what bounds it."""
+    module = written(tmp_path, """
+        async def verify(paths, config):
+            async with phase(paths / "phases", "verifier", config.timeout_sec):
+                await stage(paths)
+            await stage(paths)
+
+        async def stage(paths):
+            async with phase(paths / "phases", "driver", 600):
+                await drive()
+    """)
+
+    with pytest.raises(AssertionError, match="depend on who called it"):
+        nesting(module, "verify")
+
+
+def test_a_phase_opened_outside_a_with_statement_is_refused(tmp_path):
+    """A phase bound to a name first has no body under the call that opens it, so the work it really
+    bounds - and therefore everything nested in it - is beyond what this reading can place."""
+    module = written(tmp_path, """
+        async def verify(paths, config):
+            opened = phase(paths / "phases", "verifier", config.timeout_sec)
+            async with opened:
+                await drive()
+    """)
+
+    with pytest.raises(AssertionError, match="no body to place under it"):
+        nesting(module, "verify")
+
+
+def test_a_chain_through_a_name_two_functions_share_is_refused(tmp_path):
+    """Two definitions of one name leave a call reaching either, and placing a phase under the wrong
+    one of them would state a deadline the run never had."""
+    module = written(tmp_path, """
+        async def drive(paths):
+            async with phase(paths / "phases", "driver", 600):
+                await run()
+
+        async def verify(paths):
+            async def drive(paths):
+                await run()
+            await drive(paths)
+    """)
+
+    with pytest.raises(AssertionError, match="defines drive twice"):
+        nesting(module, "verify")
+
+
+def test_a_chain_under_a_label_the_module_cannot_name_is_refused(tmp_path):
+    """The phase a helper opens under the tag it is handed is reported to a guide as a row its call
+    sites owe, so reporting a chain for it here would state the nesting of a phase this reading
+    cannot even name."""
+    module = written(tmp_path, """
+        async def run_trusted(paths, name, timeout_sec):
+            async with phase(paths / "phases", name, timeout_sec):
+                await drive()
+    """)
+
+    with pytest.raises(AssertionError, match="label its caller names"):
+        nesting(module, "run_trusted")
+
+
+def test_a_phase_table_is_read_for_the_phase_each_row_is_nested_in(tmp_path):
+    """A row states what bounds its phase either as the deadline it inherits or as the phase it sits
+    in - the same relation, in whichever column the row puts it - and a row naming neither documents
+    a phase nested in nothing, which is what a cleanup phase is."""
+    guide = tmp_path / "guide.md"
+    guide.write_text(
+        "# Train\n\n## Launch\n\n| Phase | Budget | What happens |\n| --- | --- | --- |\n"
+        "| `<profile>-environment` | the enclosing verifier phase | The job is started |\n"
+        "| `<profile>-driver` | `driver_timeout_sec` | Nested in the `verifier` phase: it runs |\n"
+        "| `<profile>-artifact` | 600 seconds | Nested in `<profile>-driver`: the file is pulled |\n"
+        "| `<profile>-teardown` | 180 seconds | Logs are collected. This is a cleanup phase |\n")
+
+    assert Guide(str(guide)).phase_nesting("Launch") == {
+        "<profile>-environment": "verifier",
+        "<profile>-driver": "verifier",
+        "<profile>-artifact": "<profile>-driver",
+        "<profile>-teardown": None,
+    }
+
+
+def test_a_row_stating_two_enclosing_phases_is_refused(tmp_path):
+    """An operator reading that row could not tell which of the two deadlines bounds the phase."""
+    guide = tmp_path / "guide.md"
+    guide.write_text(
+        "# Train\n\n## Launch\n\n| Phase | Budget | What happens |\n| --- | --- | --- |\n"
+        "| `<profile>-artifact` | 600 seconds | Nested in `<profile>-driver`: the file is pulled, "
+        "nested in the `verifier` phase |\n")
+
+    with pytest.raises(AssertionError, match="two enclosing phases"):
+        Guide(str(guide)).phase_nesting("Launch")

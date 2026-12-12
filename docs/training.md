@@ -159,11 +159,11 @@ held. Each branch then opens its own phases, every one of which is recorded unde
 | Phase | Budget | What happens |
 | --- | --- | --- |
 | `<profile>-environment` | the enclosing verifier phase | The training job is created and started, while the trusted driver bundle is uploaded to `/logs/verifier/<profile>` in parallel |
-| `<profile>-network-preflight` | `network_preflight.timeout_sec` | Only when the contract declares the optional block; no published task does |
-| `<profile>-readiness` | `readiness_timeout_sec` | The patched service is started and polled until it answers the readiness path, then port ownership is asserted |
-| `<profile>-driver` | `driver_timeout_sec` | The trusted driver runs detached against the service endpoint |
-| `<profile>-artifact` | 600 seconds | The driver's output file is downloaded to the host |
-| `<profile>-teardown` | 180 seconds | Rank-0 logs are collected and the training job is stopped and deleted |
+| `<profile>-network-preflight` | `network_preflight.timeout_sec` | Nested in the `verifier` phase: only when the contract declares the optional block; no published task does |
+| `<profile>-readiness` | `readiness_timeout_sec` | Nested in the `verifier` phase: the patched service is started and polled until it answers the readiness path, then port ownership is asserted |
+| `<profile>-driver` | `driver_timeout_sec` | Nested in the `verifier` phase: the trusted driver runs detached against the service endpoint |
+| `<profile>-artifact` | 600 seconds | Nested in `<profile>-driver`: the driver's output file is downloaded to the host, so these 600 seconds are a ceiling that whatever the driver phase has left cuts down |
+| `<profile>-teardown` | 180 seconds | Rank-0 logs are collected and the training job is stopped and deleted. This is a cleanup phase, so it carries its own budget instead of inheriting a deadline an earlier timeout may already have spent |
 
 The gate branch validates the admitted curve assets before its training job starts, so an asset
 that is not admitted fails fast. A nested phase can only shorten the deadline it inherits from the

@@ -24,6 +24,14 @@ no reading of its own module can name: what the receipt carries is whatever a ca
 guide is owed a row by the call sites, and the modules of a route are read for calls reaching such
 a helper rather than the phase being quietly left out of the reading.
 
+How long a phase really has is its own budget cut down by every deadline above it, so what one
+phase sits inside is read as well and a table stating it is held at that too. Syntax alone does not
+say it - a route opens a phase around a call and opens the next one two functions deeper - so the
+chain of a label is read by walking the calls one entry point makes and carrying the phases open at
+each. A cleanup phase roots a chain of its own, as it does at run time, and a label reached under
+two different chains is refused: its deadline would depend on who called it, and no row could state
+it.
+
 Coverage is read by specificity rather than by bare containment, because a row quotes only the
 fixed part of a message: a short quote also matches the longer message of a different rejection,
 which would let the row covering it stand in for a rejection that has no row of its own. It is
@@ -50,6 +58,13 @@ ROOT = Path(__file__).resolve().parents[1]
 BACKTICKED = re.compile(r"`([^`]+)`")
 RULE_CELL = re.compile(r"^:?-+:?$")
 SECONDS = re.compile(r"\b\d+\b")
+# How a row names the phase its own phase sits inside: as the phase it takes its deadline from, or
+# as the phase it is nested in. A phase inherits the deadline of the one it is nested in, so the two
+# spellings state the same relation and a row may use whichever reads better where it puts it.
+# A label is read quoted or bare, because a row naming where its deadline comes from reads as prose
+# - "the enclosing verifier phase" - while one naming a nesting quotes the label a receipt carries.
+NESTED_IN = re.compile(r"(?:nested in|the enclosing) (?:the )?`?([^`\s]+)`?(?: phase)?",
+                       re.IGNORECASE)
 
 
 # The annotations a function uses to promise a container of failure texts to its caller.
@@ -665,6 +680,184 @@ def calls_to(module: str, name: str) -> tuple[int, ...]:
                  if isinstance(node, ast.Call) and stated_name(node.func) == name)
 
 
+def every_function(module: str) -> dict[str, ast.AST]:
+    """Return every function one module defines, nested ones included, by the name it is bound to.
+
+    A route carries work into a phase through a function defined inside the one that opens it - a
+    teardown shielded in a `finally`, a branch handed to a service watch - so a walk that only knew
+    the module-level functions would stop at the statement handing one over. A name defined twice is
+    refused: a reading could not then say which body a call reaches, and placing a phase under the
+    wrong one of two would state a deadline the run never had.
+    """
+    found: dict[str, ast.AST] = {}
+    for node in ast.walk(parsed(module)):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            assert node.name not in found, (
+                f"{module} defines {node.name} twice, so no reading can say which one a call reaches")
+            found[node.name] = node
+    return found
+
+
+def handed_name(node: ast.AST) -> str | None:
+    """Return the name one expression hands work to: the call it makes, or the function it passes on.
+
+    A function passed by name is handed work exactly as one that is called, because whatever it is
+    passed to calls it: the phases open where the name is handed over are the phases that enclose
+    the work it does, which is why both shapes are read the same way.
+    """
+    if isinstance(node, ast.Call):
+        return stated_name(node.func)
+    if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
+        return node.id
+    return None
+
+
+@dataclass(frozen=True)
+class Step:
+    """One thing a function body does that placing a phase depends on: it opens a phase, or it hands
+    work to a name that may open one. Exactly one of the two is stated.
+
+    The phases of this body that enclose the step are carried with it, and `rooted` says that chain
+    is the whole of it rather than the end of a longer one: a cleanup phase takes no deadline from
+    the phase it sits inside, so neither it nor anything it encloses inherits from above it.
+    """
+
+    phase: str | None
+    handed: str | None
+    stack: tuple[str, ...]
+    rooted: bool
+    lineno: int
+
+
+def steps(scope: ast.AST) -> list[Step]:
+    """Return what one function body does, each step with the phases of that body enclosing it.
+
+    A nested function is walked where its name is handed over rather than where it is defined,
+    because a body carried out of the scope defining it runs under whatever encloses the call that
+    carries it: a `def` in a `finally` says nothing about the phases open when it is awaited. A
+    lambda is walked in place instead, having no name to be handed over by, so the call it wraps
+    belongs to the statement around it.
+
+    The arguments of a `phase(...)` call are placed outside the phase it opens, because they are
+    evaluated before it opens. A label its caller names is refused rather than placed: the chain
+    would be reported for a phase this reading cannot name, which is what `phases` reports to a
+    guide as a row owed by the call sites instead.
+    """
+    found: list[Step] = []
+
+    def walk(node: ast.AST, stack: tuple[str, ...], rooted: bool) -> None:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            return
+        if isinstance(node, (ast.With, ast.AsyncWith)):
+            inner, under = stack, rooted
+            for item in node.items:
+                opener = item.context_expr
+                if not (isinstance(opener, ast.Call) and stated_name(opener.func) == "phase"):
+                    walk(opener, stack, rooted)
+                    continue
+                for argument in [*opener.args, *(word.value for word in opener.keywords)]:
+                    walk(argument, inner, under)
+                label = phase_label(opener.args[1], scope)
+                assert label is not None, (
+                    f"line {opener.lineno}: a phase under a label its caller names has no chain this "
+                    "reading could state")
+                cleanup = any(word.arg == "cleanup" for word in opener.keywords)
+                found.append(Step(label, None, () if cleanup else inner, cleanup or under,
+                                  opener.lineno))
+                inner, under = ((label,), True) if cleanup else (inner + (label,), under)
+            for statement in node.body:
+                walk(statement, inner, under)
+            return
+        name = handed_name(node)
+        if name is not None and name != "phase":
+            found.append(Step(None, name, stack, rooted, node.lineno))
+        for child in ast.iter_child_nodes(node):
+            walk(child, stack, rooted)
+
+    for statement in getattr(scope, "body", []):
+        walk(statement, (), False)
+    return found
+
+
+@dataclass(frozen=True)
+class Nesting:
+    """The phases one route opens, each with the chain of phases enclosing it, and every name it
+    hands work to, with the chains it is handed under.
+
+    Nesting is what decides how long a phase really has: it inherits the deadline of the phase it is
+    nested in and can only shorten it, so a budget read off a table is the most that phase can get
+    and not what it got. A chain is kept rather than only the phase directly above, so a route that
+    opens a phase around a call and the next one two functions deeper is read as what it is.
+
+    The handoffs are part of the reading because a route crosses modules: the phase every phase of a
+    run is nested in is opened by the base class around the call into the verifier it grades, so the
+    chain that verifier is walked from is read off that call rather than spelled out by a test.
+    """
+
+    enclosing: dict[str, tuple[str, ...]]
+    handed: dict[str, frozenset[tuple[str, ...]]]
+
+    def parent(self, label: str) -> str | None:
+        """Return the phase one phase is nested in, or None when it inherits from nothing.
+
+        Only the phase directly above is returned, because that is what one row of a table can
+        state; the rest of the chain follows from the rows of the phases named that way.
+        """
+        chain = self.enclosing[label]
+        return chain[-1] if chain else None
+
+    def parents(self) -> dict[str, str | None]:
+        """Return the phase each phase of the route is nested in, by label."""
+        return {label: self.parent(label) for label in self.enclosing}
+
+
+def nesting(module: str, entry: str, enclosing: tuple[str, ...] = ()) -> Nesting:
+    """Return what one module opens inside what, by walking the calls one entry point makes.
+
+    Which phase encloses which is not syntax alone - a route opens a phase around a call and the
+    phase inside it is opened two functions deeper - so the chain of a label is read by walking from
+    the entry point and carrying the phases open at each call. A call into another module is not
+    followed: a guide is held at the phases of its own route, and a module that opened one of its
+    own would have to be read as part of that route instead.
+
+    A label reached under two different chains is refused rather than reported as either, because
+    its deadline then depends on who called it and no single row could state it. A phase of a
+    function the walk does reach but opens outside a `with` statement is refused for the same
+    reason: there is no body to place under it.
+    """
+    defined = every_function(module)
+    assert entry in defined, f"{module} defines no {entry} for a route to be read from"
+    opened: dict[str, set[tuple[str, ...]]] = {}
+    passed: dict[str, set[tuple[str, ...]]] = {}
+    placed: set[int] = set()
+    walked: set[tuple[str, tuple[str, ...]]] = set()
+    pending = [(entry, enclosing)]
+    while pending:
+        name, stack = pending.pop()
+        if (name, stack) in walked:
+            continue
+        walked.add((name, stack))
+        for step in steps(defined[name]):
+            chain = step.stack if step.rooted else stack + step.stack
+            if step.phase is not None:
+                opened.setdefault(step.phase, set()).add(chain)
+                placed.add(step.lineno)
+                continue
+            passed.setdefault(str(step.handed), set()).add(chain)
+            if step.handed in defined:
+                pending.append((step.handed, chain))
+    reached = {name for name, _ in walked}
+    missed = sorted(found.lineno for found in phases(module)
+                    if found.opener in reached and found.lineno not in placed)
+    assert not missed, (
+        f"{module}: a phase opened outside a `with` statement has no body to place under it: {missed}")
+    ambiguous = {label: sorted(chains) for label, chains in opened.items() if len(chains) > 1}
+    assert not ambiguous, (
+        f"{module}: a phase whose enclosing phases depend on who called it: {ambiguous}")
+    return Nesting({label: next(iter(chains)) for label, chains in opened.items()},
+                   {name: frozenset(chains) for name, chains in passed.items()})
+
+
 def stated_budget(cell: str) -> frozenset[int | str]:
     """Return the budget tokens one table cell states, read the way a call site's budget is read.
 
@@ -778,6 +971,30 @@ class Guide:
                 assert label not in found, (
                     f"{self.path}: '{title}' gives {label} two rows of its own")
                 found[label] = stated_budget(row[1])
+        assert found, f"{self.path} must keep a phase table under '{title}'"
+        return found
+
+    def phase_nesting(self, title: str) -> dict[str, str | None]:
+        """Return the phase each row of the phase table states its own phase is nested in.
+
+        A row states it either as the phase it takes its deadline from or as the phase it is nested
+        in, which name the same relation - a phase inherits the deadline of the one it is nested in -
+        so both spellings are read, in whichever column the row puts them. A row naming none is read
+        as a phase nested in nothing, which is what a cleanup phase is: it carries a budget of its
+        own precisely because it takes none from above. Two different phases in one row are refused,
+        because an operator reading that row could not tell which deadline bounds the phase.
+        """
+        found: dict[str, str | None] = {}
+        for table in self.tables(title):
+            header, *body = table
+            if header[0] != "Phase":
+                continue
+            for row in body:
+                label = self.quoted(row[0])
+                stated = {name for cell in row[1:] for name in NESTED_IN.findall(cell)}
+                assert len(stated) <= 1, (
+                    f"{self.path}: '{title}' states two enclosing phases for {label}: {stated}")
+                found[label] = stated.pop() if stated else None
         assert found, f"{self.path} must keep a phase table under '{title}'"
         return found
 

@@ -31,7 +31,9 @@ opens: a label the code no longer writes sends an operator looking for a receipt
 of, a phase with no row leaves a timeout with no budget to read, and a row stating another budget
 names a deadline nothing enforces. One phase of the verifier is opened under whatever label its
 caller passes, which no reading of that module can name, so the whole verification tree is read for
-a call that would owe this table a row for the family such a call names.
+a call that would owe this table a row for the family such a call names. Each row also states the
+phase its own phase is nested in, held against the chain the route really opens from where the base
+class enters it: a budget bounded by a deadline a row no longer names reads as time the phase had.
 """
 from __future__ import annotations
 
@@ -51,6 +53,8 @@ from tests.guide_tables import (
     Guide,
     calls_to,
     coverage,
+    imported_names,
+    nesting,
     parsed,
     phases,
     raised_texts,
@@ -73,6 +77,14 @@ PHASES = "Phases of a scored run"
 # The base class the inference verifier extends, which opens the one trial-wide phase every phase of
 # a scored run is nested in: a nested budget can only shorten the deadline it inherits from there.
 GRADED_VERIFIER = "verify/grading/grm_verifier.py"
+# How that base class is entered and the name it enters this verifier through, which is where the
+# route itself begins. Reading the nesting from here is what places every later phase under the
+# trial-wide one without a test having to state that chain.
+BASE_ENTRY = "verify"
+ENTRY = "_verify_impl"
+# The training route's own verifier. It opens phases of its own under its own guide, and this route
+# never enters it, so a phase it opens cannot enclose one of these.
+OTHER_ROUTE = "verify/training/train_verifier.py"
 # Every module of the verification tree. A phase opened under a label its caller passes is owed a
 # row by that call, and the verifier is only reachable from here, so this is where such a call
 # would have to be made from.
@@ -490,3 +502,41 @@ def test_the_phase_table_names_every_phase_a_scored_run_opens_with_the_budget_it
     assert not reached, (
         "a phase is now opened under a label its caller names, so the section must document the "
         f"family those calls name: {sorted(reached)}")
+
+
+def test_the_phase_table_states_which_phase_each_one_is_nested_in():
+    """What a phase really has is its own budget cut down by every deadline above it, so an operator
+    reading 600 seconds off a row is reading a ceiling and not what that phase got. Each row
+    therefore states the phase it sits in, held against the chain the route really opens: a call
+    moved out of one phase into another leaves a row describing a deadline that no longer bounds it.
+    """
+    # Only this module and the base class it extends open phases of the tree; the third is the other
+    # route's own verifier, held by its own guide and not reached from here. A fourth would make the
+    # walk below able to pass through a phase opened where it cannot see it.
+    openers = {module for module in ROUTE if calls_to(module, "phase")}
+    assert openers == {VERIFIER, GRADED_VERIFIER, OTHER_ROUTE}, (
+        "a module of the verification tree now opens a phase of its own, so the nesting this "
+        f"section states may pass through it unread: {sorted(openers - {VERIFIER, GRADED_VERIFIER})}")
+    assert not imported_names(VERIFIER, OTHER_ROUTE), \
+        f"{VERIFIER} now enters {OTHER_ROUTE}, whose phases would enclose phases of this route"
+    # The trial-wide phase is opened by the base class around its call into this verifier, so the
+    # chain every phase of a scored run hangs from is read off that call rather than spelled out.
+    handed = nesting(GRADED_VERIFIER, BASE_ENTRY).handed[ENTRY]
+    assert len(handed) == 1, \
+        f"{GRADED_VERIFIER} enters {ENTRY} under more than one chain of phases: {sorted(handed)}"
+    found = nesting(VERIFIER, ENTRY, next(iter(handed)))
+    assert set(found.enclosing) == {phase.label for phase in phases(VERIFIER) if phase.label}, (
+        "a phase of a scored run is not reachable from where the route is entered, so no row can "
+        f"state what bounds it: {sorted({phase.label for phase in phases(VERIFIER) if phase.label} - set(found.enclosing))}")
+    assert GUIDE.phase_nesting(PHASES) == found.parents(), (
+        "the phase table states a nesting the route does not open (stated, opened): "
+        f"{GUIDE.phase_nesting(PHASES)}, {found.parents()}")
+    # A phase nested in nothing is a cleanup phase - that is the one way a phase of a scored run
+    # gets a budget nothing above it can spend - so a row naming no enclosing phase has to say so,
+    # or an operator reads the empty statement as an omission rather than as a fresh budget.
+    table = next(rows for rows in GUIDE.tables(PHASES) if rows[0][0] == "Phase")
+    rooted = [row for row in table[1:] if found.parent(GUIDE.quoted(row[0])) is None]
+    assert rooted, "a table whose every phase inherits a deadline would document no cleanup phase"
+    unstated = [row[0] for row in rooted if "cleanup phase" not in " ".join(row[1:])]
+    assert not unstated, \
+        f"a row naming no enclosing phase must state that it is a cleanup phase: {unstated}"
