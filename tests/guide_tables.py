@@ -15,7 +15,10 @@ also read per route rather than per module, because a helper both routes share r
 either one can run: the rejections a guide owes rows for are the ones its own verifier reaches.
 Specificity decides which row a rejection belongs to, not whether the quote says anything, so the
 quote is held against the texts of the whole module as well: a piece several branches build names
-the rejection it was credited with only because longer rows claimed the rest.
+the rejection it was credited with only because longer rows claimed the rest. The notes a module
+hands a caller to raise are read by specificity for the same reason, because a row quoting one is
+credited with no rejection and would otherwise be exempted from every reading by any piece of a
+note it happens to sit inside.
 """
 from __future__ import annotations
 
@@ -103,12 +106,50 @@ def handed_value(node: ast.AST, promise: ast.AST | None) -> ast.AST | None:
 
 
 @dataclass(frozen=True)
+class Built:
+    """One text a module builds for an operator, as the pieces one statement assembles it from.
+
+    A text built around a measurement reaches the parser in pieces, so whether a row of a guide
+    covers it is a question about the whole statement rather than about any one literal, and the
+    piece a row matched is what says how specifically that row named it. A rejection and a note
+    a caller raises are both read this way, because a guide quotes a piece of either one.
+    """
+
+    texts: tuple[str, ...]
+
+    def matched_texts(self, message: str) -> tuple[str, ...]:
+        """Return the pieces of this text that one quoted message of a guide names."""
+        return tuple(text for text in self.texts if message in text)
+
+    def quoted_by(self, message: str) -> bool:
+        """Say whether one quoted message of a guide names this text at all."""
+        return bool(self.matched_texts(message))
+
+
+@dataclass(frozen=True)
+class Note(Built):
+    """One text a module hands a caller to interpolate into a message the caller raises.
+
+    A note reaches an operator inside someone else's exception - an absent log tail is read in the
+    message of whoever went looking for it - so a guide tabulates it beside the rejections of the
+    module that builds it, and the row quoting it is credited with no rejection of its own. Keeping
+    the pieces grouped by the statement that builds them is what tells the row quoting the stem of
+    a note from a row quoting its joiner, or a second row quoting another piece of a note the first
+    one already explains.
+    """
+
+
+@dataclass(frozen=True)
 class Handed:
     """The texts one module hands back to a caller, grouped by how each reaches an operator."""
 
-    notes: tuple[str, ...] = ()
+    notes: tuple[Note, ...] = ()
     recorded: tuple[str, ...] = ()
     unattributed: tuple[str, ...] = ()
+
+    def note_texts(self) -> tuple[str, ...]:
+        """Return every piece of every note, for a reading that only asks what the module builds."""
+        return tuple(text for note in self.notes for text in note.texts)
 
 
 def returned_texts(module: str) -> Handed:
@@ -120,12 +161,14 @@ def returned_texts(module: str) -> Handed:
     function whose signature promises a container of strings - which also covers a text bound to
     a local first. It reaches the operator through a key of a complete score record. A text is a
     **note** only when the function handing it back promises a string, which a caller interpolates
-    into its own raised message, so it still reaches the operator as an exception. Every other text
-    a function hands back is **unattributed**: the keys of a returned payload and a module that
-    collects its failures in some third shape both land there, and a guide row that quotes one is
-    reported as unplaced instead of passing as a note because no other rule claimed it.
+    into its own raised message, so it still reaches the operator as an exception; the pieces of
+    one note stay grouped by the statement that builds them, so a guide row can be credited with
+    the note it stands for rather than with any piece it sits inside. Every other text a function
+    hands back is **unattributed**: the keys of a returned payload and a module that collects its
+    failures in some third shape both land there, and a guide row that quotes one is reported as
+    unplaced instead of passing as a note because no other rule claimed it.
     """
-    notes: list[str] = []
+    notes: list[Note] = []
     recorded: list[str] = []
     unattributed: list[str] = []
 
@@ -143,17 +186,24 @@ def returned_texts(module: str) -> Handed:
                 classify(child, own)
                 continue
             collected = any(isinstance(item, (ast.List, ast.ListComp)) for item in ast.walk(handed))
-            bucket = (recorded if collected or promises_strings(own)
-                      else notes if promises_note(own) else unattributed)
-            bucket.extend(string_literals(handed))
+            literals = string_literals(handed)
+            if collected or promises_strings(own):
+                recorded.extend(literals)
+            elif promises_note(own):
+                notes.append(Note(tuple(literals)))
+            else:
+                unattributed.extend(literals)
 
     classify(parsed(module), None)
-    return Handed(tuple(notes), tuple(recorded), tuple(unattributed))
+    # A statement that hands back only an interpolation - the note another helper rendered - builds
+    # no text of its own, so it is not a note a row could quote.
+    return Handed(tuple(note for note in notes if note.texts),
+                  tuple(recorded), tuple(unattributed))
 
 
 @dataclass(frozen=True)
-class Rejection:
-    """One `raise` statement of a module: the exception it builds, and the pieces of its message.
+class Rejection(Built):
+    """One `raise` statement of a module: the pieces of its message, and the exception it builds.
 
     The exception named is how a module that rejects two different kinds of thing tells them apart:
     the run it was asked to watch, which an operator reads a guide about, and a call its own caller
@@ -162,20 +212,6 @@ class Rejection:
     """
 
     exception: str | None
-    texts: tuple[str, ...]
-
-    def matched_texts(self, message: str) -> tuple[str, ...]:
-        """Return the texts of this rejection that one quoted message of a guide names.
-
-        A message built around a measurement reaches the parser in pieces, so whether a row covers
-        a rejection is a question about the whole statement rather than about any one literal; the
-        piece it matched is what says how specifically the row named it.
-        """
-        return tuple(text for text in self.texts if message in text)
-
-    def quoted_by(self, message: str) -> bool:
-        """Say whether one quoted message of a guide names this rejection at all."""
-        return bool(self.matched_texts(message))
 
 
 def rejections_in(node: ast.AST) -> list[Rejection]:
@@ -185,7 +221,7 @@ def rejections_in(node: ast.AST) -> list[Rejection]:
         if not isinstance(child, ast.Raise):
             continue
         built = stated_name(child.exc.func) if isinstance(child.exc, ast.Call) else None
-        found.append(Rejection(built, tuple(string_literals(child))))
+        found.append(Rejection(texts=tuple(string_literals(child)), exception=built))
     return found
 
 
@@ -203,8 +239,9 @@ class Coverage:
     of a message stands for failures that are written differently, so the fix it states can explain
     at most one of them and the rest have no row of their own - the hole a short quote opens,
     because `probe failed:` is a piece of `Ray status probe failed:`, a transport failure of another
-    branch. A row credited with nothing is one a more specific row already explains, unless it
-    quotes a note the module hands back rather than a rejection of its own.
+    branch. A row credited with nothing is one a more specific row already explains, unless it is
+    the row that most specifically names a note the module hands back rather than a rejection of
+    its own, which `unexplained` reads by crediting the notes the same way.
 
     The third reading holds the quote itself. A row credited with a piece that rejections it does
     not stand for build as well names none of them in particular: it was left with its rejection by
@@ -221,11 +258,11 @@ class Coverage:
     """
 
     named: dict[str, tuple[str, ...]]
-    unnamed: tuple[Rejection, ...]
-    # Every rejection the reading was measured over, and which row each one was credited to, so a
-    # quote can be read back against the texts of the rejections it does not stand for.
-    read: tuple[Rejection, ...] = ()
-    credited: tuple[tuple[str, Rejection], ...] = ()
+    unnamed: tuple[Built, ...]
+    # Every text the reading was measured over, and which row each one was credited to, so a quote
+    # can be read back against the texts of the rejections it does not stand for.
+    read: tuple[Built, ...] = ()
+    credited: tuple[tuple[str, Built], ...] = ()
 
     def conflated(self) -> dict[str, tuple[str, ...]]:
         """Return the rows credited with more than one spelling of a message."""
@@ -252,12 +289,14 @@ class Coverage:
         return found
 
 
-def coverage(messages: Iterable[str], found: Iterable[Rejection]) -> Coverage:
-    """Credit every rejection to the row of one table that names it most specifically.
+def coverage(messages: Iterable[str], found: Iterable[Built]) -> Coverage:
+    """Credit every text a module builds to the row of one table that names it most specifically.
 
     A rejection that builds no text of its own is a re-raise of a message built elsewhere, so no
     row can quote it and it is credited to none. A rejection assembled entirely out of joiners has
-    no fixed stem a row could quote either, and is reported as named by nobody.
+    no fixed stem a row could quote either, and is reported as named by nobody. The notes a module
+    hands a caller to raise are credited the same way, which is how `unexplained` tells the row
+    standing for a note from a row quoting a piece of one.
 
     The attribution is kept alongside the spellings, because a row is read against the rejections
     it was not credited with as well: a quote short enough to be a piece of several of them names
@@ -266,8 +305,8 @@ def coverage(messages: Iterable[str], found: Iterable[Rejection]) -> Coverage:
     quoted = list(dict.fromkeys(messages))
     read = list(found)
     named: dict[str, list[str]] = {message: [] for message in quoted}
-    unnamed: list[Rejection] = []
-    credited: list[tuple[str, Rejection]] = []
+    unnamed: list[Built] = []
+    credited: list[tuple[str, Built]] = []
     for rejection in read:
         if not any(rejection.texts):
             continue
@@ -292,10 +331,16 @@ def unexplained(module: str, found: Coverage) -> tuple[str, ...]:
     reaches an operator inside the message of whoever read it - and those rows are credited with no
     rejection by construction. What remains is a row a more specific row already covers: a second
     fix for one failure, where one of the two is stale.
+
+    Which rows those are is read by specificity on the note side too, because a note is built from
+    pieces the same way a message is: held by bare containment, the exemption would cover any row
+    that happens to sit inside one of them - the joiner of a note, a second piece of a note another
+    row already stands for, or a quote cut down from the message of a rejection until it landed
+    inside a note - and a row explaining nothing would pass as a row explaining a note. A row is
+    therefore exempt only while it is the row that names some note of the module most specifically.
     """
-    notes = returned_texts(module).notes
-    return tuple(message for message in found.shadowed()
-                 if not any(message in text for text in notes))
+    explained = coverage(tuple(found.named), returned_texts(module).notes).named
+    return tuple(message for message in found.shadowed() if not explained[message])
 
 
 def functions(module: str) -> dict[str, ast.AST]:

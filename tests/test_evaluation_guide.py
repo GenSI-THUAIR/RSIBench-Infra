@@ -124,7 +124,7 @@ def test_every_quoted_host_message_is_raised_by_the_module_the_guide_names():
         )
         # A module may hand a note back for a caller to interpolate into its own raised message,
         # which is how an absent log tail and a silent command reach an operator.
-        assert any(message in text for text in [*raised_texts(module), *handed.notes]), (
+        assert any(message in text for text in [*raised_texts(module), *handed.note_texts()]), (
             f"docs/evaluation.md quotes {message!r} as a message of {module}, but the module "
             "neither raises it nor returns it for a caller to raise"
         )
@@ -246,14 +246,16 @@ def test_no_row_of_a_completely_covered_module_stands_for_a_second_rejection():
 def test_every_row_of_a_completely_covered_module_explains_a_rejection_of_its_own():
     """The same attribution read the other way. A row that no rejection is credited to is one a
     more specific row already explains, so an operator meeting the failure reads two fixes and at
-    least one of them is stale - unless the row quotes a note the module hands a caller to raise,
-    which is how an absent log tail is tabulated."""
+    least one of them is stale - unless the row is the one naming a note the module hands a caller
+    to raise, which is how an absent log tail is tabulated. The notes are credited by the same
+    specificity, so a row quoting a piece of one another row already stands for, or a quote cut
+    down from a message until it landed inside a note, is still reported."""
     for module, found in completely_covered().items():
         stale = unexplained(module, found)
         assert not stale, (
-            f"docs/evaluation.md rows {list(stale)} quote {module} but name no rejection a more "
-            "specific row does not already name; drop the row, or quote the message of the "
-            "rejection it was meant to explain"
+            f"docs/evaluation.md rows {list(stale)} quote {module} but name neither a rejection "
+            "nor a note that a more specific row does not already name; drop the row, or quote "
+            "the message of the rejection it was meant to explain"
         )
 
 

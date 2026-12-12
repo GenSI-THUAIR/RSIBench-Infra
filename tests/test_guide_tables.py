@@ -21,6 +21,7 @@ from textwrap import dedent
 import pytest
 
 from tests.guide_tables import (
+    Note,
     coverage,
     imported_names,
     raised_texts,
@@ -159,7 +160,7 @@ def test_only_a_function_that_promises_a_string_hands_back_a_note(tmp_path, shap
     """A note is quotable as a raised message because a caller raises it; that is what the promise
     of a string states, and it is the one promise allowed to widen the raised side of a table."""
     handed = returned_texts(written(tmp_path, NOTE_SHAPES[shape]))
-    assert handed.notes == (NOTE,), f"a text returned by a {shape} must be read as a note"
+    assert handed.note_texts() == (NOTE,), f"a text returned by a {shape} must be read as a note"
     assert handed.recorded == () and handed.unattributed == ()
 
 
@@ -186,7 +187,7 @@ def test_a_raised_message_is_never_also_handed_back(tmp_path):
     handed = returned_texts(module)
     assert raised_texts(module) == ["step records must be a list"]
     assert handed.recorded == (FLOOR,)
-    assert "step records must be a list" not in handed.notes + handed.unattributed
+    assert "step records must be a list" not in handed.note_texts() + handed.unattributed
 
 
 def test_a_message_built_around_a_measurement_is_read_piece_by_piece(tmp_path):
@@ -263,7 +264,7 @@ def test_a_nested_helper_is_classified_by_its_own_promise(tmp_path):
                 return "no output"
             return [detail(row) for row in rows]
     """))
-    assert handed.notes == (NOTE,)
+    assert handed.note_texts() == (NOTE,)
     assert handed.recorded == () and handed.unattributed == ()
 
 
@@ -271,8 +272,15 @@ def test_the_notes_both_guides_quote_are_still_read_as_notes():
     """Both troubleshooting tables quote these texts as raised messages, each one returned by a
     helper that promises a string; reading them differently would unbind every row that quotes one."""
     handed = returned_texts("verify/delivery/patch_eval.py")
-    assert {"<no log output>", "default pod", ", no output"} <= set(handed.notes)
+    assert {"<no log output>", "default pod", ", no output"} <= set(handed.note_texts())
     assert handed.recorded == () and handed.unattributed == ()
+
+
+def test_the_pieces_of_one_note_stay_grouped_by_the_statement_that_builds_them():
+    """What a row of a guide stands for is a note, not a piece of one, so the piece an exit code is
+    reported through and the words after it belong to the same note: a row quoting only `rc=` is
+    then a second row for the failure the longer row explains rather than a note row of its own."""
+    assert Note(("rc=", ", no output")) in returned_texts("verify/delivery/patch_eval.py").notes
 
 
 def test_a_rejection_is_credited_to_the_row_that_names_it_most_specifically(tmp_path):
@@ -413,6 +421,45 @@ def test_a_row_quoting_a_note_the_module_returns_is_not_read_as_stale(tmp_path):
     assert unexplained(module, found) == ()
 
 
+def test_a_second_row_quoting_a_piece_of_one_note_is_reported_as_stale(tmp_path):
+    """The hole bare containment leaves on the note side. An exit code and the words after it are
+    one note, so the row quoting the longer piece is the row an operator reads it by; a second row
+    quoting only `rc=` explains the same silent command over again, and one of the two fixes is
+    stale. Exempting every row that sits inside some piece of a note would also exempt a row
+    shortened from the message of a rejection until it landed in one, which is the row this check
+    exists to report."""
+    module = written(tmp_path, """
+        def exec_detail(result) -> str:
+            detail = (result.stderr or result.stdout or "").strip()
+            return detail or f"rc={result.return_code}, no output"
+
+        def check(pod, result):
+            raise ProbeError(f"rank-0 ({pod}) probe failed: {exec_detail(result)}")
+    """)
+    found = coverage(["probe failed:", ", no output", "rc="], rejections(module))
+
+    assert found.shadowed() == (", no output", "rc=")
+    assert unexplained(module, found) == ("rc=",)
+
+
+def test_a_row_quoting_the_joiner_of_a_note_is_reported_as_stale(tmp_path):
+    """The same reading against the pieces an f-string leaves behind: the bracket a note closes
+    with is a text of the module, so bare containment passes a row quoting nothing else. The row
+    standing for that note is the one naming its stem, and it stays exempt without quoting the
+    whole piece - a note carries a cause after the colon, which no row can quote."""
+    module = written(tmp_path, """
+        def failure_log_tail(tag) -> str:
+            try:
+                return read(tag)
+            except Exception as exc:
+                return f"<log tail unavailable: {type(exc).__name__}: {exc}>"
+    """)
+    found = coverage(["<log tail unavailable", ">"], rejections(module))
+
+    assert found.shadowed() == ("<log tail unavailable", ">")
+    assert unexplained(module, found) == (">",)
+
+
 def test_a_rejection_with_no_stem_of_its_own_is_named_by_nobody(tmp_path):
     """A message assembled out of joiners has nothing a row could quote, so it is reported as
     uncovered rather than silently skipped; a re-raise is not, because its text was built where
@@ -436,4 +483,4 @@ def test_a_returned_payload_key_is_not_read_as_a_note():
     notes, so a troubleshooting row could quote a data key and still pass as a readable message."""
     handed = returned_texts("verify/training/rl/rl_performance_contract.py")
     assert "sequence_length_quantiles" in handed.unattributed
-    assert "sequence_length_quantiles" not in handed.notes
+    assert "sequence_length_quantiles" not in handed.note_texts()

@@ -114,14 +114,19 @@ import below except PyAV.
   only while they spell the message the same way — one failure raised from two branches, which an
   operator reads one fix for. A row left standing for two different wordings is covering a
   rejection that has no row of its own, and a row standing for none is a second fix for a failure
-  another row already explains, unless it quotes a note the module hands a caller to raise. The
-  quote is read against the texts of the whole module as well, because attribution alone cannot
-  judge it: a quote cut down to a piece other rejections build too — the rank label a liveness
-  message leads with, the joiner before the pod — keeps whichever rejection no longer row claimed,
-  so it is neither conflated nor shadowed and the piece is still raised by the module the row
-  names, while an operator reading one of the other messages finds that same piece in it and is
-  sent to this fix. Quote the stem of the one message a row explains; a stem two branches raising
-  one text share is fine, since no third rejection builds it.
+  another row already explains, unless it is the row naming a note the module hands a caller to
+  raise most specifically. The notes are credited the same way and kept grouped by the statement
+  that builds each one, because an exemption held by bare containment would cover any row that
+  happens to sit inside a piece of a note — its joiner, or a second piece of a note another row
+  already stands for — including a quote cut down from the message of a rejection until it landed
+  in one, which is the row this reading exists to report. The quote is read against the texts of
+  the whole module as well, because attribution alone cannot judge it: a quote cut down to a piece
+  other rejections build too — the rank label a liveness message leads with, the joiner before the
+  pod — keeps whichever rejection no longer row claimed, so it is neither conflated nor shadowed
+  and the piece is still raised by the module the row names, while an operator reading one of the
+  other messages finds that same piece in it and is sent to this fix. Quote the stem of the one
+  message a row explains; a stem two branches raising one text share is fine, since no third
+  rejection builds it.
   Coverage of a module both routes share is measured per route, not per module: the rejections a
   guide owes rows for are the ones its own verifier reaches, which `imported_names` and
   `reachable_rejections` read off the names that verifier imports and whatever those call. Read
