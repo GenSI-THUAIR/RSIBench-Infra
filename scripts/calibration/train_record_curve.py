@@ -64,20 +64,25 @@ def frozen_from_datum(datum_id: str, datum: Any) -> dict[str, Any]:
 def capture_sft(endpoint: str, config: Mapping[str, Any], service: Any, output: Path):
     """Build SFT frozen batches in dataset order using the trusted cookbook renderer."""
     del output  # SFT capture emits no extra side logs
-    from sft_train_driver import SFTDriver, load_records, sha256_file
+    from sft_train_driver import SFTDriver, load_records, sha256_file, start_index
 
     identity, schedule = validate_config(config, admitted=False)
-    driver = SFTDriver(endpoint, config, service_client=service)
     dataset = config["dataset"]
     path = Path(str(dataset["path"]))
     actual = sha256_file(path)
     if actual != str(dataset["sha256"]):
         raise ValueError(f"dataset SHA256 mismatch: {actual}")
     total = schedule.batch_count * schedule.datums_per_batch
-    start = int(dataset.get("start_index", 0))
+    # Resolve the window through the same rule the trusted driver replays it with: a start index
+    # it would refuse must never be coerced into a frozen asset here, because the recorded
+    # reference is compared against datum digests of whatever window was frozen.
+    start = start_index(dataset)
     records = load_records(path)[start : start + total]
     if len(records) != total:
         raise ValueError("Frozen SFT dataset does not have enough records for curve schedule")
+    # The window is settled before the training client exists, so a dataset that cannot be frozen
+    # is named without occupying the endpoint that was reserved for the recording.
+    driver = SFTDriver(endpoint, config, service_client=service)
     datums = driver.build_datums(records)
     driver.validate_datums(datums)
     size = schedule.datums_per_batch
@@ -104,6 +109,10 @@ def main(argv: Sequence[str] | None = None) -> None:
         parser.error("This recorder only supports SFT tasks")
     if not re.fullmatch(r"[0-9a-f]{64}", args.patch_sha256):
         parser.error("--patch-sha256 must be the verified canonical layer SHA256")
+    if args.control and not args.frozen:
+        # Refuse here rather than after the directory exists: an aborted control run that leaves an
+        # empty output directory behind makes the corrected invocation fail on a brand-new path.
+        parser.error("Negative controls must replay an existing --frozen asset")
     output = Path(args.output_dir)
     output.mkdir(parents=True, exist_ok=False)
     os.environ.setdefault("TINKER_API_KEY", str(config.get("api_key", "tml-harbor-dummy")))
@@ -118,8 +127,6 @@ def main(argv: Sequence[str] | None = None) -> None:
             frozen = Frozen.model_validate(read_json(frozen_path))
             client = training_client_for(service, config)
         else:
-            if args.control:
-                parser.error("Negative controls must replay an existing --frozen asset")
             client, identity, schedule, batches = capture_sft(args.endpoint, config, service, output)
             frozen = Frozen.model_validate({
                 "schema": "train-curve-frozen/1", "identity": identity.model_dump(),
