@@ -101,16 +101,24 @@ python scripts/release/export_source.py --output /tmp/rsibench-lite.tar.gz
 
 The exporter reads indexed paths from the working tree, rejects credentials,
 private runtime files, symlinks, and an unmerged index, and scans supported
-nested archives. An archive it cannot open, or cannot finish reading, is
+nested archives. A compressed file it cannot open, or cannot finish reading, is
 reported as one more finding instead of ending the run, so a corrupt file never
-hides the other blockers.
+hides the other blockers. Each such finding names the cause by its exception
+class — `gzip.BadGzipFile` for bytes that were never a gzip stream or a
+checksum that disagrees with them, `EOFError` for a stream that ends before its
+marker, `zlib.error` for a damaged block inside one, and `tarfile.ReadError`
+for an unreadable archive header — because a stream that breaks deep inside is
+otherwise indistinguishable from one that was never compressed at all.
 New files must be added to the index to enter the export. Git history and
 untracked runtime files are not exported. Review the archive before publishing.
 
 The archive is byte-reproducible: member order, permissions, ownership, and
 both the tar and gzip timestamps come from the Git index rather than from the
 checkout, so one index exports the same bytes from any clone, output path,
-umask, or clock. Two exports of the same commit can be compared by SHA-256.
+umask, or clock. Two exports of the same commit can be compared by SHA-256: a
+run with `--output` prints the size and SHA-256 of the archive it wrote beside
+the scan verdict, so the comparison needs no separate hashing tool. A scan-only
+run prints the verdict alone.
 
 The public documentation presents current results and methods. Keep private
 storage locations, resource identifiers, dated experiment narratives, and

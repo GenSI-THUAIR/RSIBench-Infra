@@ -5,6 +5,7 @@ import hashlib
 import json
 from pathlib import Path
 import subprocess
+import sys
 import tarfile
 import zlib
 
@@ -13,7 +14,7 @@ import yaml
 
 from schemas.run_config import prepare_run
 from schemas.build import load_yaml
-from scripts.release.export_source import export, findings
+from scripts.release.export_source import export, findings, report
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -73,7 +74,8 @@ def test_scanner_reports_a_compressed_stream_that_breaks_after_it_opens():
     # the reserved value 3: the bad block is reported by zlib itself, which raises neither OSError nor
     # tarfile.TarError, and only when reading reaches it rather than when the archive is opened.
     header, bad_block, trailer = b'\x1f\x8b\x08\x00\x00\x00\x00\x00\x00\xff', b'\x07', bytes(8)
-    assert findings('broken.json.gz', header + bad_block + trailer) == ['broken.json.gz: invalid gzip stream']
+    assert findings('broken.json.gz', header + bad_block + trailer) == [
+        'broken.json.gz: unreadable gzip stream (zlib.error)']
     body = b'public filler\n' * 2048
     entry = tarfile.TarInfo('notes.txt')
     entry.size = len(body)
@@ -84,6 +86,26 @@ def test_scanner_reports_a_compressed_stream_that_breaks_after_it_opens():
     deflated = compressor.compress(readable) + compressor.flush(zlib.Z_SYNC_FLUSH)
     assert findings('broken.tar.gz', header + deflated + bad_block + trailer) == [
         'broken.tar.gz: unreadable archive stream (zlib.error)']
+
+
+def test_scanner_names_why_a_single_file_gzip_will_not_read():
+    whole = gzip.compress(b'{"note": "public"}\n')
+    # One cause per message, so a report tells bytes that were never gzip apart from a stream that
+    # broke after it opened; the nested archive branch names its causes through the same helper.
+    assert findings('plain.json.gz', b'{"note": "public"}\n') == [
+        'plain.json.gz: unreadable gzip stream (gzip.BadGzipFile)']
+    assert findings('truncated.jsonl.gz', whole[:len(whole) // 2]) == [
+        'truncated.jsonl.gz: unreadable gzip stream (EOFError)']
+    assert findings('header.txt.gz', b'\x1f\x8b\x08\x00\x00\x00\x00\x00\x00\xff') == [
+        'header.txt.gz: unreadable gzip stream (EOFError)']
+    # A checksum that disagrees with the bytes it covers is the same exception class as bytes that
+    # were never gzip, because the label names the class rather than the message behind it.
+    assert findings('tampered.json.gz', whole[:-8] + bytes(4) + whole[-4:]) == [
+        'tampered.json.gz: unreadable gzip stream (gzip.BadGzipFile)']
+    # A readable member is still scanned, and an empty file holds no gzip member to fail on, so the
+    # reader reports neither a stream error nor a finding for it.
+    assert findings('fixture.json.gz', whole) == []
+    assert findings('empty.json.gz', b'') == []
 
 
 def test_public_docs_reject_private_paths_and_dated_narratives():
@@ -152,6 +174,45 @@ def test_export_refuses_an_unmerged_index(tmp_path):
                    input=f'100644 {blob} 2\tREADME.md\n100644 {blob} 3\tREADME.md\n'.encode())
     with pytest.raises(ValueError, match='refuses unmerged index entry: README.md'):
         export(root=repo)
+
+
+def test_report_pairs_the_scan_verdict_with_the_archive_it_wrote(tmp_path):
+    repo = tmp_path / 'repo'
+    repo.mkdir()
+    subprocess.run(['git', 'init', '-q', str(repo)], check=True)
+    (repo / 'README.md').write_text('public\n')
+    subprocess.run(['git', 'add', 'README.md'], cwd=repo, check=True)
+    output = tmp_path / 'release.tar.gz'
+    count = export(output, root=repo)
+    verdict = 'PASS: scanned 1 source files; no detected release blockers'
+    assert report(count) == verdict, 'a scan-only run reports no archive'
+    data = output.read_bytes()
+    assert report(count, output).splitlines() == [
+        verdict, f'archive {output}: {len(data)} bytes, sha256 {hashlib.sha256(data).hexdigest()}']
+    # The digest is read in blocks, so an archive larger than one block still hashes as a whole file.
+    large = tmp_path / 'large.tar.gz'
+    large.write_bytes(b'public filler\n' * 300_000)
+    body = large.read_bytes()
+    assert len(body) > 1024 * 1024
+    assert report(1, large).splitlines()[1] == (
+        f'archive {large}: {len(body)} bytes, sha256 {hashlib.sha256(body).hexdigest()}')
+
+
+def test_export_cli_prints_a_digest_that_matches_the_archive_it_wrote(tmp_path):
+    # The command resolves its own repository root, so the scan covers this checkout from any
+    # working directory and only the archive lands in the temporary directory.
+    script = ROOT / 'scripts/release/export_source.py'
+    output = tmp_path / 'rsibench-lite.tar.gz'
+    written = subprocess.run([sys.executable, str(script), '--output', str(output)], cwd=tmp_path,
+                             capture_output=True, text=True, check=True)
+    data = output.read_bytes()
+    verdict, digest_line = written.stdout.splitlines()
+    assert verdict.startswith('PASS: scanned ')
+    assert verdict.endswith(' source files; no detected release blockers')
+    assert digest_line == f'archive {output}: {len(data)} bytes, sha256 {hashlib.sha256(data).hexdigest()}'
+    scan_only = subprocess.run([sys.executable, str(script)], cwd=tmp_path,
+                               capture_output=True, text=True, check=True)
+    assert scan_only.stdout.splitlines() == [verdict], 'a scan-only run keeps its single-line report'
 
 
 def test_modal_compilation_keeps_full_task_protocol(tmp_path):
