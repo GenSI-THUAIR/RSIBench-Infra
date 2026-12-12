@@ -132,7 +132,10 @@ class HFProcessorRenderer:
             if isinstance(content, list):
                 for part in content:
                     if part["type"] == "image":
-                        header, data = part["image"].split(",", 1)
+                        # Partition rather than unpack a split: a record that was never frozen into a
+                        # data URI (a bare path or URL has no comma) must be named here instead of
+                        # leaving an unpacking error for whoever is freezing the assets.
+                        header, _, data = part["image"].partition(",")
                         if header not in {"data:image/jpeg;base64", "data:image/png;base64"}:
                             raise ValueError("frozen images must use JPEG/PNG data URIs")
                         raw = base64.b64decode(data, validate=True)

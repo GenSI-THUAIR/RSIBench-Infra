@@ -98,6 +98,58 @@ def test_unknown_chunk_and_overlapping_images_fail():
         model_input_payload(mi, item["target_tokens"])
 
 
+@pytest.mark.parametrize("key,value", [("offset", 2.0), ("expected_tokens", True), ("token_id", 99.0)])
+def test_non_integer_image_position_is_rejected(key, value):
+    item = payload()
+    item["images"][0][key] = value
+    with pytest.raises(ValueError, match="must be integers"):
+        validate_images(item["model_input"], item["images"])
+
+
+def test_unsupported_image_format_is_rejected():
+    item = payload()
+    item["images"][0]["format"] = "webp"
+    with pytest.raises(ValueError, match="unsupported image format"):
+        validate_images(item["model_input"], item["images"])
+
+
+@pytest.mark.parametrize("drop_leading_text", [True, False])
+def test_input_that_does_not_start_with_text_tokens_is_rejected(drop_leading_text):
+    item = payload()
+    mi = model_input_from_payload(SDK, item["model_input"], item["images"])
+    if drop_leading_text:
+        mi.chunks = mi.chunks[1:]
+    else:
+        mi.chunks[0].tokens = []
+    with pytest.raises(ValueError, match="must start with text tokens"):
+        model_input_payload(mi, item["target_tokens"])
+
+
+@pytest.mark.parametrize("count", [None, 2.0, 0, 99])
+def test_image_chunk_token_count_must_be_a_positive_in_range_integer(count):
+    item = payload()
+    mi = model_input_from_payload(SDK, item["model_input"], item["images"])
+    mi.chunks[1].expected_tokens = count
+    with pytest.raises(ValueError, match="expected_tokens missing or out of range"):
+        model_input_payload(mi, item["target_tokens"])
+
+
+def test_chunks_that_cover_less_than_the_targets_are_rejected():
+    item = payload()
+    mi = model_input_from_payload(SDK, item["model_input"], item["images"])
+    mi.chunks.pop()
+    with pytest.raises(ValueError, match="input/target length mismatch"):
+        model_input_payload(mi, item["target_tokens"])
+
+
+def test_batch_without_supervised_tokens_is_rejected():
+    items = [payload() for _ in range(2)]
+    for item in items:
+        item["weights"] = [0.0] * len(item["weights"])
+    with pytest.raises(ValueError, match="no supervised tokens"):
+        build_batch_datums(SDK, items, 2)
+
+
 def test_text_assets_do_not_gain_fields_or_change_input_hashes():
     item = payload()
     item.pop("images")
