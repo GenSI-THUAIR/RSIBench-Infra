@@ -4,12 +4,14 @@ A guide that quotes a message an operator will read has to be held against the c
 it, or the quote outlives every rewording of the message. Both route guides tabulate a failure the
 same way - a quoted message, the module behind it, and the fix - and the useful checks are the same
 three: the module still produces that text, it produces it the way the table claims, and, where a
-table covers a module completely, no rejection of that module is missing a row. Reading a table and
-classifying a module therefore live here, and each guide applies them to its own sections.
+table covers a module completely, no rejection the route can reach in that module is missing a row.
+Reading a table and classifying a module therefore live here, and each guide applies them to its
+own sections.
 """
 from __future__ import annotations
 
 import ast
+from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 import re
@@ -162,14 +164,48 @@ class Rejection:
         return any(message in text for text in self.texts)
 
 
-def rejections(module: str) -> list[Rejection]:
-    """Return one record per `raise` statement of one module, in the order the parser reads them."""
+def rejections_in(node: ast.AST) -> list[Rejection]:
+    """Return one record per `raise` statement under one node, in the order the parser reads them."""
     found: list[Rejection] = []
-    for node in ast.walk(parsed(module)):
-        if not isinstance(node, ast.Raise):
+    for child in ast.walk(node):
+        if not isinstance(child, ast.Raise):
             continue
-        built = stated_name(node.exc.func) if isinstance(node.exc, ast.Call) else None
-        found.append(Rejection(built, tuple(string_literals(node))))
+        built = stated_name(child.exc.func) if isinstance(child.exc, ast.Call) else None
+        found.append(Rejection(built, tuple(string_literals(child))))
+    return found
+
+
+def rejections(module: str) -> list[Rejection]:
+    """Return one record per `raise` statement of one module."""
+    return rejections_in(parsed(module))
+
+
+def functions(module: str) -> dict[str, ast.AST]:
+    """Return the module-level functions of one module, by the name a caller imports them under."""
+    return {node.name: node for node in parsed(module).body
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))}
+
+
+def reached(module: str, entry_points: Iterable[str]) -> dict[str, ast.AST]:
+    """Return the functions of one module that one set of entry points can reach through calls.
+
+    A helper module several routes share rejects more than any one route can run, so a guide held
+    against the whole module would promise an operator failures their route cannot produce. What a
+    route can produce is what the names it imports reach: those functions, and whatever they call
+    inside the same module.
+    """
+    defined = functions(module)
+    found: dict[str, ast.AST] = {}
+    pending = [name for name in entry_points if name in defined]
+    while pending:
+        node = defined[pending.pop()]
+        if node.name in found:
+            continue
+        found[node.name] = node
+        for child in ast.walk(node):
+            called = stated_name(child.func) if isinstance(child, ast.Call) else None
+            if called in defined and called not in found:
+                pending.append(called)
     return found
 
 

@@ -7,15 +7,31 @@ it - which would send someone looking for a traceback the host never produces - 
 reaches an operator with no row at all. Each row is therefore held against the real module: the
 text has to still be built by a `raise` of that module (or be returned by it for a caller to
 raise), the host table may only name modules the host verifier runs, and the job table may only
-name modules the trusted payload bundle ships. The liveness check both routes drive is held in the
-other direction too, because its table coverage is complete: every rejection it reports about a
-watched service has a row, and what it rejects about its own call has none.
+name modules the trusted payload bundle ships. Two modules are held in the other direction too,
+because their table coverage is complete: the liveness check both routes drive, whose every
+rejection about a watched service has a row and whose rejections about its own call have none, and
+the delivery helpers the host verifier runs, where coverage is only owed for the helpers this route
+reaches - the same module serves the training route, which documents the rest in its own guide.
 """
 from __future__ import annotations
 
 import ast
+import builtins
 
-from tests.guide_tables import BACKTICKED, ROOT, Guide, raised_texts, rejections, returned_texts
+from tests.guide_tables import (
+    BACKTICKED,
+    ROOT,
+    Guide,
+    Rejection,
+    parsed,
+    raised_texts,
+    reached,
+    rejections,
+    rejections_in,
+    returned_texts,
+    stated_name,
+)
+from verify.delivery import patch_eval
 from verify.resources import PAYLOADS
 
 GUIDE = Guide("docs/evaluation.md")
@@ -31,6 +47,19 @@ WATCHED_SERVICE = ("ServiceExitedError", "ServiceProbeError")
 # What the same module rejects about the call it was handed: a topology its caller built wrong, and
 # a grace window that is not a window. Neither describes a run, so neither belongs in the table.
 CALLER_INVARIANTS = ("Invalid service topology: ", "probe_failure_grace_sec must be positive")
+DELIVERY = "verify/delivery/patch_eval.py"
+# The local name the delivery helpers raise after selecting an exception class from remote evidence.
+SELECTED = "error_type"
+# What the delivery helpers reject about the run they were driving: a remote command, the platform,
+# or the compiled contract the run was dispatched with. Each one aborts the trial on the host and
+# reaches an operator as its own failure, so the table owes every one of them a row.
+RUN_FAILURES = ("RuntimeError", SELECTED)
+# The rest, which no row may claim. A `ValueError` or a `TypeError` rejects the call a trusted
+# caller built, and no artifact of the trial explains it. A `TimeoutError` or a `TransientError` is
+# a signal this module answers itself: the shared Ray deadline is converted into the attestation
+# timeout the table does quote, and a transient port probe is retried until `retry_async` reports
+# its own exhaustion instead.
+NOT_A_RUN_FAILURE = ("ValueError", "TypeError", "TimeoutError", "TransientError")
 
 
 def verifier_imports() -> set[str]:
@@ -51,7 +80,7 @@ def test_every_quoted_host_message_is_raised_by_the_module_the_guide_names():
     header, *body = GUIDE.tables(HOST)[0]
     assert header[:2] == ["Message", "Raised by"], \
         "the troubleshooting table must quote a message and name the module that raises it"
-    assert len(body) >= 24, \
+    assert len(body) >= 48, \
         "the troubleshooting table must cover the named host rejections of every run stage"
     for message, module in GUIDE.failure_rows(HOST):
         assert (ROOT / module).is_file(), f"docs/evaluation.md names an untracked module: {module}"
@@ -124,6 +153,97 @@ def test_the_host_table_leaves_out_what_the_liveness_check_rejects_about_its_own
             f"docs/evaluation.md quotes {claimed} for {rejection.texts}, which {LIVENESS} raises "
             "against its caller rather than about a watched service; a trial cannot be triaged "
             "from it, so the row belongs in a directory guide instead"
+        )
+
+
+def delivery_entry_points() -> set[str]:
+    """Return the names the host verifier imports from the delivery helpers."""
+    imported = DELIVERY.removesuffix(".py").replace("/", ".")
+    tree = ast.parse((ROOT / VERIFIER).read_text())
+    return {alias.name for node in ast.walk(tree)
+            if isinstance(node, ast.ImportFrom) and node.module == imported
+            for alias in node.names}
+
+
+def delivery_rows() -> list[str]:
+    """Return the messages the host table credits the delivery helpers with raising."""
+    return [message for message, module in GUIDE.failure_rows(HOST) if module == DELIVERY]
+
+
+def host_delivery_rejections() -> list[Rejection]:
+    """Return the rejections of the delivery helpers this route can actually reach."""
+    return [rejection for node in reached(DELIVERY, delivery_entry_points()).values()
+            for rejection in rejections_in(node)]
+
+
+def selected_exceptions() -> set[type]:
+    """Return the exception classes the delivery helpers bind to `error_type` before raising it."""
+    found: set[type] = set()
+    for node in ast.walk(parsed(DELIVERY)):
+        if not isinstance(node, ast.Assign) or not any(
+                isinstance(target, ast.Name) and target.id == SELECTED for target in node.targets):
+            continue
+        for child in ast.walk(node.value):
+            name = stated_name(child) or ""
+            candidate = getattr(patch_eval, name, None) or getattr(builtins, name, None)
+            if isinstance(candidate, type) and issubclass(candidate, BaseException):
+                found.add(candidate)
+    return found
+
+
+def test_the_delivery_rejections_are_split_by_the_exception_each_one_builds():
+    """The two checks below rest on this split, so the delivery helpers may not grow a rejection of
+    a fourth kind without saying which side it falls on: a failure of the run they were driving,
+    which this guide has to tabulate, or a call built wrong and a signal they answer themselves,
+    which an operator cannot act on. The selected exception is held to the same reading: it is only
+    a failure of the run while every class it can carry is one."""
+    named = {rejection.exception for rejection in rejections(DELIVERY)} - {None}
+    assert named == {*RUN_FAILURES, *NOT_A_RUN_FAILURE}, (
+        f"{DELIVERY} raises {sorted(named)}; classify a new exception as a failure of the run, "
+        "which docs/evaluation.md has to tabulate, or as a call invariant and a signal of its own"
+    )
+    selected = selected_exceptions()
+    assert selected and all(issubclass(kind, RuntimeError) for kind in selected), (
+        f"{DELIVERY} raises {SELECTED} as a failure of the run, but the classes it can hold are "
+        f"{sorted(kind.__name__ for kind in selected)}; keep every one of them a RuntimeError"
+    )
+
+
+def test_the_host_table_names_every_delivery_rejection_the_verifier_can_reach():
+    """The other direction of the binding for the delivery helpers, scoped to the helpers the host
+    verifier imports and whatever those call: every failure of the run they can report on this
+    route is a stage an operator has to place, and a new one beside them would otherwise abort a
+    trial with nothing in the guide to read it by. The helpers this route never calls are the
+    training route's, and docs/training.md tabulates those."""
+    quoted = delivery_rows()
+    assert quoted, f"docs/evaluation.md must keep the rejections of {DELIVERY} in its table"
+    for rejection in host_delivery_rejections():
+        if rejection.exception not in RUN_FAILURES:
+            continue
+        assert any(rejection.quoted_by(message) for message in quoted), (
+            f"{DELIVERY} rejects a run with {rejection.texts}, but no troubleshooting row of "
+            "docs/evaluation.md quotes it; document the rejection, or raise it from a helper the "
+            "host verifier does not reach"
+        )
+
+
+def test_the_host_table_leaves_out_the_delivery_rejections_this_route_cannot_produce():
+    """A row for a call invariant would send an operator to triage a trial over a defect in trusted
+    code, and a row for a helper only the training route calls promises a failure this route never
+    produces: either way the stage it names cannot be the one that failed."""
+    documented = {rejection.texts for rejection in host_delivery_rejections()
+                  if rejection.exception in RUN_FAILURES}
+    for rejection in rejections(DELIVERY):
+        if rejection.texts in documented or not any(rejection.texts):
+            continue
+        claimed = [message for message in delivery_rows() if rejection.quoted_by(message)]
+        reason = ("rejects the call a trusted caller built, or signals something it answers itself"
+                  if rejection.exception in NOT_A_RUN_FAILURE
+                  else f"is raised by a helper {VERIFIER} never reaches")
+        assert not claimed, (
+            f"docs/evaluation.md quotes {claimed} for {rejection.texts}, which {DELIVERY} "
+            f"{reason}; a trial of this route cannot be triaged from it, so the row belongs in "
+            "the guide of the route that runs it, or in none"
         )
 
 
