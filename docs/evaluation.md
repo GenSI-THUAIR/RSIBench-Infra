@@ -94,3 +94,91 @@ python scripts/calibration/record_harbor_baseline.py jobs/CALIBRATION_JOB --vide
 
 That option computes `3600 × 4 / median(full-workset seconds)`, including media
 delivery. It is a different aggregation from the supplied arithmetic means.
+
+## Troubleshooting
+
+A scored inference run has four stages, and each one has its own named rejections:
+Harbor collects the submission onto the host, the verifier starts a clean Serve
+job and waits for readiness, trusted workloads measure the service, and the
+artifacts come back to be scored. Every message below is raised on the host by
+the module named beside it, so a failed trial can be placed in one stage without
+reading the sources. The training route has its own table in
+[training.md](training.md#troubleshooting).
+
+A failure inside the Serve or the Benchmark job is quoted into one of these host
+messages rather than replacing it; its own text is in
+[Inside the Serve or Benchmark job](#inside-the-serve-or-benchmark-job). A
+diagnostic that could not be fetched never replaces the verdict it explains
+either: the note takes the place of the log tail, and the exit code beside it
+stays the verdict.
+
+| Message | Raised by | Cause and fix |
+| --- | --- | --- |
+| `Missing verifier artifact:` | `verify/inference/infer_verifier.py` | Harbor collected no submission onto the host, so there is nothing to apply. The message names the expected path under the trial's `artifacts/` directory: either the agent never wrote `/logs/submission/submit_oci.tar.gz` or collection failed |
+| `Patched Serve job failed to start controller:` | `verify/inference/infer_verifier.py` | The trusted controller exited nonzero in the Serve job, before any service existed. The quoted detail is whichever stream the controller wrote; its own rejections are tabulated below |
+| `Patched Serve job failed to relaunch controller:` | `verify/inference/infer_verifier.py` | The single in-place relaunch, allowed once for a transient graph-capture startup race, also failed. Two consecutive launch failures are read as the submission's |
+| `Patched service launch exited (rc=` | `verify/inference/infer_verifier.py` | `/workspace/deploy/rank-0.rc` appeared with a nonzero code while the host was waiting for readiness, so the remaining readiness budget is abandoned at once. The message carries the rank-0 log tail |
+| `Patched service did not become ready within` | `verify/inference/infer_verifier.py` | The health endpoint never answered inside `health_timeout_sec` and no rank had exited. Read `serve-rank-0.log`: a long graph capture or a served model name the engine never registered looks like this |
+| `per-pod topology mismatch: serve_node_count=` | `verify/inference/infer_verifier.py` | The platform reported fewer, or duplicate, pods than the task requires. The topology is part of the measured result, so the run is not reduced to what was granted |
+| `Unable to confirm per-pod rank-` | `verify/inference/infer_verifier.py` | A rank's `rank-<n>.rc` file could not be read, so that rank's state is unknown. It is reported rather than assumed alive, because head health would otherwise mask a dead worker |
+| `Patched per-pod rank-` | `verify/inference/infer_verifier.py` | A rank exited nonzero under the per-pod launcher. That path never relaunches; read `serve-rank-<n>.tail.log` and `oci-layer-rank-<n>.json` for the rank the message names |
+| `Job only has` | `verify/delivery/patch_eval.py` | The platform granted fewer pods than `serve_node_count` before any upload happened, so the trusted controller was never shipped to a partial cluster |
+| `Patched job rank` | `verify/delivery/patch_eval.py` | The controller exited nonzero on one pod of the per-pod launcher. The quoted detail is that pod's controller output |
+| `Ray isolation timed out before complete pod attestation` | `verify/delivery/patch_eval.py` | Ray membership never covered every pod and its GPUs inside the readiness budget, so the cluster could not be attested as this trial's own |
+| `Trusted bundle extraction/hash check failed:` | `verify/delivery/patch_eval.py` | The trusted evaluator bundle did not extract inside the job with matching SHA-256 digests. No workload starts until the scoring code is the code this repository shipped |
+| `Service port ownership check failed` | `verify/delivery/patch_eval.py` | The process listening on the service port is not this trial's launch tree, or ownership could not be verified. A foreign listener would be measured instead of the submission |
+| `service_failed rc=` | `verify/grading/service_liveness.py` | A rank's launch process exited while readiness or a driver was still running. The message names the rank, its pod, the exit code, and its log tail, and the watch records `service-failure/1` evidence beside the trial |
+| `status unconfirmed:` | `verify/grading/service_liveness.py` | The liveness probe answered with something other than a rank state. Unlike a confirmed exit this is unconfirmed, so a running driver keeps a bounded grace window to surface its own failure first |
+| `probe failed:` | `verify/grading/service_liveness.py` | The probe could not reach the pod on any attempt. That is infrastructure evidence rather than a candidate defect; repeat the trial |
+| `Ray status topology mismatch` | `verify/grading/service_liveness.py` | The per-rank Ray probe answered for a different number of ranks than the task declares. A multi-node service counts as deployed only once every rank is attested |
+| `service_identity check failed (` | `verify/inference/infer_verifier.py` | The service answered the declared `service_identity.endpoint_path` with values other than the expected ones, or did not answer it. The observed and expected maps are in `service-identity.json` |
+| `Benchmark job engine base commit mismatch:` | `verify/inference/infer_verifier.py` | The Benchmark job's engine checkout is not the pinned base commit. It hosts the trusted measurement, so it has to stay unpatched |
+| `Benchmark job initial engine worktree mismatch:` | `verify/inference/infer_verifier.py` | The Benchmark job's engine tree differs from the frozen pre-agent snapshot, so a file changed outside the submitted layer |
+| `Clean Benchmark job failed (rc=` | `verify/inference/infer_verifier.py` | The trusted benchmark driver exited nonzero. The quoted tail is the end of its log, archived as `clean-benchmark.tail.log` before the exit code is judged so a passing run keeps it too; the driver's own rejections are tabulated below |
+| `Agentic rollout failed:` | `verify/inference/infer_verifier.py` | The host-side rollout exited nonzero or wrote no `verdict.json`. The message carries the tail of its combined output |
+| `Agentic rollout did not finish within` | `verify/inference/infer_verifier.py` | The rollout exceeded `agentic_rollout.rollout_timeout_sec`. A gate-only task is scored from the verdict that run never produced, so the attempt has to be repeated |
+| `did not finish within` | `verify/delivery/patch_eval.py` | `<tag> did not finish within <n>s`: a detached driver never published an exit code inside its budget. The driver is stopped, and a retry restarts that measurement from the beginning |
+| `aborted:` | `verify/delivery/patch_eval.py` | `<tag> aborted: <reason>`: the Serve or the Benchmark environment reached a terminal platform state while a driver was polling. The reason comes from the platform, not from the submission |
+| `benchmark summary missing numeric field:` | `verify/inference/infer_verifier.py` | A field scoring reads is absent from `benchmark-summary.json`; neighbouring messages name a field that is not numeric or not finite. The summary is the only measurement scoring trusts, so a partial one is not scored |
+| `gate-result.json is not valid JSON:` | `verify/inference/infer_verifier.py` | The collected gate verdict did not parse, which is what a truncated transfer looks like |
+| `gate-result.json / benchmark summary gate mismatch` | `verify/inference/infer_verifier.py` | The two copies of the gate verdict, written by the driver from one object, no longer agree. Scoring is the cheapest place to reject a tampered or truncated copy; the post-hoc audit would catch it only after publication |
+| `video evidence has missing, duplicate, or out-of-order cases` | `verify/inference/infer_verifier.py` | `video-evidence.json` does not list exactly the declared `case_ids`, in order. The quality verdict is per case, so an unmatched list cannot be scored |
+| `video evidence hash mismatch:` | `verify/inference/infer_verifier.py` | A downloaded MP4 does not match the SHA-256 the job published for that case. The neighbouring messages reject a filename that is not the case ID and a digest that is not 64 hex characters |
+| `Lite scoring requires a performance baseline` | `verify/inference/infer_verifier.py` | The compiled task carries no `performance_baseline.output_throughput`, so a measured throughput has no denominator. Register one first, as in [Register a baseline](#register-a-baseline) |
+| `<log tail unavailable` | `verify/delivery/patch_eval.py` | The exit code quoted beside this note is the verdict; only the log tail explaining it could not be fetched, because the pod was already gone or the exec channel timed out. Triage the exit code |
+| `<no log output>` | `verify/delivery/patch_eval.py` | The driver's log was fetched and was empty. A failing driver that printed nothing usually died before its first write; check the launch command in the trial's `runtime.json` |
+| `, no output` | `verify/delivery/patch_eval.py` | `rc=<n>, no output`: the failing remote command wrote to neither stream, so its exit code is quoted where its output would be |
+
+## Inside the Serve or Benchmark job
+
+The two jobs run trusted code shipped from this repository, not the submission's
+code, and neither raises on the host. The controller's rejections reach an
+operator through `Patched Serve job failed to start controller:`, and the
+benchmark driver's through `Clean Benchmark job failed (rc=`; both are rows of
+[Troubleshooting](#troubleshooting) above. Messages from the launched engine
+itself are not here: those are the submission's own output, and they land in
+`serve-rank-<n>.log`.
+
+| Message | Raised by | Cause and fix |
+| --- | --- | --- |
+| `Submission metadata missing required fields:` | `verify/delivery/serve_controller.py` | The collected `patch-metadata.json` carries no `base_commit`, no `baseline_tree`, or neither digest. Collection writes all of them, so a missing one means the artifact was rebuilt by hand |
+| `Engine base commit mismatch: expected=` | `verify/delivery/serve_controller.py` | The Serve job's engine checkout is not the commit the submission was produced against, so the layer would apply to a different tree |
+| `Engine initial worktree mismatch:` | `verify/delivery/serve_controller.py` | The Serve job's engine tree differs from the frozen pre-agent snapshot before anything is applied; the job did not start clean |
+| `Submission SHA256 mismatch: expected=` | `verify/delivery/serve_controller.py` | The uploaded artifact is not the one collection hashed. Only the collected bytes are scored |
+| `OCI layer applier reported layer_sha256 mismatch:` | `verify/delivery/serve_controller.py` | The applier read a different layer archive than the metadata pins |
+| `OCI layer diff_id mismatch: expected=` | `verify/delivery/serve_controller.py` | The applied layer's uncompressed digest is not the submitted one, so the extracted files are not the submitted files |
+| `Submission did not provide launch script:` | `verify/delivery/serve_controller.py` | The layer applied but carries no launch script at the declared path. The service is started only through that script |
+| `Service process failed to start:` | `verify/delivery/serve_controller.py` | The launch script was executed and the process was gone when the controller checked. The quoted record holds the rank and its evidence paths; the engine's own output is in `serve-rank-<n>.log` |
+| `launch_env cannot override trusted dynamic port:` | `verify/delivery/serve_controller.py` | A task declared `HARBOR_SERVICE_PORT`, `HARBOR_DIST_PORT`, or `RAY_PORT` in `launch_env`. Those are allocated per trial; a static value would collide or point at another trial's service |
+| `HARBOR_SERVICE_PORT must be injected by head` | `verify/delivery/serve_controller.py` | A worker rank started without the port the head allocated. The neighbouring message rejects a missing `HARBOR_DIST_PORT` the same way, rather than guessing a port |
+| `Ray GCS did not become ready within 15 minutes:` | `verify/delivery/serve_controller.py` | The head's Ray GCS never accepted a connection, so no worker could join |
+| `Timed out after 15 minutes waiting for` | `verify/delivery/serve_controller.py` | Fewer Ray nodes registered than the topology requires. The multi-node service is launched only on a complete cluster |
+| `bench_serving failed with exit code` | `verify/inference/clean_benchmark.py` | The vendored `bench_serving` run exited nonzero; its complete log follows the exit code. A service that stops answering mid-measurement surfaces here first |
+| `bench_serving wrote no results:` | `verify/inference/clean_benchmark.py` | The run produced an empty result file, so there is no measurement to summarize |
+| `arrival scheduling must be set by bench_serving.arrival_mode, not extra_args` | `verify/inference/clean_benchmark.py` | A task passed `--request-rate` or `--use-trace-timestamps` through `extra_args`. Arrival is part of the measured protocol and is declared, not smuggled |
+| `Unknown gate.kind:` | `verify/inference/clean_benchmark.py` | The compiled `gate.kind` names an evaluator this driver does not ship. Rebuild the task with `python -m schemas.build tasks/<task>/` |
+| `Fixed window did not end cleanly:` | `verify/inference/clean_benchmark.py` | A C1 fixed window ended in neither `deadline` nor `completed`; the status, error type, and error follow. Only a clean window is a measurement |
+| `Fixed window contains failed, cancelled, or unfinished requests` | `verify/inference/clean_benchmark.py` | The window recorded a failure, a cancellation, or a still-running request. Tokens from an incomplete window would inflate the throughput |
+| `Fixed window exceeded configured num_prompts limit` | `verify/inference/clean_benchmark.py` | The window selected more requests than the declared `num_prompts`, so it is not the declared workload |
+| `Fixed window throughput disagrees with tokens/elapsed recomputation` | `verify/inference/clean_benchmark.py` | The reported `output_tps` is not the received tokens divided by the measured wall time. The driver scores its own recomputation, never a reported rate |
+| `Fixed window arrival/protocol disagrees with configuration` | `verify/inference/clean_benchmark.py` | The window recorded a different arrival mode or measurement protocol than the task declares. Two arrival modes are two different workloads |

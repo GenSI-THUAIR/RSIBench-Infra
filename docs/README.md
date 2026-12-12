@@ -78,7 +78,7 @@ Changing the repository instead of scoring a model? Run the
 | [running.md](running.md) | How to install, authenticate, prepare assets, pick a run mode, and launch a hosted evaluation, including single-GPU local mode and the Hub path |
 | [standalone.md](standalone.md) | How to score any inference task on your own Docker host, Kubernetes cluster, or Slurm partition, including the per-node multi-node contract |
 | [training.md](training.md) | How to score a training task on your own H20 cluster: the environment provider contract, the `runtime.training` run configuration, what compilation checks and records, and the reward keys and artifacts a graded run leaves behind |
-| [evaluation.md](evaluation.md) | What the verifier produces, how `performance_score`, `reward`, and `sol_score` are defined, and how a baseline is measured and registered |
+| [evaluation.md](evaluation.md) | What the verifier produces, how `performance_score`, `reward`, and `sol_score` are defined, how a baseline is measured and registered, and which message each stage of an inference run raises when it refuses to score |
 | [sol.md](sol.md) | What an analytical SOL reference is, how it is computed, and what it does not claim |
 | [sol-audit.md](sol-audit.md) | How to recompute a recorded score offline, every check the auditor runs, the per-task units and thresholds, and how a submission is reviewed |
 | [development.md](development.md) | The offline validation commands, the directory guides, the repository health check groups, source export, and standalone bundle builds |
@@ -94,6 +94,8 @@ Changing the repository instead of scoring a model? Run the
 | `sol_score` is `null`, or the auditor reports it as unavailable | [Outputs](evaluation.md#outputs), [Hardware, denominators, and SOL references](sol-audit.md#hardware-denominators-and-sol-references) |
 | The audit disagrees with the score the run published | [Checks](sol-audit.md#checks) |
 | A standalone pod never becomes healthy, or a worker exits before rank 0 | [Troubleshooting](standalone.md#troubleshooting) |
+| A hosted inference trial fails with a message you cannot place in a run stage | [Troubleshooting](evaluation.md#troubleshooting) |
+| The failure text names the Serve controller or the clean benchmark driver | [Inside the Serve or Benchmark job](evaluation.md#inside-the-serve-or-benchmark-job) |
 | A training run is refused before a snapshot exists, or its gate verdict cannot be scored | [Troubleshooting](training.md#troubleshooting), [Training gate verdicts](../verify/README.md#training-gate-verdicts) |
 | A training gate reports `performance_contract_failures` and nothing was raised | [Performance contract failures](training.md#performance-contract-failures) |
 | An agent exit code or a trajectory transfer voided an otherwise complete trial | [Tolerate a broken-pipe agent exit](running.md#tolerate-a-broken-pipe-agent-exit), [Agent trajectory collection](running.md#agent-trajectory-collection) |
