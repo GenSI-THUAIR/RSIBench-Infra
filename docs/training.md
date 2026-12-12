@@ -328,6 +328,17 @@ list of parts for the processor one - for the same reason: the processor rendere
 turns it can index, so a turn of any other shape would reach an operator as a record carrying no
 images, which names neither the turn nor what is wrong with it.
 
+Every refusal the SFT gate driver builds has a row here as well. That driver is shipped into the
+Train job and started as a command: it replays a schedule frozen before the submission existed and
+recomputes every objective in float64 on trusted CPU out of the engine's own per-datum logprobs, so
+each refusal says either that the admitted asset is not the one the configuration asks for, or that
+the forward output the engine handed back cannot be scored. Both end a replay that is already
+holding the cluster, and the receipt for either is the driver log archived beside the trial, which
+is why each one is tabulated rather than left to a traceback. The rows naming an `opd` or `swe`
+replay, and the one naming the agent protocol digest, are reachable only on those training kinds,
+which neither published contract declares. The RL gate driver recomputes the same
+importance-sampling objective and refuses in the same words, so those rows read for either driver.
+
 Both published contracts set `ray_isolation: true`, so starting a branch also means attesting an
 isolated Ray cluster against that branch's exact pod set, on one node as well as on two; the rows
 quoting `Ray isolation` are that stage. The three rows about runtime adapter evidence arise only
@@ -385,8 +396,15 @@ while a contract pins a `runtime_adapter`, which neither published training cont
 | `did not finish within` | `verify/delivery/patch_eval.py` | `<tag> did not finish within <n>s`: a detached driver never published an exit code inside `driver_timeout_sec`. The driver is stopped, and the branch has to be repeated from the beginning |
 | `aborted:` | `verify/delivery/patch_eval.py` | `<tag> aborted: <reason>`: the branch's Train job, or the verifier job the driver is polled from, reached a terminal platform state while that driver was still running. The reason comes from the platform, not from the submission |
 | `curve driver frozen/config identity mismatch` | `verify/training/train_curve_driver.py` | The admitted frozen asset was recorded for a different identity or schedule than the configuration asks for |
+| `SWE agent protocol SHA mismatch` | `verify/training/train_curve_driver.py` | The file `workload.agent_config` names does not hash to the `agent_config_sha256` the admitted identity froze, so the replay would drive a protocol the asset was never recorded under. Ship the file the identity pins, or re-record the asset. Raised only on a `swe` training kind |
 | `multimodal SFT frozen asset missing images; cannot fall back to text replay` | `verify/training/train_curve_driver.py` | The frozen asset lost its pixels, so the replay would score a different workload. Re-record it |
 | `optimizer loop deviated from frozen schedule` | `verify/training/train_curve_driver.py` | The candidate changed the minibatch order or count. The schedule is part of the gate |
+| `current-forward per-datum output count or alignment missing` | `verify/training/train_curve_driver.py` | The patched engine answered a minibatch with something other than one `loss_fn_outputs` entry per submitted datum. Every objective is recomputed from those per-datum logprobs and none is read off the loss the engine reports, so a reply that cannot be aligned with the targets is not scored |
+| `all supervised token logprobs are zero; missing real forward output` | `verify/training/train_curve_driver.py` | Every logprob on a supervised token came back as exactly zero, which is a forward path returning a zero-filled tensor rather than a trained one. The curve is recomputed from these values, so the step is refused instead of published as a zero loss |
+| `non-finite value in cross_entropy objective` | `verify/training/train_curve_driver.py` | One supervised token of an `sft` replay has a non-finite term, so the engine reported an infinite or NaN logprob or weight for it. Read the gate driver log beside the trial: the replay ends at that step |
+| `non-finite cross_entropy weighted sum` | `verify/training/train_curve_driver.py` | Every per-token term of that objective was finite, but their float64 sum is not a representable float, so the step has no loss to publish. Check the scale the engine reports logprobs on |
+| `non-finite value in IS objective` | `verify/training/train_curve_driver.py` | A token of an `opd` or `swe` replay has a non-finite importance-sampling term: the ratio between the current logprob and the frozen sampling one overflowed, or either of them, or the frozen advantage, is not finite |
+| `non-finite IS masked sum` | `verify/training/train_curve_driver.py` | Each term of that same objective was finite, but their masked sum overflows a float, so the step has no loss to publish |
 | `invalid performance requirements` | `verify/training/rl/rl_performance_contract.py` | `performance_requirements.max_step_seconds` is not a positive finite number, so no step could be judged against it |
 | `invalid performance length requirements` | `verify/training/rl/rl_performance_contract.py` | `min_sequence_tokens` or `min_long_sequences` is not a positive integer, asks for more tokens than the prompt and response caps allow, or asks for more long sequences than a batch holds |
 | `performance requirements require complete optimizer minibatches` | `verify/training/rl/rl_performance_contract.py` | `groups_per_batch` times `group_size` is not a multiple of `minibatch_size`, so the expected optimizer substep count of a step is not an integer |

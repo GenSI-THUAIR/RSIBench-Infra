@@ -7,17 +7,20 @@ guide following, and a new rejection reaches an operator with no row at all. Eac
 against the real compiler, the real contracts, and the real modules, so the guide cannot describe a
 route the repository no longer has.
 
-Six modules are held in the last direction as well. Four because this table covers them
+Seven modules are held in the last direction as well. Five because this table covers them
 completely: the offline compiler, whose every refusal is a verdict on the configuration a caller
-wrote, the RL performance contract, whose every rejection has a row, and the two modules both
-routes drive - the liveness check, and the delivery helpers that ship trusted code into a job,
-start the patched service, and poll the detached drivers. The shared pair is read on the subset
+wrote, the RL performance contract, whose every rejection has a row, the SFT gate driver, whose
+every refusal ends the replay a gate is scored from, and the two modules both routes drive - the
+liveness check, and the delivery helpers that ship trusted code into a job, start the patched
+service, and poll the detached drivers. The shared pair is read on the subset
 this route reaches - the names its verifier imports, and whatever those call. A shared module read
 whole would owe this guide rows for failures only the inference route can produce, and would credit
 a row quoting the fixed part of a message with the longer message of a branch this route never
-runs. The fifth is the host verifier itself, held on the kind of rejection a row can act on: every
+runs. The gate driver is read whole instead, through the command a Train job starts it as and the
+table it selects an objective out of, because the route that runs it is the only one that can.
+The sixth is the host verifier itself, held on the kind of rejection a row can act on: every
 failure of a run it reports has a row, while a verdict it passes on the contract it was handed is
-step 3's to report and is owed none. The sixth is the multimodal SFT renderer, split the same way:
+step 3's to report and is owed none. The seventh is the multimodal SFT renderer, split the same way:
 every record it refuses to train on has a row, because the fix is on the frozen dataset, while the
 disagreements it finds between two descriptions of one sample are verdicts on the staged asset that
 this table documents in part.
@@ -46,7 +49,9 @@ from tests.guide_tables import (
     ROOT,
     Coverage,
     Guide,
+    command_entry_points,
     coverage,
+    dispatched_names,
     imported_names,
     raised_texts,
     reachable_rejections,
@@ -88,6 +93,21 @@ AN_UNTRAINABLE_RECORD = "UntrainableSample"
 # tokens they expand into, a rebuilt request against the targets beside it - and is a verdict on the
 # staged asset or on the trusted caller rather than on anything the run did.
 A_SAMPLE_DISAGREEMENT = "ValueError"
+# The trusted gate driver of the SFT route, shipped into the Train job and started as a command.
+# It produces the measurement the gate is scored from, so a refusal of its own ends the replay.
+CURVE_DRIVER = "verify/training/train_curve_driver.py"
+# The table that driver selects the objective it recomputes out of, by training kind. It is the
+# second way into the module: a call-graph walk cannot see a helper a table hands back.
+TRUSTED_LOSS = "TRUSTED_LOSS"
+# The one kind of thing that driver rejects: a `ValueError` says the replay it was measuring cannot
+# be scored, whether because the admitted asset is not the one the configuration asks for or
+# because the forward output it was handed is unusable. Both abort a run that is already holding a
+# cluster, so the table owes a row for each.
+A_REPLAY_FAILURE = "ValueError"
+# The gate driver of the other published task, which carries its own copy of the importance-
+# sampling objective, and the name both copies live under.
+RL_DRIVER = "verify/training/rl/rl_curve_driver.py"
+IS_OBJECTIVE = "trusted_is_loss"
 # The compiler this route is selected by, and the shared entry point that selects it. Unlike the
 # modules below it belongs to this route alone, so it is read whole rather than per entry point.
 COMPILER = "schemas/training_run.py"
@@ -253,6 +273,41 @@ def rl_coverage() -> Coverage:
                      if module == RL_CONTRACT], rejections(RL_CONTRACT))
 
 
+def curve_driver_entry_points() -> set[str]:
+    """Return the names a replayed gate reaches the SFT gate driver through.
+
+    A Train job starts it as a command rather than importing it, so its own `__main__` guard names
+    the one entry point, and the objectives it recomputes are selected out of `TRUSTED_LOSS` by
+    training kind instead of being called by name - a call-graph walk cannot see those, and a
+    reading that missed them would report the rows documenting their refusals as stale.
+    """
+    return command_entry_points(CURVE_DRIVER) | dispatched_names(CURVE_DRIVER, TRUSTED_LOSS)
+
+
+def curve_driver_rows() -> list[str]:
+    """Return the messages the troubleshooting table credits the SFT gate driver with."""
+    return [message for message, module in GUIDE.failure_rows("Troubleshooting")
+            if module == CURVE_DRIVER]
+
+
+def curve_driver_coverage() -> Coverage:
+    """Return how those rows divide the refusals of the driver that produces the gate measurement.
+
+    Read whole, like the compiler and for the same reason: this module belongs to the SFT branches
+    of this route alone, so every refusal it builds is one a replay of this route can produce, and
+    the check below holds that equal to the per-entry-point reading. There is no second kind to
+    leave out either - it rejects nothing about the call a trusted caller made, because the caller
+    is its own `main`, and each refusal names what in the admitted asset or in the engine's forward
+    output stops the replay it was measuring from being scored.
+    """
+    return coverage(curve_driver_rows(), rejections(CURVE_DRIVER))
+
+
+def objective_rejections(module: str) -> set[tuple[str, ...]]:
+    """Return how one module's copy of the importance-sampling objective spells its refusals."""
+    return {rejection.texts for rejection in reachable_rejections(module, [IS_OBJECTIVE])}
+
+
 def watched_service_exceptions() -> tuple[str, ...]:
     """Return the exceptions the shared liveness check raises about the service it is watching.
 
@@ -373,13 +428,14 @@ def multimodal_attribution() -> Coverage:
 def completely_covered() -> dict[str, Coverage]:
     """Return the attribution of each module whose table coverage this guide holds completely."""
     return {COMPILER: compiler_coverage(), RL_CONTRACT: rl_coverage(),
-            LIVENESS: liveness_coverage(), DELIVERY: delivery_coverage()}
+            CURVE_DRIVER: curve_driver_coverage(), LIVENESS: liveness_coverage(),
+            DELIVERY: delivery_coverage()}
 
 
 def attributed() -> dict[str, Coverage]:
     """Return the attribution of every module whose troubleshooting rows this guide divides.
 
-    The four modules the table covers completely, plus the two read by the exception each rejection
+    The five modules the table covers completely, plus the two read by the exception each rejection
     builds - the host verifier and the multimodal renderer - whose rows are complete for one of
     those kinds and are read here against everything either module rejects.
     """
@@ -429,6 +485,70 @@ def test_the_troubleshooting_table_names_every_rejection_of_the_rl_contract():
         f"{RL_CONTRACT} raises {[rejection.texts for rejection in found.unnamed]}, but no "
         "troubleshooting row of docs/training.md quotes it; document the rejection, lead its "
         "message with a stem a row can quote, or raise it from a module the guide covers in part"
+    )
+
+
+def test_every_refusal_of_the_gate_driver_is_one_a_replayed_gate_can_reach():
+    """What makes the gate driver readable whole: a Train job starts it as the command its own
+    guard names, and that entry point reaches every function it defines - the two objectives
+    through the table they are selected out of by training kind, which no call-graph walk can see.
+    A helper added beside them that nothing starts or selects would be documented as a failure of a
+    replay no gate can produce, which is the mistake reading a module per route avoids."""
+    entry_points = curve_driver_entry_points()
+    assert entry_points, (
+        f"{CURVE_DRIVER} must stay reachable as the command a Train job starts and the objectives "
+        f"{TRUSTED_LOSS} selects, which is what this guide owns its rows through"
+    )
+    unreachable = [rejection.texts for rejection in rejections(CURVE_DRIVER)
+                   if rejection not in reachable_rejections(CURVE_DRIVER, entry_points)]
+    assert not unreachable, (
+        f"{CURVE_DRIVER} raises {unreachable} where {sorted(entry_points)} cannot reach it; a "
+        "refusal no replay can meet belongs to whatever starts it, or to no module of this route"
+    )
+
+
+def test_the_gate_driver_rejects_nothing_but_the_replay_it_measures():
+    """The check below rests on this: every refusal this driver builds ends the replay a gate is
+    scored from, so the table owes a row for each one. It raises a single class to say so, and a
+    second class beside it would be a kind this reading has not placed - a verdict on the admitted
+    asset, say, which the recording step reports before any cluster is held."""
+    named = {rejection.exception for rejection in rejections(CURVE_DRIVER)} - {None}
+    assert named == {A_REPLAY_FAILURE}, (
+        f"{CURVE_DRIVER} raises {sorted(named)}; a driver running inside the job reports a failure "
+        "of the replay it was measuring, which the troubleshooting table of docs/training.md owes "
+        "a row, so classify a new exception as something else before raising it here"
+    )
+
+
+def test_the_troubleshooting_table_names_every_refusal_of_the_gate_driver():
+    """The other direction for the module that produces the measurement a gate is scored from:
+    each of these aborts a replay that is already holding the cluster, and the only receipt is the
+    driver log archived beside the trial, so a row is what tells an operator whether the admitted
+    asset or the engine's forward output is what has to change. A new one beside them would end a
+    paid run with nothing in this guide to read it by."""
+    found = curve_driver_coverage()
+    assert found.named, f"docs/training.md must keep the refusals of {CURVE_DRIVER} in its table"
+    assert not found.unnamed, (
+        f"{CURVE_DRIVER} refuses to score a replay with "
+        f"{[rejection.texts for rejection in found.unnamed]}, but no troubleshooting row of "
+        "docs/training.md quotes it; document the refusal, or lead its message with a stem a row "
+        "can quote"
+    )
+
+
+def test_both_gate_drivers_spell_the_shared_objective_refusals_the_same_way():
+    """The guide states that the gate driver rows read for either published task, which holds only
+    while the two copies of the importance-sampling objective refuse in the same words: the other
+    driver carries its own copy for the RL protocols, and a reworded one would reach an operator of
+    that task as a traceback no row quotes, while every reading above stayed green because the rows
+    still name this module. Equality is what binds them - the RL copy may not drop a refusal this
+    one makes either, or the row left behind would promise a check that branch no longer runs."""
+    mirrored = objective_rejections(RL_DRIVER)
+    assert mirrored, f"{RL_DRIVER} must keep its copy of {IS_OBJECTIVE} for these rows to read for it"
+    assert mirrored == objective_rejections(CURVE_DRIVER), (
+        f"{RL_DRIVER} and {CURVE_DRIVER} spell the refusals of {IS_OBJECTIVE} differently "
+        f"({mirrored ^ objective_rejections(CURVE_DRIVER)}); keep both copies refusing in one "
+        "wording, or give the other driver rows of its own in docs/training.md"
     )
 
 

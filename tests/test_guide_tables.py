@@ -23,7 +23,9 @@ import pytest
 from tests.guide_tables import (
     Guide,
     Note,
+    command_entry_points,
     coverage,
+    dispatched_names,
     imported_names,
     raised_texts,
     reachable_rejections,
@@ -395,6 +397,83 @@ def test_only_the_names_a_verifier_imports_absolutely_are_read_as_entry_points(t
     assert imported_names(importer, "verify/grading/service_liveness.py") == {
         "check_launches", "run_with_service_watch",
     }
+
+
+def test_a_module_a_job_starts_as_a_command_is_entered_through_its_own_guard(tmp_path):
+    """A trusted driver is started rather than imported, so the name its `__main__` guard calls is
+    what a route reaches it through. A helper defined beside it that nothing starts is not an entry
+    point, and neither is a name the guard calls that this module does not define."""
+    module = written(tmp_path, """
+        def run(config):
+            raise ValueError("replay cannot be scored")
+
+        def unused(config):
+            raise ValueError("nothing starts this")
+
+        if __name__ == "__main__":
+            run(parse_args())
+    """)
+
+    assert command_entry_points(module) == {"run"}
+    assert {rejection.texts for rejection in
+            reachable_rejections(module, command_entry_points(module))} == {
+        ("replay cannot be scored",),
+    }
+
+
+def test_a_helper_selected_out_of_a_table_is_read_as_one_the_module_reaches(tmp_path):
+    """A module may dispatch through a table instead of calling a name, and a call-graph walk
+    cannot see that: read through the command alone, the objective selected by kind would be
+    reported as a refusal no caller can reach and its row as stale."""
+    module = written(tmp_path, """
+        def ce_loss(response):
+            raise ValueError("non-finite cross_entropy weighted sum")
+
+        def is_loss(response):
+            raise ValueError("non-finite IS masked sum")
+
+        TRUSTED = {"sft": ce_loss, "opd": is_loss}
+
+        def run(config):
+            return TRUSTED[config["kind"]](forward(config))
+
+        if __name__ == "__main__":
+            run(read_config())
+    """)
+
+    assert reachable_rejections(module, command_entry_points(module)) == []
+    assert dispatched_names(module, "TRUSTED") == {"ce_loss", "is_loss"}
+
+
+@pytest.mark.parametrize("entry", ["lambda response: is_loss(response)", "partial(is_loss, 0.1)"])
+def test_a_table_entry_built_rather_than_named_is_refused(tmp_path, entry):
+    """A reading that passed over an entry it cannot name would under-report what a route reaches
+    and still pass, which is the one failure a binding read in both directions must not have."""
+    module = written(tmp_path, f"""
+        def is_loss(response):
+            raise ValueError("non-finite IS masked sum")
+
+        TRUSTED = {{"opd": {entry}}}
+    """)
+
+    with pytest.raises(AssertionError, match="hides what it selects"):
+        dispatched_names(module, "TRUSTED")
+
+
+@pytest.mark.parametrize("table", ["TRUSTED = dict(opd=is_loss)",
+                                   "TRUSTED = {}; TRUSTED = {'opd': is_loss}"])
+def test_a_dispatch_table_that_is_not_one_literal_is_refused(tmp_path, table):
+    """The entries of a table built by a call, or of one rebound a second time, are not in the
+    source either, so the helpers it selects cannot be read off it."""
+    module = written(tmp_path, f"""
+        def is_loss(response):
+            raise ValueError("non-finite IS masked sum")
+
+        {table}
+    """)
+
+    with pytest.raises(AssertionError, match="exactly one dict literal"):
+        dispatched_names(module, "TRUSTED")
 
 
 def test_a_row_a_more_specific_row_already_covers_is_reported_as_stale(tmp_path):

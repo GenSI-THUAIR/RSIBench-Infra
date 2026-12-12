@@ -18,7 +18,9 @@ Coverage is read by specificity rather than by bare containment, because a row q
 fixed part of a message: a short quote also matches the longer message of a different rejection,
 which would let the row covering it stand in for a rejection that has no row of its own. It is
 also read per route rather than per module, because a helper both routes share rejects more than
-either one can run: the rejections a guide owes rows for are the ones its own verifier reaches.
+either one can run: the rejections a guide owes rows for are the ones its own verifier reaches. A
+module a route starts as a command of its own is entered through the name its `__main__` guard
+calls, together with the helpers it selects out of a table instead of calling by name.
 Specificity decides which row a rejection belongs to, not whether the quote says anything, so the
 quote is held against the texts of the whole module as well: a piece several branches build names
 the rejection it was credited with only because longer rows claimed the rest. The notes a module
@@ -390,6 +392,43 @@ def imported_names(importer: str, module: str) -> set[str]:
     return {alias.name for node in ast.walk(parsed(importer))
             if isinstance(node, ast.ImportFrom) and node.module == dotted and not node.level
             for alias in node.names}
+
+
+def command_entry_points(module: str) -> set[str]:
+    """Return the functions one module's `__main__` guard calls, which is how a job runs it.
+
+    A trusted driver is not imported by the verifier that scores it: it is shipped into the job and
+    started as a command, so the name its own guard calls is the entry point a route reaches it
+    through. Reading that out of the source is what keeps a per-route reading of such a module from
+    resting on a name a test spelled out, which a renamed entry point would leave behind.
+    """
+    defined = functions(module)
+    guards = [node for node in parsed(module).body
+              if isinstance(node, ast.If) and "__main__" in string_literals(node.test)]
+    return {stated_name(child.func) for guard in guards for node in guard.body
+            for child in ast.walk(node) if isinstance(child, ast.Call)} & set(defined)
+
+
+def dispatched_names(module: str, holder: str) -> set[str]:
+    """Return the helpers one module-level table of *module* selects among, by the name each has.
+
+    A module may reach a helper through a table rather than through a call - the objective a curve
+    driver recomputes is selected out of one by training kind - and a call-graph walk cannot see
+    that, so a reading scoped to what an entry point calls would report the selected helpers as
+    unreachable and the rows documenting them as stale. An entry built out of anything but a name is
+    refused rather than read past: a table assembled at runtime hides what it selects, and a reading
+    that passed over one would under-report what a route reaches while still passing. Only the names
+    this module defines are returned, because a helper selected out of another module rejects there.
+    """
+    bound = [node.value for node in parsed(module).body
+             if isinstance(node, ast.Assign) and isinstance(node.value, ast.Dict)
+             and any(isinstance(target, ast.Name) and target.id == holder
+                     for target in node.targets)]
+    assert len(bound) == 1, f"{module} must bind {holder} to exactly one dict literal"
+    selected = {stated_name(value) for value in bound[0].values}
+    assert None not in selected, (
+        f"{module}: an entry of {holder} is built rather than named, which hides what it selects")
+    return selected & set(functions(module))
 
 
 def reachable_rejections(module: str, entry_points: Iterable[str]) -> list[Rejection]:
