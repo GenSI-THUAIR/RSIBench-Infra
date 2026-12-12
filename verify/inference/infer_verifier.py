@@ -75,6 +75,7 @@ from verify.grading.service_liveness import check_launches, check_ray_launches, 
 from verify.delivery.patch_eval import (
     ControllerExitError,
     ServiceEndpointError,
+    archive_detached_log,
     assert_port_owned,
     exec_detail,
     failure_log_tail,
@@ -90,6 +91,12 @@ CONFIG_NAME = "verifier-config.json"
 SERVICE_IDENTITY_NAME = "service-identity.json"
 _SERVICE_IDENTITY_MAX_BYTES = 64 * 1024
 _SERVICE_IDENTITY_TIMEOUT_SEC = 10
+# Floor for the clean-artifact phase; collecting video evidence raises it from a transfer estimate.
+CLEAN_ARTIFACT_BUDGET_SEC = 600
+# Budget for copying a failed benchmark driver's whole log to the host. That copy runs inside the
+# clean-artifact phase, so it gets half the floor above: the bounded tail fetch ahead of it plus
+# this archive still leave the phase room to raise the exit code it is already holding.
+BENCHMARK_LOG_ARCHIVE_SEC = CLEAN_ARTIFACT_BUDGET_SEC // 2
 # Matches verify/delivery/serve_controller.py WORKDIR/rank-0.{log,rc}:
 # rc file appears only after launch.sh (or its exec'd service) exits.
 SERVE_RC_PATH = "/workspace/deploy/rank-0.rc"
@@ -1152,7 +1159,7 @@ class InferVerifier(GrmGradedVerifier):
                 tag="clean-benchmark", timeout_sec=poll_budget,
                 poll_status=self._poll_benchmark_status,
             )
-        artifact_budget = 600
+        artifact_budget = CLEAN_ARTIFACT_BUDGET_SEC
         video_benchmark = raw_cfg.get("video_benchmark", {})
         if video_benchmark.get("mode") == "video-only" and config.collect_video_outputs:
             case_ids = [str(case_id) for case_id in video_benchmark["case_ids"]]
@@ -1167,7 +1174,9 @@ class InferVerifier(GrmGradedVerifier):
                 # 128KiB/s transfer.  Video evidence is large and serial; leave a
                 # bounded multiplier while retaining the verifier total deadline.
                 estimated = await estimate(remote_files)
-                artifact_budget = max(600, min(7200, math.ceil(estimated * 3)))
+                artifact_budget = max(
+                    CLEAN_ARTIFACT_BUDGET_SEC, min(7200, math.ceil(estimated * 3))
+                )
         async with phase(self.trial_paths.verifier_dir / 'phases', 'clean-artifact', artifact_budget):
             return await self._collect_clean_benchmark(benchmark_rc, raw_cfg, config)
 
@@ -1186,6 +1195,16 @@ class InferVerifier(GrmGradedVerifier):
         if "window_duration_sec" in raw_cfg.get("bench_serving", {}):
             await self._download_window_evidence()
         if benchmark_rc != 0:
+            # The verdict is held, so keep the evidence behind the quoted tail: copy the whole
+            # driver log off the pod before teardown deletes it. Only this branch pays for the
+            # transfer, and it stays bounded so it cannot spend the phase that raises below.
+            await archive_detached_log(
+                self.environment,
+                "clean-benchmark",
+                "/logs/verifier",
+                self.trial_paths.verifier_dir,
+                timeout_sec=BENCHMARK_LOG_ARCHIVE_SEC,
+            )
             raise RuntimeError(
                 f"Clean Benchmark job failed (rc={benchmark_rc}): {log_tail[-1500:]}"
             )

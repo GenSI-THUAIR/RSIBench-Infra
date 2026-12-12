@@ -67,6 +67,13 @@ repeats both comparisons on every copy a published result recorded — each copy
 accuracy, and the copies against each other field for field — which is where a receipt edited after
 the run is caught.
 
+A nonzero driver exit is the verdict that phase reports. Its message quotes only the tail kept as
+`<trial>/verifier/clean-benchmark.tail.log`, so the failing branch also copies the whole
+`/logs/verifier/clean-benchmark.log` beside it, under the same `archive_detached_log` rule the
+training route follows below. The copy is held to half the phase's floor budget, and only a failure
+pays for it: a run that passed is already explained by its tail, and a transfer that stalls must
+leave the phase time to raise the exit code it is holding.
+
 `TrainVerifier` holds the exit code of a detached driver as the verdict of a branch, and its failure
 message quotes only the last kilobytes of `/logs/verifier/<branch>/<kind>-<branch>-driver.log`.
 Teardown deletes the pod holding the rest, so a nonzero exit first copies the whole log into

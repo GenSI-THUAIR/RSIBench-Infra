@@ -7,6 +7,9 @@ the command that failed, only to say why - and those reads are what these checks
 * the `clean-benchmark.log` tail is archived for every run, before the exit code is examined, so a
   fetch that fails on a pod recycled between the two steps may neither void a run that had already
   passed nor discard a nonzero benchmark code;
+* a nonzero benchmark code also copies that whole log off the pod, under a budget small enough that
+  the clean-artifact phase can still raise the code it holds; a copy that fails, stalls, or was
+  never needed because the run passed leaves the verdict and the artifacts behind it untouched;
 * both serve-log tails are derived from `SERVE_LOG_PATH` through `_serve_log_tail`, which notes an
   absent tail instead of raising in place of the launch code or the port-ownership verdict, and that
   verdict keeps its own class so the deployment branch still routes it;
@@ -39,6 +42,7 @@ from unittest.mock import AsyncMock, patch
 from harbor.environments.base import ExecResult
 
 from tests.verifier_pod import VerifierPod, raising
+from verify.delivery import patch_eval
 from verify.delivery.patch_eval import ForeignPortOwner, ServiceNotListening
 from verify.inference import infer_verifier
 from verify.inference.infer_verifier import (
@@ -124,8 +128,9 @@ class CleanBenchmarkTailTest(unittest.IsolatedAsyncioTestCase):
         message = str(raised.exception)
         self.assertIn("Clean Benchmark job failed (rc=7)", message)
         self.assertIn("<log tail unavailable: TimeoutError: exec deadline>", message)
-        # The verdict is already held, so nothing downstream of it may be attempted.
-        self.assertEqual(self.environment.downloads, [])
+        # The verdict is already held: the only transfer behind it copies the log that explains
+        # the code, and no artifact of a run that never passed is collected.
+        self.assertEqual(self.environment.downloads, ["/logs/verifier/clean-benchmark.log"])
 
     async def test_a_benchmark_that_logged_nothing_is_archived_and_reported_as_such(self) -> None:
         self.environment.respond("tail -c", ExecResult(return_code=0, stdout=None, stderr=None))
@@ -157,6 +162,115 @@ class CleanBenchmarkTailTest(unittest.IsolatedAsyncioTestCase):
 
         with self.assertRaises(asyncio.CancelledError):
             await self.collect(0)
+
+
+class BenchmarkLogArchiveTest(unittest.IsolatedAsyncioTestCase):
+    """A failed benchmark driver's whole log is copied off the pod, and never speaks over the rc."""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self._tmp.name) / "verifier"
+        self.addCleanup(self._tmp.cleanup)
+        self.environment = VerifierPod()
+        self.environment.respond(
+            "tail -c", ExecResult(return_code=0, stdout="ValueError: gate payload truncated\n")
+        )
+
+    async def collect(self, benchmark_rc: int, environment: Any = None) -> Any:
+        return await InferVerifier._collect_clean_benchmark(
+            host(environment or self.environment, self.root), benchmark_rc, {}, PLAIN_CONFIG
+        )
+
+    def archive(self) -> Path:
+        return self.root / "clean-benchmark.log"
+
+    async def test_a_failed_benchmark_leaves_the_whole_log_beside_the_quoted_tail(self) -> None:
+        """Regression: only the last 3000 bytes reached the host, and teardown then deleted the
+        pod holding the rest, so whatever the tail cut off was gone by the time anyone read it."""
+        whole = b"request 1 ok\n" * 2000 + b"ValueError: gate payload truncated\n"
+        self.environment.publish("clean-benchmark.log", whole)
+
+        with self.assertRaises(RuntimeError) as raised:
+            await self.collect(5)
+
+        self.assertIn("Clean Benchmark job failed (rc=5)", str(raised.exception))
+        self.assertEqual(self.archive().read_bytes(), whole)
+        self.assertEqual(
+            (self.root / "clean-benchmark.tail.log").read_text(),
+            "ValueError: gate payload truncated",
+        )
+        self.assertEqual(self.environment.downloads, ["/logs/verifier/clean-benchmark.log"])
+
+    async def test_a_nonzero_benchmark_survives_a_log_that_cannot_be_archived(self) -> None:
+        """The copy is evidence, not a verdict: a pod that dropped the log keeps the exit code."""
+        with self.assertLogs(patch_eval.__name__, level=logging.WARNING) as logs:
+            with self.assertRaises(RuntimeError) as raised:
+                await self.collect(4)
+
+        self.assertEqual(
+            str(raised.exception),
+            "Clean Benchmark job failed (rc=4): ValueError: gate payload truncated",
+        )
+        self.assertFalse(self.archive().exists())
+        self.assertIn("clean-benchmark", logs.output[0])
+
+    async def test_a_passing_benchmark_does_not_pay_for_the_archive(self) -> None:
+        """Only a held failure has use for the bytes behind the tail, and the transfer is
+        unbounded in size, so a run that passed must not spend its artifact budget on one."""
+        self.environment.publish("clean-benchmark.log", b"request 1 ok\n")
+        self.environment.publish_benchmark(SUMMARY)
+
+        self.assertEqual(await self.collect(0), SUMMARY)
+
+        self.assertFalse(self.archive().exists())
+        self.assertNotIn("/logs/verifier/clean-benchmark.log", self.environment.downloads)
+
+    async def test_the_archive_is_bounded_well_inside_the_phase_that_raises(self) -> None:
+        """The copy runs inside the clean-artifact phase: one that spent the whole budget would
+        turn a held exit code into a timeout, so the call site hands it a budget of its own."""
+        with patch.object(infer_verifier, "archive_detached_log", AsyncMock()) as archive:
+            with self.assertRaises(RuntimeError):
+                await self.collect(3)
+
+        archive.assert_awaited_once_with(
+            self.environment,
+            "clean-benchmark",
+            "/logs/verifier",
+            self.root,
+            timeout_sec=infer_verifier.BENCHMARK_LOG_ARCHIVE_SEC,
+        )
+        self.assertLessEqual(
+            infer_verifier.BENCHMARK_LOG_ARCHIVE_SEC * 2,
+            infer_verifier.CLEAN_ARTIFACT_BUDGET_SEC,
+        )
+
+    async def test_an_archive_that_outlasts_its_budget_keeps_the_benchmark_verdict(self) -> None:
+        class SlowPod(VerifierPod):
+            async def download_file(self, remote, local, pod_name=None):
+                await asyncio.sleep(30)
+
+        slow = SlowPod()
+        slow.respond("tail -c", ExecResult(return_code=0, stdout="rank 0 aborted\n"))
+
+        with patch.object(infer_verifier, "BENCHMARK_LOG_ARCHIVE_SEC", 0.05):
+            with self.assertRaises(RuntimeError) as raised:
+                await self.collect(6, slow)
+
+        self.assertEqual(str(raised.exception), "Clean Benchmark job failed (rc=6): rank 0 aborted")
+        self.assertFalse(self.archive().exists())
+
+    async def test_cancellation_during_the_archive_is_not_absorbed(self) -> None:
+        """A verifier that lost its own deadline has no verdict left for this copy to protect."""
+
+        class CancelledPod(VerifierPod):
+            async def download_file(self, remote, local, pod_name=None):
+                raise asyncio.CancelledError()
+
+        cancelled = CancelledPod()
+        cancelled.respond("tail -c", ExecResult(return_code=0, stdout="rank 0 aborted\n"))
+
+        with self.assertRaises(asyncio.CancelledError):
+            await self.collect(8, cancelled)
 
 
 class ServeLogTailTest(unittest.IsolatedAsyncioTestCase):
