@@ -12,11 +12,17 @@ because their table coverage is complete: the liveness check both routes drive, 
 rejection about a watched service has a row and whose rejections about its own call have none, and
 the delivery helpers the host verifier runs, where coverage is only owed for the helpers this route
 reaches - the same module serves the training route, which documents the rest in its own guide.
+
+One row is held against more than its own text. The note a silent process leaves cannot be
+explained by the log it did not write, so its row names what that process was handed instead: the
+receipts it sends an operator to are bound to the modules that write them, and the two processes it
+says printed nothing are bound to what this route actually starts them from.
 """
 from __future__ import annotations
 
 import ast
 import builtins
+import re
 
 from tests.guide_tables import (
     BACKTICKED,
@@ -31,7 +37,8 @@ from tests.guide_tables import (
     returned_texts,
     stated_name,
 )
-from verify.delivery import patch_eval
+from verify.delivery import patch_eval, serve_controller
+from verify.inference import infer_verifier
 from verify.resources import PAYLOADS
 
 GUIDE = Guide("docs/evaluation.md")
@@ -60,6 +67,27 @@ RUN_FAILURES = ("RuntimeError", SELECTED)
 # timeout the table does quote, and a transient port probe is retried until `retry_async` reports
 # its own exhaustion instead.
 NOT_A_RUN_FAILURE = ("ValueError", "TypeError", "TimeoutError", "TransientError")
+CONTROLLER = "verify/delivery/serve_controller.py"
+# The note a process that wrote nothing leaves behind, the script a rank is started from - the
+# submission's own, so any output it had would have been the engine's - and the tag of the one
+# detached driver this route dispatches with a compiled contract.
+EMPTY_LOG = "<no log output>"
+LAUNCH_SCRIPT = "launch.sh"
+BENCHMARK_TAG = "clean-benchmark"
+# The receipts that row sends an operator to, each registered against the module that writes it:
+# the record of the layer one rank applied, and the compiled contract a driver is dispatched with.
+# A run whose log carried nothing is read through these, so a name no module produces would send
+# an operator looking for a file that is never written. Which call writes a name is not decidable
+# from a text scan, so the registration pins the producer and the check below holds that producer
+# to still spelling the name - a receipt that moves modules has to be re-registered here.
+SILENT_PROCESS_RECEIPTS = {
+    "oci-layer-rank-<n>.json": CONTROLLER,
+    infer_verifier.CONFIG_NAME: VERIFIER,
+}
+# How a receipt name is told apart from a field, a flag, or a message in the same cell, and how a
+# per-rank name is matched against the f-string a module spells it with.
+RECEIPT = re.compile(r"^[\w.-]+(?:<n>[\w.-]*)?\.(?:json|log|tar\.gz)$")
+RANK = re.compile(re.escape("<n>"))
 
 
 def verifier_imports() -> set[str]:
@@ -245,6 +273,80 @@ def test_the_host_table_leaves_out_the_delivery_rejections_this_route_cannot_pro
             f"{reason}; a trial of this route cannot be triaged from it, so the row belongs in "
             "the guide of the route that runs it, or in none"
         )
+
+
+def fix_cell(title: str, message: str) -> str:
+    """Return the fix column of the one row of a table that quotes *message*."""
+    _, *body = GUIDE.tables(title)[0]
+    found = [row[2] for row in body if GUIDE.quoted(row[0]) == message]
+    assert len(found) == 1, \
+        f"docs/evaluation.md must keep exactly one '{title}' row quoting {message!r}"
+    return found[0]
+
+
+def writes(module: str, name: str) -> bool:
+    """Say whether one module still spells one receipt name, per rank or whole."""
+    pattern = RANK.sub(lambda _: r"(?:\{[^{}]+\}|\d+)", re.escape(name))
+    return re.search(pattern, (ROOT / module).read_text()) is not None
+
+
+def dispatched_names(tag: str) -> set[str]:
+    """Return the names the host verifier interpolates into the command of one detached run."""
+    found: set[str] = set()
+    for node in ast.walk(parsed(VERIFIER)):
+        if not isinstance(node, ast.Call):
+            continue
+        keywords = {keyword.arg: keyword.value for keyword in node.keywords}
+        named = keywords.get("tag")
+        command = keywords.get("command")
+        if command is None or not isinstance(named, ast.Constant) or named.value != tag:
+            continue
+        found |= {stated_name(child.value) or "" for child in ast.walk(command)
+                  if isinstance(child, ast.FormattedValue)}
+    return found
+
+
+def test_the_empty_log_row_sends_an_operator_to_receipts_this_route_writes():
+    """The fix for a log that carried nothing cannot be read in that log, so the row names the
+    files the run wrote elsewhere - and a row naming a file no module produces is worse than no
+    row, because an operator cannot tell an absent receipt from one they failed to find. Each name
+    is therefore registered against the module that writes it, and a new one has to be registered
+    here rather than quoted into the row untested."""
+    quoted = {token for token in BACKTICKED.findall(fix_cell(HOST, EMPTY_LOG))
+              if RECEIPT.match(token)}
+    assert quoted == set(SILENT_PROCESS_RECEIPTS), (
+        f"docs/evaluation.md sends an operator reading {EMPTY_LOG!r} to {sorted(quoted)}; register "
+        "each receipt here with the module that writes it, so no row can name an absent file"
+    )
+    for name, module in SILENT_PROCESS_RECEIPTS.items():
+        assert writes(module, name), (
+            f"docs/evaluation.md tells an operator to read {name} when a log carried nothing, "
+            f"but {module} no longer writes it"
+        )
+
+
+def test_the_empty_log_row_names_what_this_route_starts_each_silent_process_from():
+    """The same row says which process printed nothing, and both halves are held here. A rank is
+    started from the submission's own launch script, so that script is what an operator reads to
+    see what died before its first write. The trusted benchmark driver is dispatched with the
+    compiled contract instead, which is why the row sends an operator to the contract rather than
+    into the bundle: a route that handed either process something else would leave the row naming
+    the wrong input, with nothing in the empty log to contradict it."""
+    cell = fix_cell(HOST, EMPTY_LOG)
+    runner = serve_controller.ServiceRunner(0, "/workspace/engine")
+    assert str(runner.launch_script) == f"/workspace/engine/{LAUNCH_SCRIPT}", (
+        f"{CONTROLLER} starts a rank from {runner.launch_script}, which docs/evaluation.md calls "
+        f"the submission's own {LAUNCH_SCRIPT}"
+    )
+    assert LAUNCH_SCRIPT in BACKTICKED.findall(cell), (
+        f"docs/evaluation.md must keep naming {LAUNCH_SCRIPT} as what a silent rank was running, "
+        f"because {CONTROLLER} starts the rank from nothing else"
+    )
+    assert "CONFIG_NAME" in dispatched_names(BENCHMARK_TAG), (
+        f"{VERIFIER} dispatches the {BENCHMARK_TAG} driver without "
+        f"{infer_verifier.CONFIG_NAME}; docs/evaluation.md would send an operator to a contract "
+        "that driver was never handed"
+    )
 
 
 def test_the_host_table_only_names_modules_the_host_verifier_runs():
