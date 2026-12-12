@@ -11,9 +11,14 @@ answering, and two things used to make them unroutable:
 * a probe that exits nonzero without printing left `status unconfirmed:` with nothing after it, so
   a silent shell carried no verdict at all.
 
-Both are now named through the helpers of `verify/delivery/patch_eval.py`, which the verifiers
-already use for the same two questions: `pod_label` for the pod a per-pod command was sent to, and
-`exec_detail` for whichever stream spoke, else the exit code. The pod the rejections are driven
+A third reading was inconsistent rather than unroutable: the log tail that explains an exited rank
+was fetched here by hand, so an empty log read as `log unavailable` - which sounds like a fetch that
+never ran - while the same empty log read as `<no log output>` everywhere a verifier reported one.
+
+All three are now named through the helpers of `verify/delivery/patch_eval.py`, which the verifiers
+already use for the same questions: `pod_label` for the pod a per-pod command was sent to,
+`exec_detail` for whichever stream spoke, else the exit code, and `failure_log_tail` for the tail
+itself, read on the rank's own pod and on this check's own budget. The pod the rejections are driven
 against is `tests/verifier_pod.py`, so a programmed failure - a probe that cannot be reached, a log
 tail that cannot be fetched - fails the way the real transport does. A diagnostic may still only
 explain the verdict: an unfetchable log tail keeps the exit code that was already decided.
@@ -24,7 +29,7 @@ Everything runs offline against doubles: no pod, service, or model is started.
 from __future__ import annotations
 
 import unittest
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from harbor.environments.base import ExecResult
 
@@ -216,7 +221,7 @@ class ServiceExitTest(unittest.IsolatedAsyncioTestCase):
         error = await self.exited([None])
 
         self.assertEqual(
-            str(error), "infer rank-0 (default pod) service_failed rc=DEAD: log unavailable"
+            str(error), "infer rank-0 (default pod) service_failed rc=DEAD: <no log output>"
         )
 
     async def test_an_unfetchable_tail_does_not_replace_the_exit_code(self) -> None:
@@ -229,8 +234,68 @@ class ServiceExitTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             str(error),
             "infer rank-0 (default pod) service_failed rc=4: "
-            "log retrieval failed: pod was recycled",
+            "<log tail unavailable: RuntimeError: pod was recycled>",
         )
+
+    async def test_a_tail_failure_of_any_kind_is_noted_rather_than_raised(self) -> None:
+        """A transport may fail in ways no exception list anticipates; the verdict still stands."""
+        errors = (
+            ValueError("platform client refused the request"),
+            TimeoutError("exec deadline"),
+            OSError("transport closed"),
+        )
+        for error in errors:
+            with self.subTest(error=type(error).__name__):
+                self.environment = VerifierPod()
+                self.environment.respond(
+                    state(0), ExecResult(return_code=0, stdout="1\n", stderr="")
+                )
+                self.environment.respond(log(0), raising(error))
+
+                raised = await self.exited([None])
+
+                self.assertEqual(
+                    str(raised),
+                    "infer rank-0 (default pod) service_failed rc=1: "
+                    f"<log tail unavailable: {type(error).__name__}: {error}>",
+                )
+
+    async def test_the_tail_is_read_on_this_checks_own_budget(self) -> None:
+        """The watch runs beside a driver, so explaining an exit may not cost a phase deadline."""
+        self.environment.respond(state(0), ExecResult(return_code=0, stdout="2\n", stderr=""))
+        self.environment.respond(log(0), ExecResult(return_code=0, stdout="assertion failed"))
+
+        await self.exited([None])
+
+        tail = self.environment.commands(log(0))[0]
+        self.assertEqual(tail.command, "tail -c 3000 /workspace/deploy/rank-0.log")
+        self.assertEqual(tail.timeout_sec, service_liveness.LAUNCH_LOG_TAIL_SEC)
+        self.assertLess(service_liveness.LAUNCH_LOG_TAIL_SEC, 30)
+
+
+class TailNoteHomeTest(unittest.TestCase):
+    """The notes an absent log leaves live in one module, the way the pod label does."""
+
+    def test_the_tail_is_fetched_through_the_shared_helper(self) -> None:
+        self.assertIs(service_liveness.failure_log_tail, patch_eval.failure_log_tail)
+
+    def test_the_launch_directory_is_the_one_the_controller_writes(self) -> None:
+        """A tail read from another directory would explain an exit with somebody else's log."""
+        self.assertEqual(
+            service_liveness.LAUNCH_DIR,
+            PurePosixPath(patch_eval.SERVE_HEAD_LOG_PATH).parent.as_posix(),
+        )
+
+    def test_only_one_module_spells_the_notes_an_absent_log_leaves(self) -> None:
+        """A second spelling is how an empty log starts reading as a fetch that never ran."""
+        for note in ("<no log output>", "<log tail unavailable"):
+            with self.subTest(note=note):
+                spelled = sorted(
+                    path.relative_to(REPO_ROOT).as_posix()
+                    for path in (REPO_ROOT / "verify").rglob("*.py")
+                    if note in path.read_text()
+                )
+                self.assertEqual(spelled, ["verify/delivery/patch_eval.py"])
 
 
 if __name__ == "__main__":

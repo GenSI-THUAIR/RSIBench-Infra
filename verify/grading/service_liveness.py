@@ -17,9 +17,15 @@ from collections.abc import Awaitable, Callable, Sequence
 from pathlib import Path
 from typing import TypeVar
 
-from verify.delivery.patch_eval import exec_detail, pod_label
+from verify.delivery.patch_eval import exec_detail, failure_log_tail, pod_label
 
 T = TypeVar("T")
+
+# Where serve_controller._launch writes the rc/PID state and the stdout of every rank.
+LAUNCH_DIR = "/workspace/deploy"
+# Budget for the log tail of an exited rank: the verdict is already decided, and the probe this
+# check runs beside it allows 30s, so the explanation may not cost more than a fraction of that.
+LAUNCH_LOG_TAIL_SEC = 5
 
 
 class ServiceExitedError(RuntimeError):
@@ -63,12 +69,15 @@ async def check_launches(environment, pods: Sequence[str | None], *, label: str)
     Both routes drive this check, so each rejection names the rank, the pod it was probed on
     through the shared `pod_label` - a single-node topology probes the job's only pod without
     naming it - and, for a probe that answered without printing, the exit code `exec_detail`
-    quotes where the output belongs.
+    quotes where the output belongs. The log tail that explains an exited rank is read through
+    the shared `failure_log_tail`, on that rank's own pod and on this check's own budget, so a
+    tail that is empty or cannot be read carries the same note an operator reads on either route
+    and never replaces the exit code this check already holds.
     """
     if not pods or len(set(pods)) != len(pods):
         raise ValueError(f"Invalid service topology: {pods}")
     for rank, pod in enumerate(pods):
-        prefix = f"/workspace/deploy/rank-{rank}"
+        prefix = f"{LAUNCH_DIR}/rank-{rank}"
         command = (
             f"if test -f {prefix}.rc; then cat {prefix}.rc; "
             f"elif test -s {prefix}.pid; then read -r pid < {prefix}.pid; "
@@ -88,13 +97,10 @@ async def check_launches(environment, pods: Sequence[str | None], *, label: str)
         # Legacy launch contracts allow daemonized rc=0; endpoint ownership is verified separately.
         if marker in {"RUNNING", "0"}:
             continue
-        detail = "log unavailable"
-        try:
-            async with asyncio.timeout(5):
-                tail = await environment.exec(f"tail -c 3000 {prefix}.log", cwd="/tmp", timeout_sec=5, pod_name=pod)
-            detail = tail.stdout or tail.stderr or detail
-        except (OSError, RuntimeError, TimeoutError, subprocess.SubprocessError) as exc:
-            detail = f"log retrieval failed: {exc}"
+        detail = await failure_log_tail(
+            environment, f"rank-{rank}", LAUNCH_DIR,
+            pod_name=pod, timeout_sec=LAUNCH_LOG_TAIL_SEC,
+        )
         raise ServiceExitedError(
             f"{label} rank-{rank} ({pod_label(pod)}) service_failed rc={marker}: {detail}")
 

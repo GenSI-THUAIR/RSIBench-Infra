@@ -56,6 +56,7 @@ from verify.delivery.patch_eval import (
     CONFIG_NAME,
     CONTROLLER_NAME,
     LOG_ARCHIVE_TIMEOUT_SEC,
+    LOG_TAIL_TIMEOUT_SEC,
     METADATA_NAME,
     OCI_LAYER_NAME,
     PORT_PROBE_NAME,
@@ -1137,7 +1138,33 @@ class TailLogTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await tail_log(environment, "gate-driver"), "driver traceback")
         call = environment.commands("tail -c")[0]
         self.assertEqual(call.command, "tail -c 3000 /logs/verifier/gate-driver.log")
-        self.assertEqual(call.timeout_sec, 120)
+        self.assertEqual(call.timeout_sec, LOG_TAIL_TIMEOUT_SEC)
+        self.assertEqual(LOG_TAIL_TIMEOUT_SEC, 120)
+        self.assertIsNone(call.pod_name)
+
+    async def test_a_per_pod_log_is_read_on_the_pod_that_wrote_it(self) -> None:
+        """A worker's log exists only on its own pod, so the read has to be routed there."""
+        environment = ServiceEnvironment()
+        environment.respond("tail -c", ExecResult(return_code=0, stdout="killed by signal"))
+
+        tail = await tail_log(
+            environment, "rank-1", "/workspace/deploy", pod_name="serve-pod-1", timeout_sec=5
+        )
+
+        self.assertEqual(tail, "killed by signal")
+        call = environment.commands("tail -c")[0]
+        self.assertEqual(call.command, "tail -c 3000 /workspace/deploy/rank-1.log")
+        self.assertEqual((call.pod_name, call.timeout_sec), ("serve-pod-1", 5))
+
+    async def test_a_read_that_never_answers_ends_on_its_own_budget(self) -> None:
+        """A caller inside a bounded phase may not be held by a transport that ignores its own."""
+
+        class SilentEnvironment(ServiceEnvironment):
+            async def exec(self, command, cwd=None, timeout_sec=None, user=None, pod_name=None):
+                await asyncio.sleep(30)
+
+        with self.assertRaises(TimeoutError):
+            await tail_log(SilentEnvironment(), "gate-driver", timeout_sec=0.05)
 
     async def test_a_custom_logs_directory_is_used(self) -> None:
         environment = ServiceEnvironment()
@@ -1182,6 +1209,59 @@ class FailureLogTailTest(unittest.IsolatedAsyncioTestCase):
             environment.commands("tail -c")[0].command,
             "tail -c 3000 /logs/verifier/curve-preflight/curve-preflight.log",
         )
+
+    async def test_a_per_pod_fetch_keeps_its_pod_and_its_budget(self) -> None:
+        """The liveness check reads one rank's log on that rank's pod, inside its own phase."""
+        environment = ServiceEnvironment()
+        environment.respond("tail -c", ExecResult(return_code=0, stdout="  CUDA OOM\n"))
+
+        note = await failure_log_tail(
+            environment, "rank-0", "/workspace/deploy", pod_name="serve-pod-0", timeout_sec=5
+        )
+
+        self.assertEqual(note, "CUDA OOM")
+        call = environment.commands("tail -c")[0]
+        self.assertEqual(call.command, "tail -c 3000 /workspace/deploy/rank-0.log")
+        self.assertEqual((call.pod_name, call.timeout_sec), ("serve-pod-0", 5))
+
+    async def test_the_default_budget_is_the_published_constant(self) -> None:
+        """A caller that names no budget must get the one the module publishes, on both helpers."""
+        for helper in (tail_log, failure_log_tail):
+            with self.subTest(helper=helper.__name__):
+                default = inspect.signature(helper).parameters["timeout_sec"].default
+                self.assertEqual(default, LOG_TAIL_TIMEOUT_SEC)
+                self.assertIsNone(inspect.signature(helper).parameters["pod_name"].default)
+
+    async def test_a_fetch_that_never_answers_becomes_a_note(self) -> None:
+        """A hung read is the one way the fetch could still eat the budget behind a verdict."""
+
+        class SilentEnvironment(ServiceEnvironment):
+            async def exec(self, command, cwd=None, timeout_sec=None, user=None, pod_name=None):
+                await asyncio.sleep(30)
+
+        with self.assertLogs(patch_eval.__name__, level=logging.WARNING) as logs:
+            note = await failure_log_tail(
+                SilentEnvironment(), "rank-2", "/workspace/deploy",
+                pod_name="serve-pod-2", timeout_sec=0.05,
+            )
+
+        self.assertTrue(note.startswith("<log tail unavailable: TimeoutError:"))
+        self.assertIn("rank-2 on serve-pod-2", logs.records[0].getMessage())
+
+    async def test_an_unroutable_fetch_names_the_pod_it_was_sent_to(self) -> None:
+        """A single-node read is named the way every other per-pod diagnostic names its target."""
+        for pod, expected in (("serve-pod-1", "serve-pod-1"), (None, "default pod")):
+            with self.subTest(pod=pod):
+                environment = ServiceEnvironment()
+                environment.respond("tail -c", _raising(RuntimeError("pod was recycled")))
+                with self.assertLogs(patch_eval.__name__, level=logging.WARNING) as logs:
+                    note = await failure_log_tail(
+                        environment, "rank-1", "/workspace/deploy", pod_name=pod
+                    )
+                self.assertEqual(
+                    note, "<log tail unavailable: RuntimeError: pod was recycled>"
+                )
+                self.assertIn(f"rank-1 on {expected}", logs.records[0].getMessage())
 
     async def test_a_driver_that_logged_nothing_says_so(self) -> None:
         """An empty tail must read as evidence, not as a message the caller forgot to fill in."""

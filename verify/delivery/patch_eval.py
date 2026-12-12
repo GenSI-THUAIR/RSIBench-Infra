@@ -42,6 +42,8 @@ SERVE_PID_PATH = "/workspace/deploy/rank-0.pid"
 SERVE_HEAD_LOG_PATH = "/workspace/deploy/rank-0.log"
 # Budget for copying a finished driver log to the host; see archive_detached_log.
 LOG_ARCHIVE_TIMEOUT_SEC = 600
+# Budget for one log tail read only to explain a verdict already held; see tail_log.
+LOG_TAIL_TIMEOUT_SEC = 120
 
 
 async def upload_trusted_bundle(environment, files: list[Path], output_dir: Path, remote: str) -> None:
@@ -656,28 +658,57 @@ done
 
 
 async def tail_log(
-    environment: PatchEnvironment, tag: str, logs_dir: str = "/logs/verifier"
+    environment: PatchEnvironment,
+    tag: str,
+    logs_dir: str = "/logs/verifier",
+    *,
+    pod_name: str | None = None,
+    timeout_sec: float = LOG_TAIL_TIMEOUT_SEC,
 ) -> str:
-    """Fetch the tail of a detached driver log for failure diagnostics."""
-    tail = await environment.exec(
-        f"tail -c 3000 {logs_dir}/{tag}.log", cwd="/tmp", timeout_sec=120
-    )
+    """Fetch the tail of a detached driver log for failure diagnostics.
+
+    A log written per pod only exists on the pod that wrote it, so *pod_name* routes the read the
+    way `PatchEnvironment.exec` routes every per-pod command; a single-node topology leaves it
+    unset and the platform reads the job's only pod. *timeout_sec* bounds the read twice - on the
+    exec itself and on the wait for it - so a transport that ignores its own budget cannot hold a
+    caller that is only collecting an explanation. A caller on a tight phase budget lowers it.
+    """
+    async with asyncio.timeout(timeout_sec):
+        tail = await environment.exec(
+            f"tail -c 3000 {logs_dir}/{tag}.log", cwd="/tmp", timeout_sec=timeout_sec,
+            pod_name=pod_name,
+        )
     return tail.stdout or tail.stderr or ""
 
 
 async def failure_log_tail(
-    environment: PatchEnvironment, tag: str, logs_dir: str = "/logs/verifier"
+    environment: PatchEnvironment,
+    tag: str,
+    logs_dir: str = "/logs/verifier",
+    *,
+    pod_name: str | None = None,
+    timeout_sec: float = LOG_TAIL_TIMEOUT_SEC,
 ) -> str:
     """Return a detached driver log tail for a failure message, or a note saying why it is absent.
 
-    A caller here already holds its verdict - a nonzero driver exit code - and reads the tail only
-    to explain it. Letting the fetch raise would discard that verdict and report the transport
-    error in its place, so every failure of the fetch itself becomes a readable note instead.
+    A caller here already holds its verdict - a nonzero driver exit code, or a rank that stopped
+    answering - and reads the tail only to explain it. Letting the fetch raise would discard that
+    verdict and report the transport error in its place, so every failure of the fetch itself
+    becomes a readable note instead: `<log tail unavailable: ...>` for a read that could not run,
+    `<no log output>` for one that answered with nothing. Every caller - the two verifiers and the
+    liveness check both routes drive - reports an absent log through these two notes, so one reads
+    the same wherever it appears.
+
+    *pod_name* and *timeout_sec* are passed through to `tail_log`, which documents them.
     """
     try:
-        tail = await tail_log(environment, tag, logs_dir)
+        tail = await tail_log(
+            environment, tag, logs_dir, pod_name=pod_name, timeout_sec=timeout_sec
+        )
     except Exception as exc:  # noqa: BLE001 - diagnostics must never replace the driver verdict
-        logging.getLogger(__name__).warning("Log tail unavailable for %s: %s", tag, exc)
+        logging.getLogger(__name__).warning(
+            "Log tail unavailable for %s on %s: %s", tag, pod_label(pod_name), exc
+        )
         return f"<log tail unavailable: {type(exc).__name__}: {exc}>"
     return tail.strip() or "<no log output>"
 
