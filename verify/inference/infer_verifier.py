@@ -93,6 +93,11 @@ _SERVICE_IDENTITY_MAX_BYTES = 64 * 1024
 _SERVICE_IDENTITY_TIMEOUT_SEC = 10
 # Floor for the clean-artifact phase; collecting video evidence raises it from a transfer estimate.
 CLEAN_ARTIFACT_BUDGET_SEC = 600
+# How far that estimate may raise the floor. The estimator is sized for a conservative 128KiB/s
+# transfer while video evidence is large and serial, hence the multiplier; the ceiling keeps one
+# slow media transfer from spending the verifier's own total deadline.
+CLEAN_ARTIFACT_BUDGET_CEILING_SEC = 7200
+CLEAN_ARTIFACT_TRANSFER_MULTIPLIER = 3
 # Budget for copying a failed benchmark driver's whole log to the host. That copy runs inside the
 # clean-artifact phase, so it gets half the floor above: the bounded tail fetch ahead of it plus
 # this archive still leave the phase room to raise the exit code it is already holding.
@@ -559,6 +564,44 @@ def _published_gate_matches(summary_gate: object, gate_result: object) -> bool:
     is not a guarantee worth resting a scoring rejection on.
     """
     return json.dumps(summary_gate, sort_keys=True) == json.dumps(gate_result, sort_keys=True)
+
+
+def _video_evidence_transfer(video_benchmark: Mapping[str, object]) -> list[str]:
+    """List what a media-collecting video-only run brings back inside the clean-artifact phase."""
+    case_ids = [str(case_id) for case_id in cast(Any, video_benchmark["case_ids"])]
+    return [
+        "/logs/verifier/video-evidence.json",
+        "/logs/verifier/benchmark-summary.json",
+        *[f"/logs/verifier/video-outputs/{case_id}.mp4" for case_id in case_ids],
+    ]
+
+
+async def _clean_artifact_budget(
+    environment: object, raw_cfg: Mapping[str, object], config: VerifierConfig
+) -> int:
+    """Size the clean-artifact phase: the shared floor, raised for the media a video run returns.
+
+    Only a video-only task that collects media moves anything large here, and only an environment
+    able to estimate a transfer may raise the floor: `completed_files_budget` is optional, so a
+    platform without it collects under the same floor every other task uses. The estimate is
+    multiplied and then capped, because a phase budget is what aborts an evaluation - one slow
+    transfer may neither outlive the verifier's own deadline nor shorten the floor the rest of the
+    collection step still has to finish inside.
+    """
+    video_benchmark = cast(Any, raw_cfg.get("video_benchmark", {}))
+    if video_benchmark.get("mode") != "video-only" or not config.collect_video_outputs:
+        return CLEAN_ARTIFACT_BUDGET_SEC
+    estimate = getattr(environment, "completed_files_budget", None)
+    if estimate is None:
+        return CLEAN_ARTIFACT_BUDGET_SEC
+    estimated = await estimate(_video_evidence_transfer(video_benchmark))
+    return max(
+        CLEAN_ARTIFACT_BUDGET_SEC,
+        min(
+            CLEAN_ARTIFACT_BUDGET_CEILING_SEC,
+            math.ceil(estimated * CLEAN_ARTIFACT_TRANSFER_MULTIPLIER),
+        ),
+    )
 
 
 def _build_rollout_rewards(
@@ -1159,24 +1202,7 @@ class InferVerifier(GrmGradedVerifier):
                 tag="clean-benchmark", timeout_sec=poll_budget,
                 poll_status=self._poll_benchmark_status,
             )
-        artifact_budget = CLEAN_ARTIFACT_BUDGET_SEC
-        video_benchmark = raw_cfg.get("video_benchmark", {})
-        if video_benchmark.get("mode") == "video-only" and config.collect_video_outputs:
-            case_ids = [str(case_id) for case_id in video_benchmark["case_ids"]]
-            remote_files = [
-                "/logs/verifier/video-evidence.json",
-                "/logs/verifier/benchmark-summary.json",
-                *[f"/logs/verifier/video-outputs/{case_id}.mp4" for case_id in case_ids],
-            ]
-            estimate = getattr(self.environment, "completed_files_budget", None)
-            if estimate is not None:
-                # completed_files_budget is intentionally conservative for normal
-                # 128KiB/s transfer.  Video evidence is large and serial; leave a
-                # bounded multiplier while retaining the verifier total deadline.
-                estimated = await estimate(remote_files)
-                artifact_budget = max(
-                    CLEAN_ARTIFACT_BUDGET_SEC, min(7200, math.ceil(estimated * 3))
-                )
+        artifact_budget = await _clean_artifact_budget(self.environment, raw_cfg, config)
         async with phase(self.trial_paths.verifier_dir / 'phases', 'clean-artifact', artifact_budget):
             return await self._collect_clean_benchmark(benchmark_rc, raw_cfg, config)
 

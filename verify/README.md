@@ -56,8 +56,16 @@ attempt rather than being published as a zero quality score. A launch wrapper th
 itself broke is not infrastructure: that stays a candidate failure and is scored by the domain
 verifier.
 
-`InferVerifier` collects benchmark artifacts in a `clean-artifact` phase of its own. The trusted
-driver publishes one gate object twice, as `gate-result.json` and as the `gate` key of
+`InferVerifier` collects benchmark artifacts in a `clean-artifact` phase of its own, sized before the
+phase opens. Every task collects under one floor budget, because what comes back is a handful of
+small documents. The exception is a video-only task that also returns its generated MP4 files: that
+transfer is large and serial, so the floor is raised from what the platform estimates it will take —
+multiplied, because the estimate assumes a conservative transfer rate, and then capped, because one
+slow copy may neither outlive the verifier's own deadline nor shorten the floor the rest of the
+collection still has to finish inside. Pricing a transfer is an optional platform capability, so a
+platform that cannot estimate one collects under the same floor as every other task.
+
+The trusted driver publishes one gate object twice, as `gate-result.json` and as the `gate` key of
 `benchmark-summary.json`, and the collection step reconciles the two copies for every gate kind
 before a reward is computed: a copy that was tampered with or truncated on the way back ends the
 trial instead of being priced. A `gate-result.json` that is not a readable JSON object is refused by
