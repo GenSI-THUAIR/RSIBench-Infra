@@ -297,6 +297,16 @@ run configuration or the task path you wrote: nothing is launched and nothing is
 configuration resolves, so a row is the whole fix. The rows quoting `schemas/training_run.py` are
 the refusals of [step 3](#3-compile-the-run-offline).
 
+Every failure of a run the host verifier reports has a row here as well. That module rejects two
+different things, and the exception each `raise` builds says which: a `RuntimeError` or a
+`FileNotFoundError` ends the trial over the run itself - an artifact the trial never collected, a
+topology the platform did not grant, a remote command that failed, a driver that exited nonzero, or
+a gate verdict the harness still owes a retry - and each one leaves evidence beside the trial, so a
+row can say where to read it. A `ValueError` or a `TypeError` from the same module is a verdict on
+the compiled `tests/verifier-config.json` a task author wrote, which step 3 already reports before
+any cluster is held; one of those has a row anyway, because two experiment blocks that each look
+right on their own can still produce it.
+
 Both published contracts set `ray_isolation: true`, so starting a branch also means attesting an
 isolated Ray cluster against that branch's exact pod set, on one node as well as on two; the rows
 quoting `Ray isolation` are that stage. The three rows about runtime adapter evidence arise only
@@ -318,10 +328,12 @@ while a contract pins a `runtime_adapter`, which neither published training cont
 | `runtime.training cannot compile it` | `schemas/training_run.py` | The task path names an inference task. Launch it through the inference route |
 | `Training compilation only supports` | `schemas/training_run.py` | The contract declares a `training_kind` this route cannot grade; the message prints the kinds it can and the one it read. Only `sft` and `rl` curves are scored |
 | `Training recipe is pending real-cluster calibration and cannot be scored` | `schemas/performance_baseline.py` | The contract has no measured denominator yet. Record one before asking for a score |
+| `Missing evaluation artifact:` | `verify/training/train_verifier.py` | A top-level artifact of the trial is not under `<trial>/artifacts/`; the message prints the path it looked for. The verifier reads two of them before either branch starts - the submission the contract names through `layer_artifact` or `patch_artifact`, and `patch-metadata.json` - so a trial that reaches this has nothing to grade: the agent left no submission behind, or collection never ran. No cluster has been held yet |
 | `topology mismatch` | `verify/training/train_verifier.py` | The platform reported fewer or duplicate pods than the branch requires. The job was scheduled smaller than it was requested |
 | `Gate and Performance critical configuration fingerprints must match` | `verify/training/train_verifier.py` | The two branches would train different workloads. Compare the `overrides` of both experiments in `task.yaml` |
 | `driver failed (rc=` | `verify/training/train_verifier.py` | The trusted driver of that branch exited nonzero. The message names the branch, the exit code, and the tail of `/logs/verifier/<branch>/<kind>-<branch>-driver.log`; the whole log is copied to `<trial>/verifier/<branch>/<kind>-<branch>-driver.log` before teardown deletes the pod, so read it when the tail cut off the cause |
 | `PPO curve preflight failed (rc=` | `verify/training/train_verifier.py` | The remote preflight over the frozen `rl-curve/5` or `rl-curve/6` assets exited nonzero, before any Gate job started. Read the quoted tail, or the whole log copied to `<trial>/verifier/curve-assets/curve-preflight.log`: nothing has been trained yet |
+| `Gate reference assets were not loaded` | `verify/training/train_verifier.py` | The gate branch finished, but the curve protocol that `gate_policy.version` selects handed back no reference, so the gate signals have nothing to be graded against. A gate is never scored against an absent reference and no `gate-result.json` is written; report the trial with `<trial>/verifier/curve-assets/`, which holds whatever the preflight did fetch |
 | `service_failed rc=` | `verify/grading/service_liveness.py` | The launch process of a rank exited while the branch's driver was still running, so the driver is abandoned at once. The message names the branch, the rank, the pod it was probed on, the exit code, and the tail of `/workspace/deploy/rank-<n>.log` read on that rank's own pod, and the watch records `service-failure/1` evidence beside the trial. A tail that is empty, or that could not be fetched, reads as the note of one of the two rows below and never replaces the exit code |
 | `status unconfirmed:` | `verify/grading/service_liveness.py` | The liveness probe of a rank answered with something other than a rank state; the quoted detail is whichever stream it wrote, else its exit code. A running driver keeps a bounded grace window to surface its own failure first, because an unconfirmed state is not an exit |
 | `probe failed:` | `verify/grading/service_liveness.py` | The probe could not reach the named pod of that rank on any attempt. That is infrastructure evidence rather than a defect of the submission; repeat the branch |

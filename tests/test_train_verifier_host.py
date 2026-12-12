@@ -13,6 +13,7 @@ import hashlib
 import json
 import logging
 from pathlib import Path
+import re
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -509,17 +510,27 @@ def test_branch_failures_are_raised_and_never_scored(tmp_path, monkeypatch, fail
 
 
 def test_unloaded_curve_assets_are_not_scored(tmp_path, monkeypatch):
+    """A gate is never graded against an absent reference, so no score record is left behind."""
     fixture = harness(tmp_path, monkeypatch, gate_result={"status": "PASS", "passed": True})
     fixture.verifier._preflight_curve_assets = AsyncMock(return_value=None)
     with pytest.raises(RuntimeError, match="Gate reference assets were not loaded"):
         score(fixture)
     assert not fixture.evaluated
+    assert not (fixture.verifier_dir / "gate-result.json").exists()
 
 
-def test_missing_submission_artifact_is_named(tmp_path, monkeypatch):
+@pytest.mark.parametrize("artifact", ["submission", "patch-metadata.json"])
+def test_missing_evaluation_artifact_is_named_by_the_path_it_was_looked_for_at(
+    tmp_path, monkeypatch, artifact
+):
+    """Both artifacts the trial is graded from are read before either branch starts, and the one
+    that is absent is named by its path: a trial with no submission has nothing to grade, and the
+    operator reading the message has to know which of the two never arrived."""
     fixture = harness(tmp_path, monkeypatch, gate_result={"status": "PASS", "passed": True})
-    (fixture.artifacts_dir / fixture.config.patch_artifact).unlink()
-    with pytest.raises(FileNotFoundError, match=fixture.config.patch_artifact):
+    name = fixture.config.patch_artifact if artifact == "submission" else artifact
+    missing = fixture.artifacts_dir / name
+    missing.unlink()
+    with pytest.raises(FileNotFoundError, match=f"Missing evaluation artifact: {re.escape(str(missing))}"):
         score(fixture)
 
 

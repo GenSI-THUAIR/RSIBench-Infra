@@ -7,14 +7,17 @@ guide following, and a new rejection reaches an operator with no row at all. Eac
 against the real compiler, the real contracts, and the real modules, so the guide cannot describe a
 route the repository no longer has.
 
-Four modules are held in the last direction as well, because this table covers them completely:
-the offline compiler, whose every refusal is a verdict on the configuration a caller wrote, the RL
-performance contract, whose every rejection has a row, and the two modules both routes drive - the
-liveness check, and the delivery helpers that ship trusted code into a job, start the patched
-service, and poll the detached drivers. The shared pair is read on the subset this route reaches -
-the names its verifier imports, and whatever those call. A shared module read whole would owe this
-guide rows for failures only the inference route can produce, and would credit a row quoting the
-fixed part of a message with the longer message of a branch this route never runs.
+Five modules are held in the last direction as well. Four because this table covers them
+completely: the offline compiler, whose every refusal is a verdict on the configuration a caller
+wrote, the RL performance contract, whose every rejection has a row, and the two modules both
+routes drive - the liveness check, and the delivery helpers that ship trusted code into a job,
+start the patched service, and poll the detached drivers. The shared pair is read on the subset
+this route reaches - the names its verifier imports, and whatever those call. A shared module read
+whole would owe this guide rows for failures only the inference route can produce, and would credit
+a row quoting the fixed part of a message with the longer message of a branch this route never
+runs. The fifth is the host verifier itself, held on the kind of rejection a row can act on: every
+failure of a run it reports has a row, while a verdict it passes on the contract it was handed is
+step 3's to report and is owed none.
 Each quote is also read against the texts of the whole module, so a row cut down to a piece every
 branch builds is reported rather than credited with whichever rejection no longer row claimed.
 """
@@ -23,6 +26,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 import re
+from typing import get_type_hints
 
 import pytest
 import yaml
@@ -48,10 +52,23 @@ from tests.guide_tables import (
     unexplained,
 )
 from verify.grading import service_liveness
-from verify.training.train_verifier import _build_rewards
+from verify.training.train_verifier import _build_rewards, _exec_failure
 
 GUIDE = Guide("docs/training.md")
 VERIFIER = "verify/training/train_verifier.py"
+# The host verifier's own factory for a failed remote command. Like the exception the delivery
+# helpers select from remote evidence, it fails a run only while the class it builds is one.
+EXEC_FAILURE = "_exec_failure"
+# What the host verifier ends a trial over: an artifact the trial never collected, a topology the
+# platform did not grant, a remote command that failed, a driver that exited nonzero, and a gate
+# verdict the harness still owes a retry. Each leaves evidence beside the trial, so the table owes
+# every one a row that says where to read it.
+RUN_FAILURES = ("RuntimeError", "FileNotFoundError", EXEC_FAILURE)
+# The rest, which the table is owed none of: a `ValueError` or a `TypeError` is a verdict on the
+# compiled `tests/verifier-config.json` a task author wrote, or on a summary a trusted driver
+# published into the trial, and the compiler reports it while loading that contract - before a
+# cluster is held, which is the stage a row could send an operator to.
+A_CONTRACT_VERDICT = ("ValueError", "TypeError")
 RL_CONTRACT = "verify/training/rl/rl_performance_contract.py"
 # The compiler this route is selected by, and the shared entry point that selects it. Unlike the
 # modules below it belongs to this route alone, so it is read whole rather than per entry point.
@@ -274,10 +291,50 @@ def delivery_coverage() -> Coverage:
     return coverage(delivery_rows(), route_run_failures(VERIFIER))
 
 
+def verifier_rows() -> list[str]:
+    """Return the messages the troubleshooting table credits this route's host verifier with."""
+    return [message for message, module in GUIDE.failure_rows("Troubleshooting")
+            if module == VERIFIER]
+
+
+def verifier_coverage() -> Coverage:
+    """Return how those rows divide the failures of a run the host verifier reports.
+
+    Scoped by the exception each `raise` builds rather than by an entry point, because this module
+    is not shared with the inference route: what splits its rejections is not which caller reaches
+    them but what each one is about. A failure of the run ends a trial that was already holding a
+    cluster, and leaves an artifact or an exit code behind for a row to send an operator to; a
+    verdict on the contract it was handed is reported while step 3 loads that contract, so the row
+    an operator could act on is the compiler's, not this module's.
+    """
+    return coverage(verifier_rows(), [rejection for rejection in rejections(VERIFIER)
+                                      if rejection.exception in RUN_FAILURES])
+
+
+def verifier_attribution() -> Coverage:
+    """Return the same rows read against every rejection the host verifier builds.
+
+    The three readings below are measured over this instead of over the run failures alone: a row
+    quoting the one contract verdict this table documents is credited with that verdict, rather
+    than with nothing, so it is held to the same specificity as every other row instead of being
+    reported as a second fix for a failure another row explains.
+    """
+    return coverage(verifier_rows(), rejections(VERIFIER))
+
+
 def completely_covered() -> dict[str, Coverage]:
     """Return the attribution of each module whose table coverage this guide holds completely."""
     return {COMPILER: compiler_coverage(), RL_CONTRACT: rl_coverage(),
             LIVENESS: liveness_coverage(), DELIVERY: delivery_coverage()}
+
+
+def attributed() -> dict[str, Coverage]:
+    """Return the attribution of every module whose troubleshooting rows this guide divides.
+
+    The four modules the table covers completely, plus the host verifier, whose rows are complete
+    for the failures of a run and are read here against everything it rejects.
+    """
+    return {**completely_covered(), VERIFIER: verifier_attribution()}
 
 
 def test_every_refusal_of_the_compiler_is_one_this_route_can_reach():
@@ -384,13 +441,47 @@ def test_the_troubleshooting_table_leaves_out_the_delivery_rejections_this_route
         )
 
 
-def test_no_row_of_a_completely_covered_module_stands_for_a_second_rejection():
+def test_the_verifier_rejections_are_split_by_the_exception_each_one_builds():
+    """The check below rests on this split: the host verifier may not grow a rejection of a third
+    kind without saying whether it ends a run, which this table owes a row, or passes a verdict on
+    the contract it was handed, which step 3 reports before a cluster is held. The exec factory is
+    held to the same reading - it is only a failure of the run while the class it builds is one."""
+    named = {rejection.exception for rejection in rejections(VERIFIER)} - {None}
+    assert named == {*RUN_FAILURES, *A_CONTRACT_VERDICT}, (
+        f"{VERIFIER} raises {sorted(named)}; classify a new exception as a failure of a run, which "
+        "the troubleshooting table of docs/training.md owes a row, or as a verdict on the contract "
+        "it was handed, which the compiler reports while loading it"
+    )
+    built = get_type_hints(_exec_failure)["return"]
+    assert isinstance(built, type) and issubclass(built, RuntimeError), (
+        f"{VERIFIER} raises {EXEC_FAILURE} as a failure of a run, but it builds a {built!r}; keep "
+        "it a RuntimeError"
+    )
+
+
+def test_the_troubleshooting_table_names_every_failure_of_a_run_the_verifier_reports():
+    """The other direction for the module that runs the scored trial: each of these ends a trial
+    that was already holding a cluster, and leaves a receipt behind - a missing artifact names the
+    path it looked for, a driver's log is archived beside the trial, a gate verdict says the
+    attempt is owed a retry - so a row is what tells an operator which stage failed and where the
+    evidence is. A new one beside them would abort a paid run with nothing in this guide to read it
+    by. Its verdicts on the contract it was handed are the compiler's rows, not these."""
+    found = verifier_coverage()
+    assert found.named, f"docs/training.md must keep the failures {VERIFIER} reports in its table"
+    assert not found.unnamed, (
+        f"{VERIFIER} ends a run with {[rejection.texts for rejection in found.unnamed]}, but no "
+        "troubleshooting row of docs/training.md quotes it; document the failure, lead its message "
+        "with a stem a row can quote, or raise it as a verdict on the contract instead"
+    )
+
+
+def test_no_row_of_an_attributed_module_stands_for_a_second_rejection():
     """The same attribution read row by row. A row quotes the fixed part of a message, so a short
     quote also reaches the longer message of another rejection; coverage held by bare containment
     would then let one row answer for two failures, and deleting the more specific row would leave
     its rejection explained by a fix written for something else. A row may stand for several
     rejections only while they spell the message the same way."""
-    for module, found in completely_covered().items():
+    for module, found in attributed().items():
         conflated = found.conflated()
         assert not conflated, (
             f"docs/training.md rows {sorted(conflated)} each cover rejections of {module} that "
@@ -399,14 +490,14 @@ def test_no_row_of_a_completely_covered_module_stands_for_a_second_rejection():
         )
 
 
-def test_every_row_of_a_completely_covered_module_explains_a_rejection_of_its_own():
+def test_every_row_of_an_attributed_module_explains_a_rejection_of_its_own():
     """The other reading that attribution leaves: a row no rejection is credited to is one a more
     specific row already explains, so an operator meeting the failure reads two fixes and at least
     one of them is stale - unless the row is the one naming a note the module hands a caller to
     raise, which the notes being credited by the same specificity is what decides: a row quoting a
     piece of a note another row already stands for explains nothing of its own either. For the
     shared check it is also how a row promising only what this route cannot reach is caught."""
-    for module, found in completely_covered().items():
+    for module, found in attributed().items():
         stale = unexplained(module, found)
         assert not stale, (
             f"docs/training.md rows {list(stale)} quote {module} but name neither a rejection nor "
@@ -415,7 +506,7 @@ def test_every_row_of_a_completely_covered_module_explains_a_rejection_of_its_ow
         )
 
 
-def test_every_row_of_a_completely_covered_module_quotes_a_piece_only_its_rejection_builds():
+def test_every_row_of_an_attributed_module_quotes_a_piece_only_its_rejection_builds():
     """The reading neither check above can make, because both rest on the attribution rather than
     on the quote: a row shortened to a piece every branch of the module builds - the rank label a
     liveness message leads with, the joiner before the pod - still keeps whichever rejection no
@@ -424,7 +515,7 @@ def test_every_row_of_a_completely_covered_module_quotes_a_piece_only_its_reject
     one of the other messages finds that same piece in it and is sent to this fix. A quote has to
     be a stem of the message it stands for, which two branches raising one text share and no third
     rejection builds."""
-    for module, found in completely_covered().items():
+    for module, found in attributed().items():
         ambiguous = found.ambiguous()
         assert not ambiguous, (
             f"docs/training.md rows {sorted(ambiguous)} quote pieces of {module} that rejections "
