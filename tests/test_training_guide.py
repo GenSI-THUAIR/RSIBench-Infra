@@ -1,12 +1,14 @@
 """Offline checks that the training route guide stays bound to the route it documents.
 
-A route guide rots in three ways: the run configuration it publishes stops compiling, the contract
-facts it tabulates drift away from `task.yaml`, and the messages it promises in its troubleshooting
-table are reworded in the code. Each is checked here against the real compiler, the real contracts,
-and the real modules, so the guide cannot describe a route the repository no longer has.
+A route guide rots in four ways: the run configuration it publishes stops compiling, the contract
+facts it tabulates drift away from `task.yaml`, the messages it promises in its troubleshooting
+table are reworded in the code, and a failure moves between being raised and being recorded without
+the guide following. Each is checked here against the real compiler, the real contracts, and the
+real modules, so the guide cannot describe a route the repository no longer has.
 """
 from __future__ import annotations
 
+import ast
 import json
 from pathlib import Path
 import re
@@ -20,6 +22,7 @@ from verify.training.train_verifier import _build_rewards
 
 ROOT = Path(__file__).resolve().parents[1]
 GUIDE = ROOT / "docs/training.md"
+VERIFIER = "verify/training/train_verifier.py"
 TASKS = ("train-mimo-7b-sft-fp8", "train-qwen3-4b-longctxgrpo")
 YAML_FENCE = re.compile(r"^```yaml\n(.*?)^```", re.DOTALL | re.MULTILINE)
 BACKTICKED = re.compile(r"`([^`]+)`")
@@ -60,6 +63,47 @@ def quoted(cell: str) -> str:
     match = BACKTICKED.search(cell)
     assert match is not None, f"docs/training.md: table cell states no quoted value: {cell!r}"
     return match.group(1)
+
+
+def string_literals(node: ast.AST) -> list[str]:
+    """Return every string literal under one node, including the pieces of an f-string."""
+    return [child.value for child in ast.walk(node)
+            if isinstance(child, ast.Constant) and isinstance(child.value, str)]
+
+
+def raised_texts(module: str) -> list[str]:
+    """Return the literals a `raise` statement of one module builds its message from."""
+    tree = ast.parse((ROOT / module).read_text())
+    return [text for node in ast.walk(tree)
+            if isinstance(node, ast.Raise) for text in string_literals(node)]
+
+
+def returned_texts(module: str) -> tuple[list[str], list[str]]:
+    """Return the literals one module hands back to a caller instead of raising them.
+
+    The two shapes are told apart because the guide tabulates them separately. A bare return is a
+    note a caller interpolates into its own raised message, so it still reaches the operator as an
+    exception. A literal appended to a failure list, or returned inside one, is a recorded breach:
+    it reaches the operator through `performance_contract_failures` in a complete score record.
+    """
+    tree = ast.parse((ROOT / module).read_text())
+    notes: list[str] = []
+    recorded: list[str] = []
+    for node in ast.walk(tree):
+        if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                and node.func.attr in ("append", "extend")):
+            recorded.extend(string_literals(node))
+        elif isinstance(node, ast.Return) and node.value is not None:
+            target = recorded if any(isinstance(child, (ast.List, ast.ListComp))
+                                     for child in ast.walk(node.value)) else notes
+            target.extend(string_literals(node.value))
+    return notes, recorded
+
+
+def failure_rows(title: str) -> list[tuple[str, str]]:
+    """Return the quoted message and module of every row of one failure table."""
+    _, *body = tables(title)[0]
+    return [(quoted(row[0]), quoted(row[1])) for row in body]
 
 
 def documented_run_config() -> dict:
@@ -119,8 +163,7 @@ def test_requirements_table_matches_every_training_contract():
 
 def test_every_quoted_message_is_raised_by_the_module_the_guide_names():
     """A troubleshooting table is only useful while an operator can still find the message."""
-    rows = tables("Troubleshooting")[0]
-    header, *body = rows
+    header, *body = tables("Troubleshooting")[0]
     assert header[:2] == ["Message", "Raised by"], \
         "the troubleshooting table must quote a message and name the module that raises it"
     assert len(body) >= 10, "the troubleshooting table must cover the named rejections of the route"
@@ -131,6 +174,60 @@ def test_every_quoted_message_is_raised_by_the_module_the_guide_names():
         assert message in source.read_text(), (
             f"docs/training.md quotes a message {module} no longer raises: {message!r}"
         )
+
+
+def test_the_troubleshooting_table_only_claims_messages_that_really_abort_a_run():
+    """A recorded breach in this table would send an operator looking for an exception that never
+    comes: it leaves a scored result behind instead, so it belongs to the other table."""
+    for message, module in failure_rows("Troubleshooting"):
+        notes, recorded = returned_texts(module)
+        assert not any(message in text for text in recorded), (
+            f"docs/training.md lists {message!r} as raised, but {module} records it as a "
+            "contract failure; move the row to Performance contract failures"
+        )
+        # A module may also hand a note back for a caller to interpolate into its own message,
+        # which is how the absent log tail reaches an operator.
+        assert any(message in text for text in [*raised_texts(module), *notes]), (
+            f"docs/training.md quotes {message!r} as a message of {module}, but the module "
+            "neither raises it nor returns it for a caller to raise"
+        )
+
+
+def test_every_recorded_failure_is_returned_by_the_module_the_guide_names():
+    """The performance contracts report a breach by returning it, so an operator finds its text in
+    `gate-result.json` rather than in a traceback. The table has to describe that, key for key."""
+    header, *body = tables("Performance contract failures")[0]
+    assert header[:2] == ["Failure", "Recorded by"], \
+        "the table must quote a failure and name the module that records it"
+    assert len(body) >= 10, \
+        "the table must cover the breaches both performance contracts can record"
+    verifier = (ROOT / VERIFIER).read_text()
+    for message, module in failure_rows("Performance contract failures"):
+        assert (ROOT / module).is_file(), f"docs/training.md names an untracked module: {module}"
+        notes, recorded = returned_texts(module)
+        assert any(message in text for text in recorded), (
+            f"docs/training.md quotes {message!r} as a failure {module} records, but the module "
+            "no longer returns that text in a failure list"
+        )
+        assert not any(message in text for text in raised_texts(module)), (
+            f"docs/training.md lists {message!r} as recorded, but {module} raises it; a raised "
+            "message aborts the trial instead of being collected, so the row belongs to "
+            "Troubleshooting"
+        )
+        # The list only exists because TrainVerifier folds these modules into it: one is imported
+        # by name, the other is loaded out of the trusted payload bundle by file name.
+        assert module == VERIFIER or Path(module).stem in verifier, (
+            f"docs/training.md credits {module} with recording a performance contract failure, "
+            f"but {VERIFIER} does not use it"
+        )
+
+
+def test_the_two_failure_tables_never_claim_the_same_text():
+    """One text cannot both abort a trial and be collected into its score record."""
+    raised = {message for message, _ in failure_rows("Troubleshooting")}
+    recorded = {message for message, _ in failure_rows("Performance contract failures")}
+    assert not raised & recorded, \
+        f"docs/training.md tabulates the same text as raised and as recorded: {raised & recorded}"
 
 
 def test_reward_key_table_names_every_published_reward_key():

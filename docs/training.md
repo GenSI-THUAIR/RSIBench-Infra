@@ -175,7 +175,7 @@ enclosing `verifier` phase; see
 | Path | Contents |
 | --- | --- |
 | `reward.json` | The score record |
-| `gate-result.json` | The gate verdict, including `performance_contract_failures` when the performance branch contradicted the contract |
+| `gate-result.json` | The gate verdict, including `performance_contract_failures` when the performance branch contradicted the contract; see [Performance contract failures](#performance-contract-failures) |
 | `gate/gate-signals.json` | The measured curve the gate driver published |
 | `performance/performance-summary.json` | The timed-step summary the performance driver published |
 | `<profile>-verifier-config.json` | The flat per-branch configuration both the controller and the driver read |
@@ -233,9 +233,57 @@ and a run with verification switched off produces no score record at all. Harbor
 through its own parser, so every spelling it accepts as enabled still refuses an uncalibrated
 recipe.
 
+## Performance contract failures
+
+The performance branch cannot pass the gate, so the checks it fails are not raised: each one is a
+string a contract **returns**, and `_verify_impl` collects them under
+`performance_contract_failures` in `gate-result.json`. The list clears `passed`, is counted by
+`gate_failure_count`, and turns a verdict the gate did reach into `FAIL`. A breach therefore leaves
+a complete score record behind rather than aborting the trial, which is why its text is in the
+result and not in an exception.
+
+Three modules contribute to the list: the SFT manifest contract, the RL manifest comparison
+`TrainVerifier` performs itself, and the RL per-step requirements the trusted driver bundle ships.
+Every text below names the key, the measured value, or the step it is about, so the quoted fragment
+is the stable part.
+
+| Failure | Recorded by | Cause and fix |
+| --- | --- | --- |
+| `execution_manifest.` | `verify/training/sft/sft_performance_contract.py` | A declared fact of the manifest disagrees with the contract; the message names the key, the measured value, and the expected one. Both training kinds compare their manifests this way, the RL copy in `verify/training/train_verifier.py` |
+| `profile config missing workload` | `verify/training/sft/sft_performance_contract.py` | The per-branch configuration lost its `workload` or `dataset` section, so nothing could be compared. That is a contract defect rather than a submission one; recompile the run. The RL comparison records the same text without `/dataset` |
+| `summary.step_seconds must hold` | `verify/training/sft/sft_performance_contract.py` | The driver published no per-step time list, a list of the wrong length, or a time that is negative or not finite. The scored total is only credible beside the step times it sums |
+| `summary.timed_steps_sec is not a positive measurement` | `verify/training/sft/sft_performance_contract.py` | The scored total is missing, not a number, not finite, or not positive. It is the denominator of `steps_per_hour` |
+| `is smaller than the sum of individual step times` | `verify/training/sft/sft_performance_contract.py` | The scored total is less than the step times published beside it, so some timed work fell outside the measurement. The RL requirements record the same breach without the `summary.` prefix |
+| `summary.warmup_step_count` | `verify/training/sft/sft_performance_contract.py` | The branch ran a different number of warmup steps than the workload declares. Warmup is excluded from the measurement, so changing it changes what was timed |
+| `SFT dataset_validation does not cover the declared validation range` | `verify/training/sft/sft_performance_contract.py` | `sft_validation_steps`, or `dataset.validation_steps`, is not an integer covering the executed steps, or the driver published a different number of validation batches than it asks for |
+| `SFT dataset_validation per-batch Datum/token counts are invalid` | `verify/training/sft/sft_performance_contract.py` | A validation batch holds a Datum count other than `batch_size`, a negative count, or a supervised token count that is zero or larger than its input token count |
+| `disagrees with frozen dataset` | `verify/training/sft/sft_performance_contract.py` | The validation batches sum to a different token or image count than the frozen dataset declares; the message names the key. Re-stage the dataset the contract froze |
+| `performance summary missing execution_manifest` | `verify/training/train_verifier.py` | The performance driver published no manifest, so not one contract fact could be checked. The SFT contract records the same text |
+| `performance summary recorded` | `verify/training/train_verifier.py` | A branch that dropped rollouts published a different number of step records than `warmup_steps` plus `timed_steps`, so the expected optimizer substep count cannot be rebuilt from them |
+| `summary.timed_step_count does not match performance workload` | `verify/training/train_verifier.py` | The branch timed a different number of steps than the workload declares. The denominator belongs to that exact step count |
+| `Curve Gate/Performance candidate config fingerprint mismatch` | `verify/training/train_verifier.py` | The branches reported different candidate configuration fingerprints, so the correctness verdict and the measurement describe different submissions |
+| `Gate and Performance did not use the same verified patch SHA256` | `verify/training/train_verifier.py` | The branches did not run the same submission; a stale layer was left on a node |
+| `FP8 coverage result missing` | `verify/training/train_verifier.py` | A branch of an FP8 task published no coverage result; any coverage failure it does publish is recorded here too, prefixed with the branch name. Only `train-mimo-7b-sft-fp8` declares the `fp8_coverage` block the audit needs |
+| `performance requirements: missing complete timed step records` | `verify/training/rl/rl_performance_contract.py` | `summary.timed_steps` is absent or holds a different number of records than `workload.timed_steps` |
+| `nonconsecutive step index` | `verify/training/rl/rl_performance_contract.py` | A record's `step` is not `warmup_steps` plus its position in the list. The records must be the consecutive timed steps |
+| `missing finite positive elapsed_sec` | `verify/training/rl/rl_performance_contract.py` | A timed record published no usable duration |
+| `elapsed_sec=` | `verify/training/rl/rl_performance_contract.py` | `elapsed_sec=<seconds> exceeds <limit>`: a timed step took longer than `performance_requirements.max_step_seconds`, which is `1800` on the published task. A step that slow is a different workload |
+| `: expected` | `verify/training/rl/rl_performance_contract.py` | `timed_steps[<i>].<key>: expected <n>, got <m>`: one of `rollout_count`, `datum_count`, `dropped_rollout_count`, or `substep_count` disagrees with the workload, which is what a shrunk batch or a dropped rollout looks like here |
+| `missing or invalid actual prompt/response lengths` | `verify/training/rl/rl_performance_contract.py` | A step published no unpadded prompt and response length pairs, the wrong number of them, or a pair over the prompt or response cap |
+| `long sequence coverage` | `verify/training/rl/rl_performance_contract.py` | Fewer sequences reached `min_sequence_tokens` than `min_long_sequences` requires. The long-context workload is what is being measured, so a shorter one is not a faster run of the same task |
+| `median actual length below` | `verify/training/rl/rl_performance_contract.py` | The median unpadded length fell under the optional `min_median_sequence_tokens` floor |
+| `response token accounting mismatch` | `verify/training/rl/rl_performance_contract.py` | The step's `response_token_count` disagrees with the lengths it published beside it |
+
+A defect in the `performance_requirements` block itself blames the contract rather than the branch,
+so it is raised instead of recorded; those rejections are in [Troubleshooting](#troubleshooting).
+`require_frozen_coverage` applies the same length requirements to the frozen correctness batches, so
+a frozen asset that no longer meets them fails the gate driver instead of the performance branch.
+
 ## Troubleshooting
 
-Each message below is raised before or during a run by the module named next to it.
+Each message below is raised before or during a run by the module named next to it. A breach the
+performance branch records instead of raising is in
+[Performance contract failures](#performance-contract-failures).
 
 | Message | Raised by | Cause and fix |
 | --- | --- | --- |
@@ -252,7 +300,6 @@ Each message below is raised before or during a run by the module named next to 
 | `Training recipe is pending real-cluster calibration and cannot be scored` | `schemas/performance_baseline.py` | The contract has no measured denominator yet. Record one before asking for a score |
 | `topology mismatch` | `verify/training/train_verifier.py` | The platform reported fewer or duplicate pods than the branch requires. The job was scheduled smaller than it was requested |
 | `Gate and Performance critical configuration fingerprints must match` | `verify/training/train_verifier.py` | The two branches would train different workloads. Compare the `overrides` of both experiments in `task.yaml` |
-| `Gate and Performance did not use the same verified patch SHA256` | `verify/training/train_verifier.py` | The branches did not run the same submission; a stale layer was left on a node |
 | `driver failed (rc=` | `verify/training/train_verifier.py` | The trusted driver of that branch exited nonzero. The message names the branch, the exit code, and the tail of `/logs/verifier/<branch>/<kind>-<branch>-driver.log`, which the host does not otherwise archive |
 | `PPO curve preflight failed (rc=` | `verify/training/train_verifier.py` | The remote preflight over the frozen `rl-curve/5` or `rl-curve/6` assets exited nonzero, before any Gate job started. Read the quoted tail: nothing has been trained yet |
 | `<log tail unavailable` | `verify/delivery/patch_eval.py` | The exit code quoted beside this note is the real verdict; only its log tail could not be fetched, because the pod was already gone or the exec channel timed out. Triage the exit code |
@@ -260,6 +307,10 @@ Each message below is raised before or during a run by the module named next to 
 | `curve driver frozen/config identity mismatch` | `verify/training/train_curve_driver.py` | The admitted frozen asset was recorded for a different identity or schedule than the configuration asks for |
 | `multimodal SFT frozen asset missing images; cannot fall back to text replay` | `verify/training/train_curve_driver.py` | The frozen asset lost its pixels, so the replay would score a different workload. Re-record it |
 | `optimizer loop deviated from frozen schedule` | `verify/training/train_curve_driver.py` | The candidate changed the minibatch order or count. The schedule is part of the gate |
+| `invalid performance requirements` | `verify/training/rl/rl_performance_contract.py` | `performance_requirements.max_step_seconds` is not a positive finite number, so no step could be judged against it |
+| `invalid performance length requirements` | `verify/training/rl/rl_performance_contract.py` | `min_sequence_tokens` or `min_long_sequences` is not a positive integer, asks for more tokens than the prompt and response caps allow, or asks for more long sequences than a batch holds |
+| `performance requirements require complete optimizer minibatches` | `verify/training/rl/rl_performance_contract.py` | `groups_per_batch` times `group_size` is not a multiple of `minibatch_size`, so the expected optimizer substep count of a step is not an integer |
+| `frozen length coverage: incomplete batch count` | `verify/training/rl/rl_performance_contract.py` | The frozen correctness asset holds a different number of batches than `gate_policy.schedule.batch_count`. The gate branch applies the length requirements to that asset, so re-record it |
 | `must be a JSON object, not a` | `verify/training/sft/sft_train_driver.py` | The `dataset` or `workload` section of the per-branch configuration is a list or a scalar. Both are read key by key |
 | `must contain a messages column` | `verify/training/sft/sft_train_driver.py` | A row of the frozen Parquet dataset carries no messages; the message names the row. Re-stage the dataset the contract froze |
 | `dataset.start_index must be a non-negative integer` | `verify/training/sft/sft_train_driver.py` | `dataset.start_index` is a float, a boolean, or negative. The replayed window starts at a record, and any other value would select a different one |

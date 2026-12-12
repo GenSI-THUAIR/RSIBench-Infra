@@ -87,7 +87,10 @@ and clears `passed`, and it rewrites the status as `FAIL` only when the gate rea
 verdict. A breach never converts `INCONCLUSIVE` or `INFRA_ERROR` into a scored zero: the verdict is
 kept, the breaches stay in the result as evidence, and scoring still raises for the harness to
 retry. `rl_gate.NON_SCOREABLE_STATUSES` is the one definition of those verdicts, so scoring, this
-fold, and the offline receipt audit cannot drift apart on which attempt is owed a retry.
+fold, and the offline receipt audit cannot drift apart on which attempt is owed a retry. Every
+breach a performance contract can record is tabulated with its cause in
+[Performance contract failures](../docs/training.md#performance-contract-failures), because such a
+text reaches an operator through the gate result rather than through a traceback.
 
 `infra_error_result` builds the `INFRA_ERROR` verdict for a caller that can attribute such a
 failure. No published path emits it from the gate itself: an infrastructure failure aborts the
