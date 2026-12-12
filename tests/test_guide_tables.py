@@ -21,11 +21,13 @@ from textwrap import dedent
 import pytest
 
 from tests.guide_tables import (
+    Guide,
     Note,
     coverage,
     imported_names,
     raised_texts,
     reachable_rejections,
+    receipt,
     rejections,
     returned_texts,
     unexplained,
@@ -484,3 +486,97 @@ def test_a_returned_payload_key_is_not_read_as_a_note():
     handed = returned_texts("verify/training/rl/rl_performance_contract.py")
     assert "sequence_length_quantiles" in handed.unattributed
     assert "sequence_length_quantiles" not in handed.note_texts()
+
+
+def test_a_record_rewritten_when_it_ends_is_read_as_one_receipt(tmp_path):
+    """What a receipt carries is not the keys of any one record: a record rewritten at the end of
+    the work carries the fields of whichever way it ended. Every statement that writes it therefore
+    belongs to the same reading, and the status it only declares stays apart from the ones it ends
+    on - the first describes an unfinished run, which is not a verdict a guide may publish."""
+    found = receipt(written(tmp_path, """
+        def watch(path, budget):
+            record = {"schema": "phase/1", "phase": "gate", "budget_sec": budget, "status": "RUNNING"}
+            try:
+                yield
+                record["status"] = "COMPLETED"
+            except BaseException as exc:
+                record.update(status="FAILED", error=str(exc))
+                raise
+            finally:
+                record.update(elapsed_sec=1.0)
+    """), "phase/1")
+
+    assert set(found.fields()) == {"schema", "phase", "budget_sec", "status", "error", "elapsed_sec"}
+    assert found.declared["status"] == ("RUNNING",)
+    assert set(found.updated["status"]) == {"COMPLETED", "FAILED"}
+    assert found.literals("status") == frozenset({"RUNNING", "COMPLETED", "FAILED"})
+
+
+def test_a_second_receipt_of_the_same_module_keeps_its_own_fields(tmp_path):
+    """A module writing two receipts commonly binds both to the same name, so the statements that
+    finish one are read inside the scope that builds it: pooled by name, the fields of either would
+    satisfy the field table of the other and a row could stand for a key nothing writes."""
+    module = written(tmp_path, """
+        def watch(path):
+            record = {"schema": "phase/1", "status": "RUNNING"}
+            record.update(status="COMPLETED", elapsed_sec=1.0)
+            return record
+
+        def report(path, exc):
+            record = {"schema": "infrastructure-error/1", "status": "INFRA_ERROR"}
+            record.update(responsibility="undetermined")
+            return record
+    """)
+
+    assert set(receipt(module, "phase/1").fields()) == {"schema", "status", "elapsed_sec"}
+    assert set(receipt(module, "infrastructure-error/1").fields()) == {"schema", "status", "responsibility"}
+
+
+@pytest.mark.parametrize("hidden", ["record.update(**extra)", "record.update(extra)"])
+def test_keys_a_record_is_written_with_out_of_sight_are_refused(tmp_path, hidden):
+    """A reading that skipped a splat would under-report the fields a guide owes rows for and still
+    pass, which is the one failure a binding read in both directions must not have."""
+    module = written(tmp_path, f"""
+        def watch(path, extra):
+            record = {{"schema": "phase/1", "status": "RUNNING"}}
+            {hidden}
+            return record
+    """)
+
+    with pytest.raises(AssertionError, match="hides the keys it writes"):
+        receipt(module, "phase/1")
+
+
+def test_a_field_table_is_identified_by_the_schema_its_own_rows_state(tmp_path):
+    """A guide section can describe several receipts, and the fields of one must not answer for
+    another, so each table is keyed by the schema it states rather than by its position. A row
+    naming two fields that only ever appear together states both of them."""
+    guide = tmp_path / "guide.md"
+    guide.write_text(
+        "# Trusted evaluation\n\n## Receipts\n\n"
+        "| Step | Source | Effect |\n| --- | --- |\n| 1 | `verifier.timeout_sec` | The default |\n\n"
+        "| Field | Value |\n| --- | --- |\n"
+        "| `schema` | `phase/1` |\n"
+        "| `status` | `COMPLETED`, or `FAILED` |\n"
+        "| `error_type` and `error` | The exception class and text |\n\n"
+        "| Field | Value |\n| --- | --- |\n"
+        "| `schema` | `infrastructure-error/1` |\n"
+        "| `status` | `INFRA_ERROR` |\n\n"
+        "## Elsewhere\n\n| Field | Value |\n| --- | --- |\n| `schema` | `reward/1` |\n")
+    tables = Guide(str(guide)).field_tables("Receipts")
+
+    assert set(tables) == {"phase/1", "infrastructure-error/1"}
+    assert set(tables["phase/1"].fields()) == {"schema", "status", "error_type", "error"}
+    assert tables["phase/1"].stated["status"] == ("COMPLETED", "FAILED")
+    assert set(tables["infrastructure-error/1"].fields()) == {"schema", "status"}
+
+
+def test_a_field_table_that_states_no_schema_is_refused(tmp_path):
+    """Keying the tables on something else - their order in the section - would let a receipt lose
+    its table to an edit that only moved it."""
+    guide = tmp_path / "guide.md"
+    guide.write_text("# Trusted evaluation\n\n## Receipts\n\n"
+                     "| Field | Value |\n| --- | --- |\n| `status` | `COMPLETED` |\n")
+
+    with pytest.raises(AssertionError, match="must state the one schema it describes"):
+        Guide(str(guide)).field_tables("Receipts")

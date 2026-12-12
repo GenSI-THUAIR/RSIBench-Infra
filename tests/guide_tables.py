@@ -1,4 +1,4 @@
-"""Read a route guide's failure tables and classify the messages its modules produce.
+"""Read a guide's failure and field tables and classify what its modules produce.
 
 A guide that quotes a message an operator will read has to be held against the code that produces
 it, or the quote outlives every rewording of the message. Both route guides tabulate a failure the
@@ -7,6 +7,12 @@ three: the module still produces that text, it produces it the way the table cla
 table covers a module completely, no rejection the route can reach in that module is missing a row.
 Reading a table and classifying a module therefore live here, and each guide applies them to its
 own sections.
+
+A guide that tabulates the fields of a receipt is held the same way, in both directions: a field no
+row lists is undocumented, and a row listing a field nothing writes is stale. What a receipt
+carries cannot be read off any one record, because a record rewritten when the work it describes
+ends carries different keys depending on how that ended, so the writer is read off the statements
+that build it and a table is held against that union.
 
 Coverage is read by specificity rather than by bare containment, because a row quotes only the
 fixed part of a message: a short quote also matches the longer message of a different rejection,
@@ -403,8 +409,121 @@ def raised_texts(module: str) -> list[str]:
 
 
 @dataclass(frozen=True)
+class Receipt:
+    """The keys one module writes into the record of one schema, and the literals each key takes.
+
+    A record rewritten when the work it describes ends carries a different set of keys depending on
+    how that work ended, so what a field table owes rows for is the union over every path rather
+    than the keys of any one record. Reading the writer states that union without having to drive
+    the paths, which is what lets a table be held in both directions at once: a key no row lists is
+    undocumented, and a row listing a key nothing writes is stale.
+
+    The two halves are kept apart because a record written twice states one thing while it is open
+    and another once it is over: a status it only **declares** describes a record still being
+    written, and the ones it is **updated** to are the terminal set a guide lists.
+    """
+
+    schema: str
+    declared: dict[str, tuple[str, ...]]
+    updated: dict[str, tuple[str, ...]]
+
+    def fields(self) -> frozenset[str]:
+        """Return every key the record can carry, on any path."""
+        return frozenset(self.declared) | frozenset(self.updated)
+
+    def literals(self, field: str) -> frozenset[str]:
+        """Return every value one key of the record can be written with, on any path."""
+        return frozenset(self.declared.get(field, ())) | frozenset(self.updated.get(field, ()))
+
+
+def declares_schema(node: ast.Dict, schema: str) -> bool:
+    """Say whether one dict literal is the record of one schema, which it names in a `schema` key."""
+    return any(isinstance(key, ast.Constant) and key.value == "schema"
+               and isinstance(value, ast.Constant) and value.value == schema
+               for key, value in zip(node.keys, node.values))
+
+
+def literal_keys(node: ast.Dict) -> dict[str, tuple[str, ...]]:
+    """Return the string keys of one dict literal, each with the texts its value is built from."""
+    return {key.value: tuple(string_literals(value))
+            for key, value in zip(node.keys, node.values)
+            if isinstance(key, ast.Constant) and isinstance(key.value, str)}
+
+
+def owning_scope(tree: ast.AST, node: ast.AST) -> ast.AST:
+    """Return the innermost function one node sits in, or the module when it sits at module level."""
+    scopes = [child for child in ast.walk(tree)
+              if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef))
+              and any(found is node for found in ast.walk(child))]
+    for scope in scopes:
+        if not any(other is not scope and any(found is other for found in ast.walk(scope))
+                   for other in scopes):
+            return scope
+    return tree
+
+
+def receipt(module: str, schema: str) -> Receipt:
+    """Return the record one module writes under one schema, read off the statements that build it.
+
+    The literal naming the schema is the record as it is first written. Where that literal is bound
+    to a name, every later `update` of that name and every key assigned into it write the same
+    record, so those keys belong to it too - that is how a receipt rewritten at the end of the work
+    reaches its full set of fields. Those statements are read inside the scope that builds the
+    record rather than across the module, because a module writing two receipts commonly binds both
+    to the same name and the fields of one are not the fields of the other. A `**` splat and a
+    positional mapping are refused rather than read past: the keys they write are not in the
+    source, and a reading that skipped one would under-report the fields a guide owes rows for
+    while still passing.
+    """
+    tree = parsed(module)
+    literals = [node for node in ast.walk(tree)
+                if isinstance(node, ast.Dict) and declares_schema(node, schema)]
+    assert len(literals) == 1, f"{module} must build the {schema} record in exactly one literal"
+    literal = literals[0]
+    assert all(key is not None for key in literal.keys), (
+        f"{module}: a splat in the {schema} literal hides the keys it writes")
+    scope = owning_scope(tree, literal)
+    holders = {target.id for node in ast.walk(scope)
+               if isinstance(node, ast.Assign) and node.value is literal
+               for target in node.targets if isinstance(target, ast.Name)}
+    updated: dict[str, list[str]] = {}
+    for node in ast.walk(scope):
+        if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                and node.func.attr == "update" and stated_name(node.func.value) in holders):
+            assert not node.args and all(keyword.arg for keyword in node.keywords), (
+                f"{module}: an update of the {schema} record hides the keys it writes")
+            for keyword in node.keywords:
+                updated.setdefault(keyword.arg, []).extend(string_literals(keyword.value))
+        if isinstance(node, ast.Assign):
+            for target in node.targets:
+                if (isinstance(target, ast.Subscript) and stated_name(target.value) in holders
+                        and isinstance(target.slice, ast.Constant)
+                        and isinstance(target.slice.value, str)):
+                    updated.setdefault(target.slice.value, []).extend(string_literals(node.value))
+    return Receipt(schema, literal_keys(literal),
+                   {key: tuple(texts) for key, texts in updated.items()})
+
+
+@dataclass(frozen=True)
+class FieldTable:
+    """One field table of a guide: the fields it lists for one receipt, and what it states each holds.
+
+    A table is identified by the schema its own `schema` row states rather than by its position in
+    the section, because a section can describe several receipts and a field documented for one of
+    them must not satisfy the reading of another.
+    """
+
+    schema: str
+    stated: dict[str, tuple[str, ...]]
+
+    def fields(self) -> frozenset[str]:
+        """Return every field the table lists, including both fields of a row naming two."""
+        return frozenset(self.stated)
+
+
+@dataclass(frozen=True)
 class Guide:
-    """One route guide, read by section so a table elsewhere cannot satisfy a section's contract."""
+    """One guide, read by section so a table elsewhere cannot satisfy a section's contract."""
 
     path: str
 
@@ -439,6 +558,31 @@ class Guide:
         match = BACKTICKED.search(cell)
         assert match is not None, f"{self.path}: table cell states no quoted value: {cell!r}"
         return match.group(1)
+
+    def quotes(self, cell: str) -> tuple[str, ...]:
+        """Return every backticked token of a table cell, because one row can state several."""
+        return tuple(BACKTICKED.findall(cell))
+
+    def field_tables(self, title: str) -> dict[str, FieldTable]:
+        """Return the field tables of one section, by the schema each one states in its own rows.
+
+        A field table names the fields of a receipt in its first column and what each one holds in
+        its second, and a row may name two fields that only ever appear together. The schema is
+        read out of the table instead of being passed in, so a section describing two receipts
+        cannot have one table's rows answer for the other.
+        """
+        found: dict[str, FieldTable] = {}
+        for table in self.tables(title):
+            header, *body = table
+            if header[0] != "Field":
+                continue
+            stated = {field: self.quotes(row[1]) for row in body for field in self.quotes(row[0])}
+            schema = stated.get("schema", ())
+            assert len(schema) == 1, (
+                f"{self.path}: a field table under '{title}' must state the one schema it describes")
+            found[schema[0]] = FieldTable(schema[0], stated)
+        assert found, f"{self.path} must keep a field table under '{title}'"
+        return found
 
     def failure_rows(self, title: str) -> list[tuple[str, str]]:
         """Return the quoted message and module of every row of one failure table."""

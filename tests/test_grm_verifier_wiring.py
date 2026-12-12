@@ -1,6 +1,6 @@
 """Unit tests for the Modal-path wiring of the GRM verifier funnel: step budgets and infrastructure receipts.
 
-Six properties are covered:
+Eight properties are covered:
   - the phase budget the funnel enforces equals the deadline Harbor itself derives for a step
     verifier, so `verifier/phases` records the real deadline instead of an optimistic copy; every
     Modal run is a step verifier, because schemas/run_config.py emits a single `optimize` step;
@@ -9,7 +9,10 @@ Six properties are covered:
   - a budget that resolves to zero is refused rather than silently entered;
   - an infrastructure failure leaves an infrastructure-error.json receipt, never writes reward.json
     and never reaches the judge, while a candidate controller exit stays a candidate failure;
-  - verify/README.md names every field and status those two receipts carry.
+  - verify/README.md names every field and status those two receipts carry;
+  - its field tables list exactly those fields and nothing else, read against the union over every
+    way the work a receipt describes can end and against the statements that write the record;
+  - and the statuses a table lists are the ones a record ends on, never one it only opens with.
 
 Example: PYTHONPATH=. python -m unittest tests.test_grm_verifier_wiring
 """
@@ -17,6 +20,7 @@ Example: PYTHONPATH=. python -m unittest tests.test_grm_verifier_wiring
 from __future__ import annotations
 
 import ast
+import asyncio
 import json
 import sys
 import tempfile
@@ -49,11 +53,22 @@ from verify.grading import phase_budget  # noqa: E402
 from verify.grading.grm_verifier import GrmGradedVerifier, VerifyOutcome  # noqa: E402
 from verify.grading.service_liveness import ServiceExitedError, ServiceProbeError  # noqa: E402
 
+from tests.guide_tables import Guide, receipt  # noqa: E402
+
 _REPO = Path(__file__).resolve().parents[1]
 # The guide section this round's receipts are described in.
 _GUIDE_HEADING = "## Verifier phases and infrastructure receipts"
+_GUIDE = Guide("verify/README.md")
+_GUIDE_SECTION = _GUIDE_HEADING.removeprefix("## ")
 # Written while a phase is open, so it is not one of the terminal statuses the guide lists.
 _IN_FLIGHT_STATUS = "RUNNING"
+
+# The two receipts that section describes, each with the module whose statements write it.
+_PHASE_RECEIPT = ("verify/grading/phase_budget.py", "verifier-phase/1")
+_INFRA_RECEIPT = ("verify/grading/grm_verifier.py", "verifier-infrastructure-error/1")
+# The label of the record read before its phase ended, which is the one shape that carries a status
+# no finished receipt can: what an operator reads while the trial is still running.
+_WHILE_OPEN = "still open"
 
 # The step name schemas/run_config.py:step_files() emits for every compiled Modal task.
 _STEP = "optimize"
@@ -248,6 +263,111 @@ class ReceiptDocumentationTest(_FunnelCase):
         return {node.value for node in ast.walk(tree)
                 if isinstance(node, ast.Constant) and isinstance(node.value, str)
                 and node.value.replace("_", "").isalpha() and node.value.isupper()}
+
+    async def _every_phase_shape(self) -> dict[str, dict]:
+        """Drive one phase per way a phase can end, and return the record each one left.
+
+        The record is rewritten when the phase ends, so which keys it carries depends on how that
+        happened: an unfinished phase carries the exception fields, a phase that asked for no
+        budget carries no deadline, and a phase still open carries neither its timings nor a
+        terminal status. The union over these is what the field table is held against.
+        """
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root, found = Path(tmp.name), {}
+
+        def left(label: str) -> dict:
+            """Return the record one phase left behind, read where that phase wrote it."""
+            return json.loads(next((root / label).glob("*.json")).read_text())
+
+        async with phase_budget.phase(root / "completed", "bounded", 30):
+            found[_WHILE_OPEN] = left("completed")
+        found["completed inside its budget"] = left("completed")
+        async with phase_budget.phase(root / "unbounded", "unbounded"):
+            pass
+        found["unbounded"] = left("unbounded")
+        async with phase_budget.phase(root / "cleanup", "serve-teardown", 30, cleanup=True):
+            pass
+        found["a cleanup phase"] = left("cleanup")
+        with self.assertRaises(RuntimeError):
+            async with phase_budget.phase(root / "failed", "driver", 30):
+                raise RuntimeError("the trusted driver died")
+        found["failed"] = left("failed")
+        with self.assertRaises(TimeoutError):
+            async with phase_budget.phase(root / "timed-out", "readiness", .02):
+                await asyncio.sleep(10)
+        found["timed out"] = left("timed-out")
+        ready = asyncio.Event()
+
+        async def watched() -> None:
+            async with phase_budget.phase(root / "cancelled", "artifact", 30):
+                ready.set()
+                await asyncio.sleep(10)
+
+        job = asyncio.create_task(watched())
+        await ready.wait()
+        job.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await job
+        found["cancelled"] = left("cancelled")
+        return found
+
+    async def _infrastructure_shape(self) -> dict:
+        """Return the one receipt an infrastructure failure leaves; the funnel writes it once."""
+        verifier = self._verifier(ServiceProbeError("no rank answered the probe"))
+        with patch.object(grm, "grade_best_effort", return_value={}):
+            with self.assertRaises(ServiceProbeError):
+                await verifier.verify()
+        return json.loads((verifier.trial_paths.verifier_dir / "infrastructure-error.json").read_text())
+
+    async def _observed(self) -> dict[str, dict[str, dict]]:
+        """Return the records of both receipts, by schema and by the path that produced each one."""
+        return {_PHASE_RECEIPT[1]: await self._every_phase_shape(),
+                _INFRA_RECEIPT[1]: {"an infrastructure failure": await self._infrastructure_shape()}}
+
+    async def test_the_field_tables_list_exactly_the_fields_these_receipts_carry(self) -> None:
+        """A field table is where a reviewer learns what a receipt holds, so it is read both ways: a
+        field no row lists is undocumented, and a row listing a field nothing writes is stale.
+
+        Neither direction can be measured against a single record, because the keys depend on how
+        the work ended. The table is therefore held against the union over every path driven here,
+        and that union is held against the statements that write the record: a field written on a
+        path nobody drove reports as missing from the union instead of passing as documented, which
+        is what keeps the enumeration honest as the receipt grows.
+        """
+        tables, records = _GUIDE.field_tables(_GUIDE_SECTION), await self._observed()
+        for module, schema in (_PHASE_RECEIPT, _INFRA_RECEIPT):
+            with self.subTest(schema):
+                written = receipt(module, schema)
+                observed = {field for record in records[schema].values() for field in record}
+                self.assertEqual(observed, set(written.fields()),
+                                 f"{module} writes a {schema} field no path driven here produces; "
+                                 "drive that path or stop writing the field")
+                self.assertEqual(set(tables[schema].fields()), set(written.fields()),
+                                 f"{_GUIDE.path} must list exactly the {schema} fields {module} writes")
+
+    async def test_the_field_tables_name_the_statuses_a_record_ends_on_and_not_one_it_only_opens_with(
+            self) -> None:
+        """A status list is read against the paths too, because a status a record only carries while
+        it is open describes an unfinished trial: documenting it alongside the terminal ones would
+        offer a verdict for a receipt that has not reached one. Which status that is comes from the
+        writer rather than from a name held here, so a receipt written once - the infrastructure
+        error, whose status is also its verdict - is read without an exception for it.
+        """
+        tables, records = _GUIDE.field_tables(_GUIDE_SECTION), await self._observed()
+        section = self._section()
+        for module, schema in (_PHASE_RECEIPT, _INFRA_RECEIPT):
+            with self.subTest(schema):
+                written = receipt(module, schema)
+                ended = {record["status"] for path, record in records[schema].items()
+                         if path != _WHILE_OPEN}
+                self.assertEqual(set(tables[schema].stated["status"]), ended,
+                                 f"{_GUIDE.path} must list exactly the {schema} statuses a finished "
+                                 "receipt reports")
+                for status in written.literals("status") - ended:
+                    with self.subTest(status):
+                        self.assertNotIn(f"`{status}`", section,
+                                         f"{status} is only carried while a {schema} record is open")
 
     async def test_the_guide_names_every_receipt_field_and_status(self) -> None:
         verifier = self._verifier(ServiceExitedError("serve exited"))
