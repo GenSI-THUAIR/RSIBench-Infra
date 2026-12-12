@@ -32,6 +32,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import inspect
 import json
 import logging
 import os
@@ -49,10 +50,12 @@ from unittest.mock import AsyncMock, patch
 
 from harbor.environments.base import ExecResult
 
+from tests.verifier_pod import VerifierPod
 from verify.delivery import patch_eval
 from verify.delivery.patch_eval import (
     CONFIG_NAME,
     CONTROLLER_NAME,
+    LOG_ARCHIVE_TIMEOUT_SEC,
     METADATA_NAME,
     OCI_LAYER_NAME,
     PORT_PROBE_NAME,
@@ -62,6 +65,7 @@ from verify.delivery.patch_eval import (
     PortProbeError,
     ServiceEndpointError,
     ServiceNotListening,
+    archive_detached_log,
     assert_port_owned,
     exec_detail,
     failure_log_tail,
@@ -1216,6 +1220,73 @@ class FailureLogTailTest(unittest.IsolatedAsyncioTestCase):
         environment.respond("tail -c", _raising(asyncio.CancelledError()))
         with self.assertRaises(asyncio.CancelledError):
             await failure_log_tail(environment, "gate-driver")
+
+
+class ArchiveDetachedLogTest(unittest.IsolatedAsyncioTestCase):
+    """The log behind a driver verdict is copied off the pod, and never speaks over that verdict."""
+
+    def setUp(self) -> None:
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.pod = VerifierPod()
+
+    async def test_the_whole_log_is_copied_into_a_directory_the_archive_creates(self) -> None:
+        """The tail quoted in a failure is bounded, so the archive has to carry what it cut off."""
+        whole = b"step 1\n" * 2000 + b"ValueError: curve identity mismatch\n"
+        self.pod.publish("/logs/verifier/gate/sft-gate-driver.log", whole)
+        directory = self.root / "verifier" / "gate"
+
+        with self.assertLogs(patch_eval.__name__, level=logging.INFO) as logs:
+            await archive_detached_log(
+                self.pod, "sft-gate-driver", "/logs/verifier/gate", directory
+            )
+
+        archived = directory / "sft-gate-driver.log"
+        self.assertEqual(archived.read_bytes(), whole)
+        self.assertEqual(self.pod.downloads, ["/logs/verifier/gate/sft-gate-driver.log"])
+        self.assertIn(str(archived), logs.output[0])
+
+    async def test_a_log_that_is_not_on_the_pod_leaves_a_warning_and_no_archive(self) -> None:
+        """A pod recycled between the exit code and this copy must not void the exit code."""
+        directory = self.root / "verifier" / "curve-assets"
+
+        with self.assertLogs(patch_eval.__name__, level=logging.WARNING) as logs:
+            await archive_detached_log(
+                self.pod, "curve-preflight", "/logs/verifier/curve-preflight", directory
+            )
+
+        self.assertFalse((directory / "curve-preflight.log").exists())
+        self.assertIn("curve-preflight", logs.output[0])
+
+    async def test_a_transfer_that_outlasts_its_budget_is_abandoned(self) -> None:
+        """A driver log is unbounded in size, so the copy may not consume the phase deadline."""
+
+        class SlowPod(VerifierPod):
+            async def download_file(self, remote, local, pod_name=None):
+                await asyncio.sleep(30)
+
+        with self.assertLogs(patch_eval.__name__, level=logging.WARNING) as logs:
+            await archive_detached_log(
+                SlowPod(), "sft-gate-driver", "/logs/verifier/gate", self.root, timeout_sec=0.05
+            )
+
+        self.assertFalse((self.root / "sft-gate-driver.log").exists())
+        self.assertIn("sft-gate-driver", logs.output[0])
+
+    async def test_the_default_budget_is_the_published_constant(self) -> None:
+        default = inspect.signature(archive_detached_log).parameters["timeout_sec"].default
+        self.assertEqual(default, LOG_ARCHIVE_TIMEOUT_SEC)
+
+    async def test_cancellation_is_not_swallowed(self) -> None:
+        """A verifier that lost its own deadline has no verdict left for this copy to protect."""
+
+        class CancelledPod(VerifierPod):
+            async def download_file(self, remote, local, pod_name=None):
+                raise asyncio.CancelledError()
+
+        with self.assertRaises(asyncio.CancelledError):
+            await archive_detached_log(
+                CancelledPod(), "sft-gate-driver", "/logs/verifier/gate", self.root
+            )
 
 
 class ExecDetailTest(unittest.TestCase):

@@ -180,6 +180,8 @@ enclosing `verifier` phase; see
 | `performance/performance-summary.json` | The timed-step summary the performance driver published |
 | `<profile>-verifier-config.json` | The flat per-branch configuration both the controller and the driver read |
 | `<profile>-rank-0.log` | Rank-0 deployment log of each branch |
+| `<profile>/<kind>-<profile>-driver.log` | The whole driver log of a branch whose driver exited nonzero, copied off the pod while it still existed; absent after a clean exit |
+| `curve-assets/curve-preflight.log` | The same copy for a failed PPO curve preflight |
 | `phases/` | One record per phase above |
 
 All of them live in `<trial>/verifier/`. The score record carries the training reward keys:
@@ -300,8 +302,8 @@ performance branch records instead of raising is in
 | `Training recipe is pending real-cluster calibration and cannot be scored` | `schemas/performance_baseline.py` | The contract has no measured denominator yet. Record one before asking for a score |
 | `topology mismatch` | `verify/training/train_verifier.py` | The platform reported fewer or duplicate pods than the branch requires. The job was scheduled smaller than it was requested |
 | `Gate and Performance critical configuration fingerprints must match` | `verify/training/train_verifier.py` | The two branches would train different workloads. Compare the `overrides` of both experiments in `task.yaml` |
-| `driver failed (rc=` | `verify/training/train_verifier.py` | The trusted driver of that branch exited nonzero. The message names the branch, the exit code, and the tail of `/logs/verifier/<branch>/<kind>-<branch>-driver.log`, which the host does not otherwise archive |
-| `PPO curve preflight failed (rc=` | `verify/training/train_verifier.py` | The remote preflight over the frozen `rl-curve/5` or `rl-curve/6` assets exited nonzero, before any Gate job started. Read the quoted tail: nothing has been trained yet |
+| `driver failed (rc=` | `verify/training/train_verifier.py` | The trusted driver of that branch exited nonzero. The message names the branch, the exit code, and the tail of `/logs/verifier/<branch>/<kind>-<branch>-driver.log`; the whole log is copied to `<trial>/verifier/<branch>/<kind>-<branch>-driver.log` before teardown deletes the pod, so read it when the tail cut off the cause |
+| `PPO curve preflight failed (rc=` | `verify/training/train_verifier.py` | The remote preflight over the frozen `rl-curve/5` or `rl-curve/6` assets exited nonzero, before any Gate job started. Read the quoted tail, or the whole log copied to `<trial>/verifier/curve-assets/curve-preflight.log`: nothing has been trained yet |
 | `service_failed rc=` | `verify/grading/service_liveness.py` | The launch process of a rank exited while the branch's driver was still running, so the driver is abandoned at once. The message names the branch, the rank, the pod it was probed on, the exit code, and the tail of `/workspace/deploy/rank-<n>.log`, and the watch records `service-failure/1` evidence beside the trial |
 | `status unconfirmed:` | `verify/grading/service_liveness.py` | The liveness probe of a rank answered with something other than a rank state; the quoted detail is whichever stream it wrote, else its exit code. A running driver keeps a bounded grace window to surface its own failure first, because an unconfirmed state is not an exit |
 | `probe failed:` | `verify/grading/service_liveness.py` | The probe could not reach the named pod of that rank on any attempt. That is infrastructure evidence rather than a defect of the submission; repeat the branch |

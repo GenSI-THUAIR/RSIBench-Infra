@@ -40,6 +40,8 @@ PORT_PROBE_NAME = "serve_port_probe.py"
 # Head launch PID and service stdout written by serve_controller._launch.
 SERVE_PID_PATH = "/workspace/deploy/rank-0.pid"
 SERVE_HEAD_LOG_PATH = "/workspace/deploy/rank-0.log"
+# Budget for copying a finished driver log to the host; see archive_detached_log.
+LOG_ARCHIVE_TIMEOUT_SEC = 600
 
 
 async def upload_trusted_bundle(environment, files: list[Path], output_dir: Path, remote: str) -> None:
@@ -678,6 +680,38 @@ async def failure_log_tail(
         logging.getLogger(__name__).warning("Log tail unavailable for %s: %s", tag, exc)
         return f"<log tail unavailable: {type(exc).__name__}: {exc}>"
     return tail.strip() or "<no log output>"
+
+
+async def archive_detached_log(
+    environment: PatchEnvironment,
+    tag: str,
+    logs_dir: str,
+    directory: Path,
+    *,
+    timeout_sec: float = LOG_ARCHIVE_TIMEOUT_SEC,
+) -> None:
+    """Copy the whole log of a finished detached run into *directory*, so it outlives the pod.
+
+    `failure_log_tail` quotes the last kilobytes in the failure message; this keeps the evidence
+    behind them. The pod is deleted during teardown, so whatever the tail cut off is unreachable by
+    the time an operator reads the verdict unless it was copied while the pod was still there.
+
+    The copy follows the same rule as the tail: the caller already holds its verdict, so a transfer
+    that fails, or one that outlasts *timeout_sec*, is logged as an unavailable archive instead of
+    raising in place of that verdict. Cancellation still propagates: a verifier that lost its own
+    deadline has no verdict left to protect. The remote name is built from the *tag* `run_detached`
+    validated before the run could produce an exit code, so the archive is one file directly inside
+    *directory*.
+    """
+    destination = directory / f"{tag}.log"
+    try:
+        directory.mkdir(parents=True, exist_ok=True)
+        async with asyncio.timeout(timeout_sec):
+            await environment.download_file(f"{logs_dir}/{tag}.log", destination)
+    except Exception as exc:  # noqa: BLE001 - archiving evidence must never replace a verdict
+        logging.getLogger(__name__).warning("Log archive unavailable for %s: %s", tag, exc)
+        return
+    logging.getLogger(__name__).info("Archived the %s log to %s", tag, destination)
 
 
 def exec_detail(result: Any) -> str:

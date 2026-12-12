@@ -9,8 +9,9 @@ checks hold the parts `test_train_verifier_host.py` stubs out:
   directory it could not create - including when the remote shell failed without printing anything;
 * `_run_profile_driver` publishes the detached command, reads back the artifact the profile owns,
   and turns a nonzero exit code into a message that names the profile, the code, and the log tail.
-  The code has to survive its own diagnostics: a log tail that cannot be fetched may annotate the
-  verdict but never replace it;
+  The code has to survive its own diagnostics: a log tail that cannot be fetched, or a whole log
+  that cannot be archived off the pod before teardown deletes it, may annotate the verdict but
+  never replace it;
 * `_preflight_curve_assets` takes the frozen Gate assets apart on both published routes - the SFT
   route (`train-curve/1`) downloads the three declared assets, and the PPO route (`rl-curve/5`)
   runs a remote preflight whose nonzero exit must also name itself.
@@ -283,6 +284,41 @@ def test_a_nonzero_exit_survives_a_log_tail_that_cannot_be_fetched(tmp_path, mon
     assert "<log tail unavailable: TimeoutError: exec deadline>" in str(error.value)
 
 
+def test_a_failed_driver_leaves_its_whole_log_beside_the_branch_receipts(tmp_path, monkeypatch):
+    """The quoted tail is bounded and teardown deletes the pod, so the rest is copied while it
+    is still reachable - under the branch directory the profile's other receipts land in."""
+    config = load_config(SFT_TASK)
+    detached(monkeypatch, 3)
+    whole = b"step 1\n" * 2000 + b"ValueError: curve identity mismatch\n"
+    environment = VerifierPod()
+    environment.publish("/logs/verifier/gate/sft-gate-driver.log", whole)
+    environment.respond(
+        "tail -c", ExecResult(return_code=0, stdout="ValueError: curve identity mismatch\n")
+    )
+    host = verifier(tmp_path, environment)
+
+    with pytest.raises(RuntimeError, match=r"gate driver failed \(rc=3\)"):
+        run_driver(host, config)
+
+    assert (tmp_path / "verifier" / "gate" / "sft-gate-driver.log").read_bytes() == whole
+    assert environment.downloads == ["/logs/verifier/gate/sft-gate-driver.log"]
+
+
+def test_a_nonzero_exit_survives_a_log_that_cannot_be_archived(tmp_path, monkeypatch):
+    """The archive is evidence, not a verdict: a pod that dropped the log keeps the exit code."""
+    config = load_config(SFT_TASK)
+    detached(monkeypatch, 4)
+    environment = VerifierPod()
+    environment.respond("tail -c", ExecResult(return_code=0, stdout="RuntimeError: dead rank\n"))
+    host = verifier(tmp_path, environment)
+
+    with pytest.raises(RuntimeError) as error:
+        run_driver(host, config)
+
+    assert str(error.value) == "gate driver failed (rc=4): RuntimeError: dead rank"
+    assert not (tmp_path / "verifier" / "gate" / "sft-gate-driver.log").exists()
+
+
 def test_a_driver_that_exited_without_logging_still_reports_its_code(tmp_path, monkeypatch):
     config = load_config(RL_TASK)
     detached(monkeypatch, 125)
@@ -401,6 +437,28 @@ def test_a_failed_remote_preflight_survives_a_log_tail_that_cannot_be_fetched(tm
 
     assert "PPO curve preflight failed (rc=1)" in str(error.value)
     assert "<log tail unavailable: RuntimeError: pod already deleted>" in str(error.value)
+
+
+def test_a_failed_remote_preflight_leaves_its_whole_log_beside_the_curve_assets(
+    tmp_path, monkeypatch
+):
+    """The preflight log lives on the same pod as a driver log and is lost the same way."""
+    config = load_config(RL_TASK)
+    recorder = ProtocolRecorder()
+    monkeypatch.setattr(train_verifier, "rl_ppo_curve_protocol", recorder)
+    detached(monkeypatch, 125)
+    whole = b"loading reference curve\n" * 500 + b"killed at deadline\n"
+    environment = VerifierPod()
+    environment.publish("/logs/verifier/curve-preflight/curve-preflight.log", whole)
+    environment.respond("tail -c", ExecResult(return_code=0, stdout="killed at deadline"))
+    host = verifier(tmp_path, environment)
+
+    with pytest.raises(RuntimeError, match=r"PPO curve preflight failed \(rc=125\)"):
+        preflight(host, dataclasses.replace(config, curve_protocol=recorder))
+
+    archived = tmp_path / "verifier" / "curve-assets" / "curve-preflight.log"
+    assert archived.read_bytes() == whole
+    assert environment.downloads == ["/logs/verifier/curve-preflight/curve-preflight.log"]
 
 
 def test_a_preflight_directory_that_could_not_be_created_is_named(tmp_path, monkeypatch):

@@ -67,6 +67,16 @@ repeats both comparisons on every copy a published result recorded — each copy
 accuracy, and the copies against each other field for field — which is where a receipt edited after
 the run is caught.
 
+`TrainVerifier` holds the exit code of a detached driver as the verdict of a branch, and its failure
+message quotes only the last kilobytes of `/logs/verifier/<branch>/<kind>-<branch>-driver.log`.
+Teardown deletes the pod holding the rest, so a nonzero exit first copies the whole log into
+`<trial>/verifier/<branch>/`, and a failed PPO curve preflight copies its own into
+`<trial>/verifier/curve-assets/`. The copy is evidence, not a verdict: `archive_detached_log` bounds
+the transfer and records an unavailable archive as a warning when it fails or outlasts that bound,
+so neither a pod that was already recycled nor a log too large to move can speak over the exit code
+an operator has to triage. Cancellation is the one failure it re-raises, because a verifier that lost
+its own deadline has no verdict left to protect.
+
 ## Training gate verdicts
 
 `training/rl_gate.py` is the pure decision module both training tasks share: `evaluate_curve`

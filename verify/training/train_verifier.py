@@ -29,6 +29,7 @@ from schemas.performance_baseline import training_baseline_seconds, validate_per
 from verify.delivery.patch_eval import (
     CONFIG_NAME,
     METADATA_NAME,
+    archive_detached_log,
     assert_port_owned,
     exec_detail,
     failure_log_tail,
@@ -557,6 +558,11 @@ class TrainVerifier(GrmGradedVerifier):
             dependencies=() if train_environment is None else (train_environment,),
         )
         if rc != 0:
+            # Archive the whole log beside the branch's other receipts first: the quoted tail below
+            # is bounded, and teardown deletes the pod that holds the rest of it.
+            await archive_detached_log(
+                self.environment, tag, remote_dir, self.trial_paths.verifier_dir / profile.name
+            )
             raise RuntimeError(
                 f"{profile.name} driver failed (rc={rc}): "
                 f"{await failure_log_tail(self.environment, tag, remote_dir)}"
@@ -776,6 +782,9 @@ class TrainVerifier(GrmGradedVerifier):
                 timeout_sec=config.driver_timeout_sec,
             )
             if rc != 0:
+                await archive_detached_log(
+                    self.environment, "curve-preflight", remote, directory
+                )
                 raise RuntimeError(
                     f"PPO curve preflight failed (rc={rc}): "
                     f"{await failure_log_tail(self.environment, 'curve-preflight', remote)}"
