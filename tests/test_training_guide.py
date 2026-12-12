@@ -7,13 +7,14 @@ guide following, and a new rejection reaches an operator with no row at all. Eac
 against the real compiler, the real contracts, and the real modules, so the guide cannot describe a
 route the repository no longer has.
 
-Three modules are held in the last direction as well, because this table covers them completely:
-the RL performance contract, whose every rejection has a row, and the two modules both routes
-drive - the liveness check, and the delivery helpers that ship trusted code into a job, start the
-patched service, and poll the detached drivers. The shared pair is read on the subset this route
-reaches - the names its verifier imports, and whatever those call. A shared module read whole would
-owe this guide rows for failures only the inference route can produce, and would credit a row
-quoting the fixed part of a message with the longer message of a branch this route never runs.
+Four modules are held in the last direction as well, because this table covers them completely:
+the offline compiler, whose every refusal is a verdict on the configuration a caller wrote, the RL
+performance contract, whose every rejection has a row, and the two modules both routes drive - the
+liveness check, and the delivery helpers that ship trusted code into a job, start the patched
+service, and poll the detached drivers. The shared pair is read on the subset this route reaches -
+the names its verifier imports, and whatever those call. A shared module read whole would owe this
+guide rows for failures only the inference route can produce, and would credit a row quoting the
+fixed part of a message with the longer message of a branch this route never runs.
 Each quote is also read against the texts of the whole module, so a row cut down to a piece every
 branch builds is reported rather than credited with whichever rejection no longer row claimed.
 """
@@ -52,6 +53,10 @@ from verify.training.train_verifier import _build_rewards
 GUIDE = Guide("docs/training.md")
 VERIFIER = "verify/training/train_verifier.py"
 RL_CONTRACT = "verify/training/rl/rl_performance_contract.py"
+# The compiler this route is selected by, and the shared entry point that selects it. Unlike the
+# modules below it belongs to this route alone, so it is read whole rather than per entry point.
+COMPILER = "schemas/training_run.py"
+RUN_CONFIG = "schemas/run_config.py"
 # The liveness check both routes drive. This guide owns the rows for the rejections this route's
 # verifier can reach in it; docs/evaluation.md owns the rest. The delivery helpers, named by
 # `DELIVERY`, are shared the same way, and their rejections are classified in one place for both
@@ -188,6 +193,20 @@ def test_every_recorded_failure_is_returned_by_the_module_the_guide_names():
         )
 
 
+def compiler_coverage() -> Coverage:
+    """Return how the troubleshooting rows quoting the offline compiler divide its refusals.
+
+    Read whole rather than per entry point, which the check below holds equal to the per-route
+    reading: this module is not shared with the inference route, so every rejection it builds is
+    one a caller of this route can produce. There is no second kind to leave out either, the way a
+    delivery helper rejects the call a trusted caller built - the caller here is the operator, and
+    each refusal names what in the configuration they wrote, or in the task path it selects, this
+    route cannot grade, before any file of a snapshot exists.
+    """
+    return coverage([message for message, module in GUIDE.failure_rows("Troubleshooting")
+                     if module == COMPILER], rejections(COMPILER))
+
+
 def rl_coverage() -> Coverage:
     """Return how the troubleshooting rows quoting the RL contract divide its rejections.
 
@@ -257,8 +276,39 @@ def delivery_coverage() -> Coverage:
 
 def completely_covered() -> dict[str, Coverage]:
     """Return the attribution of each module whose table coverage this guide holds completely."""
-    return {RL_CONTRACT: rl_coverage(), LIVENESS: liveness_coverage(),
-            DELIVERY: delivery_coverage()}
+    return {COMPILER: compiler_coverage(), RL_CONTRACT: rl_coverage(),
+            LIVENESS: liveness_coverage(), DELIVERY: delivery_coverage()}
+
+
+def test_every_refusal_of_the_compiler_is_one_this_route_can_reach():
+    """What makes the compiler readable whole: the run configuration reaches it through the one
+    name the shared entry point imports, and that name reaches every refusal the module builds. A
+    helper added beside them that nothing calls would be documented as a failure of a run no
+    caller can produce, which is the mistake reading a shared module per route avoids."""
+    entry_points = imported_names(RUN_CONFIG, COMPILER)
+    assert entry_points, f"{RUN_CONFIG} must select {COMPILER} for this guide to own its rows"
+    unreachable = [rejection.texts for rejection in rejections(COMPILER)
+                   if rejection not in reachable_rejections(COMPILER, entry_points)]
+    assert not unreachable, (
+        f"{COMPILER} raises {unreachable} where {sorted(entry_points)} cannot reach it; a refusal "
+        f"no caller of this route can meet belongs to whatever entry point {RUN_CONFIG} selects, "
+        "or to no module of this route"
+    )
+
+
+def test_the_troubleshooting_table_names_every_refusal_of_the_compiler():
+    """The other direction of the same binding, for the stage every scored run starts at: a
+    configuration this route cannot grade is refused before a snapshot directory exists, so the row
+    quoting the refusal is the whole fix, and a new one added beside them would reach the caller as
+    a traceback with nothing in this guide to read it by."""
+    found = compiler_coverage()
+    assert found.named, f"docs/training.md must keep the refusals of {COMPILER} in its table"
+    assert not found.unnamed, (
+        f"{COMPILER} refuses a run configuration with "
+        f"{[rejection.texts for rejection in found.unnamed]}, but no troubleshooting row of "
+        "docs/training.md quotes it; document the refusal, or lead its message with a stem a row "
+        "can quote"
+    )
 
 
 def test_the_troubleshooting_table_names_every_rejection_of_the_rl_contract():

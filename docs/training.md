@@ -292,6 +292,11 @@ training run reaches in them. A failure of a branch only the inference verifier 
 namespace probe that asks every rank at once, for one - is tabulated in
 [evaluation.md](evaluation.md#troubleshooting) instead.
 
+Every refusal the offline compiler can produce has a row here, because each one is a verdict on the
+run configuration or the task path you wrote: nothing is launched and nothing is written until the
+configuration resolves, so a row is the whole fix. The rows quoting `schemas/training_run.py` are
+the refusals of [step 3](#3-compile-the-run-offline).
+
 Both published contracts set `ray_isolation: true`, so starting a branch also means attesting an
 isolated Ray cluster against that branch's exact pod set, on one node as well as on two; the rows
 quoting `Ray isolation` are that stage. The three rows about runtime adapter evidence arise only
@@ -307,8 +312,11 @@ while a contract pins a `runtime_adapter`, which neither published training cont
 | `may not replace variables task.yaml declares` | `schemas/training_run.py` | A caller variable collides with one the contract declares. Rename yours: the contract's value is part of what is graded |
 | `Training hardware must match task.yaml; resource overrides are forbidden` | `schemas/training_run.py` | An `override_gpus` or `override_cpus` field was set. The topology is part of the measured result |
 | `Training runs require exactly one explicit task path` | `schemas/training_run.py` | The configuration lists two tasks, a `datasets` entry, or an extra key beside `path`. Launch one task per run |
+| `Unknown training run fields:` | `schemas/training_run.py` | A top-level key of the run configuration is not a Harbor `JobConfig` field; the message lists the keys. A setting this route owns belongs under `runtime.training`, and one the contract owns belongs in `task.yaml` |
 | `Training runs require TrainVerifier without inference mode overrides` | `schemas/training_run.py` | A `verifier.import_path` or `verifier.kwargs` from an inference configuration survived. Remove them; there is no mode to choose |
+| `No task.yaml under the configured training task path:` | `schemas/training_run.py` | The directory `tasks[0].path` names holds no contract; the message prints the path it resolved to. A task path is read relative to the repository root, not to the directory the runner was invoked from |
 | `runtime.training cannot compile it` | `schemas/training_run.py` | The task path names an inference task. Launch it through the inference route |
+| `Training compilation only supports` | `schemas/training_run.py` | The contract declares a `training_kind` this route cannot grade; the message prints the kinds it can and the one it read. Only `sft` and `rl` curves are scored |
 | `Training recipe is pending real-cluster calibration and cannot be scored` | `schemas/performance_baseline.py` | The contract has no measured denominator yet. Record one before asking for a score |
 | `topology mismatch` | `verify/training/train_verifier.py` | The platform reported fewer or duplicate pods than the branch requires. The job was scheduled smaller than it was requested |
 | `Gate and Performance critical configuration fingerprints must match` | `verify/training/train_verifier.py` | The two branches would train different workloads. Compare the `overrides` of both experiments in `task.yaml` |
