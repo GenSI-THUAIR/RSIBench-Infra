@@ -307,6 +307,18 @@ the compiled `tests/verifier-config.json` a task author wrote, which step 3 alre
 any cluster is held; one of those has a row anyway, because two experiment blocks that each look
 right on their own can still produce it.
 
+The multimodal SFT renderer the processor-rendered branch drives is split the same way, by the
+exception each `raise` builds. `UntrainableSample`, the class that module defines, says the record
+itself cannot be supervised: it renders longer than `dataset.max_length`, or it carries no assistant
+target tokens. Whoever freezes a dataset catches that class to drop the record, so a scored run
+meeting it means the frozen asset still holds one the freezing step should have dropped - a fix on
+the dataset, which is what a row can say, and every one of them has a row here. A plain `ValueError`
+from the same module says two descriptions of one sample disagree instead - the processor the model
+directory holds against the one `dataset.processor_files` pins, the frozen pixels against the tokens
+they expand into, a rebuilt request against the targets beside it - which is a verdict on the staged
+asset or on the trusted caller. Two of those have rows below because re-staging is the fix; this
+table does not claim that side completely.
+
 Both published contracts set `ray_isolation: true`, so starting a branch also means attesting an
 isolated Ray cluster against that branch's exact pod set, on one node as well as on two; the rows
 quoting `Ray isolation` are that stage. The three rows about runtime adapter evidence arise only
@@ -378,5 +390,6 @@ while a contract pins a `runtime_adapter`, which neither published training cont
 | `forward logprobs overflow the trusted loss` | `verify/training/sft/sft_train_driver.py` | Every logprob the engine returned is finite, but their weighted sum is not a representable float, so the batch cannot be scored. Check the scale the engine reports logprobs on |
 | `frozen images must use JPEG/PNG data URIs` | `verify/training/sft/sft_multimodal.py` | A record of an `hf_processor` dataset carries a path, a URL, or another media type where the frozen pixels belong. Freeze the bytes into the record: the renderer never fetches an image |
 | `VLM sample exceeds max_length` | `verify/training/sft/sft_multimodal.py` | A processor-rendered sample is longer than `dataset.max_length`. Drop it while freezing the dataset; truncating it at runtime would score a shorter workload than the contract declares |
+| `VLM sample has no assistant target tokens` | `verify/training/sft/sft_multimodal.py` | The record's last assistant turn rendered no tokens of its own, so the processor's prompt rendering is already as long as its full one and the sample supervises nothing. Drop it while freezing the dataset; an empty answer left in would be weighted as a record that was trained on |
 | `processor image grid disagrees with token count` | `verify/training/sft/sft_multimodal.py` | The processor expanded the placeholder to a different number of tokens than its own image grid implies. The model directory and the pinned `dataset.processor_files` are not the same processor |
 | `cannot be scored and must be retried by the harness` | `verify/training/train_verifier.py` | The gate ended `INCONCLUSIVE` or `INFRA_ERROR`. Nothing is wrong with the submission; the attempt has to be repeated |

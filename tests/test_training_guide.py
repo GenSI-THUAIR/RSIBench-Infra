@@ -7,7 +7,7 @@ guide following, and a new rejection reaches an operator with no row at all. Eac
 against the real compiler, the real contracts, and the real modules, so the guide cannot describe a
 route the repository no longer has.
 
-Five modules are held in the last direction as well. Four because this table covers them
+Six modules are held in the last direction as well. Four because this table covers them
 completely: the offline compiler, whose every refusal is a verdict on the configuration a caller
 wrote, the RL performance contract, whose every rejection has a row, and the two modules both
 routes drive - the liveness check, and the delivery helpers that ship trusted code into a job,
@@ -17,7 +17,10 @@ whole would owe this guide rows for failures only the inference route can produc
 a row quoting the fixed part of a message with the longer message of a branch this route never
 runs. The fifth is the host verifier itself, held on the kind of rejection a row can act on: every
 failure of a run it reports has a row, while a verdict it passes on the contract it was handed is
-step 3's to report and is owed none.
+step 3's to report and is owed none. The sixth is the multimodal SFT renderer, split the same way:
+every record it refuses to train on has a row, because the fix is on the frozen dataset, while the
+disagreements it finds between two descriptions of one sample are verdicts on the staged asset that
+this table documents in part.
 Each quote is also read against the texts of the whole module, so a row cut down to a piece every
 branch builds is reported rather than credited with whichever rejection no longer row claimed.
 """
@@ -52,6 +55,7 @@ from tests.guide_tables import (
     unexplained,
 )
 from verify.grading import service_liveness
+from verify.training.sft import sft_multimodal
 from verify.training.train_verifier import _build_rewards, _exec_failure
 
 GUIDE = Guide("docs/training.md")
@@ -70,6 +74,20 @@ RUN_FAILURES = ("RuntimeError", "FileNotFoundError", EXEC_FAILURE)
 # cluster is held, which is the stage a row could send an operator to.
 A_CONTRACT_VERDICT = ("ValueError", "TypeError")
 RL_CONTRACT = "verify/training/rl/rl_performance_contract.py"
+# The trusted renderer of the processor-rendered SFT branch, shipped into the job inside the same
+# payload bundle as the driver that builds it.
+MULTIMODAL = "verify/training/sft/sft_multimodal.py"
+# The class that renderer defines for a record which cannot be supervised at all: it renders longer
+# than `dataset.max_length`, or its last assistant turn adds no token to supervise. Whoever freezes
+# a dataset catches the class to drop such a record, so a scored run meeting one means the frozen
+# asset still holds a record the freezing step should have dropped - a fix on the dataset, which is
+# what a row can say.
+AN_UNTRAINABLE_RECORD = "UntrainableSample"
+# The rest, which this table documents in part: a plain `ValueError` says two descriptions of one
+# sample disagree - the pinned processor against the model directory, the frozen pixels against the
+# tokens they expand into, a rebuilt request against the targets beside it - and is a verdict on the
+# staged asset or on the trusted caller rather than on anything the run did.
+A_SAMPLE_DISAGREEMENT = "ValueError"
 # The compiler this route is selected by, and the shared entry point that selects it. Unlike the
 # modules below it belongs to this route alone, so it is read whole rather than per entry point.
 COMPILER = "schemas/training_run.py"
@@ -322,6 +340,36 @@ def verifier_attribution() -> Coverage:
     return coverage(verifier_rows(), rejections(VERIFIER))
 
 
+def multimodal_rows() -> list[str]:
+    """Return the messages the troubleshooting table credits the multimodal renderer with."""
+    return [message for message, module in GUIDE.failure_rows("Troubleshooting")
+            if module == MULTIMODAL]
+
+
+def multimodal_coverage() -> Coverage:
+    """Return how those rows divide the records the renderer refuses to train on.
+
+    Scoped by the exception each `raise` builds, like the host verifier and for the same reason:
+    this module belongs to the SFT branches of this route alone, so what splits its rejections is
+    not which caller reaches them but what each one is about. An entry point could not split it
+    either - every function it exports is imported by a trusted module of this route, and both of
+    these are built inside a renderer method rather than in one of those functions.
+    """
+    return coverage(multimodal_rows(), [rejection for rejection in rejections(MULTIMODAL)
+                                        if rejection.exception == AN_UNTRAINABLE_RECORD])
+
+
+def multimodal_attribution() -> Coverage:
+    """Return the same rows read against every rejection the renderer builds.
+
+    The three readings below are measured over this instead of over the untrainable records alone,
+    for the reason the host verifier is: the rows quoting a disagreement this table documents in
+    part are credited with that disagreement, rather than reported as a second fix for a record
+    another row explains.
+    """
+    return coverage(multimodal_rows(), rejections(MULTIMODAL))
+
+
 def completely_covered() -> dict[str, Coverage]:
     """Return the attribution of each module whose table coverage this guide holds completely."""
     return {COMPILER: compiler_coverage(), RL_CONTRACT: rl_coverage(),
@@ -331,10 +379,12 @@ def completely_covered() -> dict[str, Coverage]:
 def attributed() -> dict[str, Coverage]:
     """Return the attribution of every module whose troubleshooting rows this guide divides.
 
-    The four modules the table covers completely, plus the host verifier, whose rows are complete
-    for the failures of a run and are read here against everything it rejects.
+    The four modules the table covers completely, plus the two read by the exception each rejection
+    builds - the host verifier and the multimodal renderer - whose rows are complete for one of
+    those kinds and are read here against everything either module rejects.
     """
-    return {**completely_covered(), VERIFIER: verifier_attribution()}
+    return {**completely_covered(), VERIFIER: verifier_attribution(),
+            MULTIMODAL: multimodal_attribution()}
 
 
 def test_every_refusal_of_the_compiler_is_one_this_route_can_reach():
@@ -472,6 +522,42 @@ def test_the_troubleshooting_table_names_every_failure_of_a_run_the_verifier_rep
         f"{VERIFIER} ends a run with {[rejection.texts for rejection in found.unnamed]}, but no "
         "troubleshooting row of docs/training.md quotes it; document the failure, lead its message "
         "with a stem a row can quote, or raise it as a verdict on the contract instead"
+    )
+
+
+def test_the_multimodal_rejections_are_split_by_the_exception_each_one_builds():
+    """The check below rests on this split: the renderer may not grow a rejection of a third kind
+    without saying whether it is a record a freezing step has to drop, which this table owes a row,
+    or a disagreement between two descriptions of one sample, which is a verdict on the staged
+    asset. The dedicated class also has to stay a `ValueError` a caller can select on its own: that
+    is what lets a freezing step drop the record without swallowing the disagreements, while a
+    trusted caller guarding the renderer with `ValueError` keeps catching both."""
+    named = {rejection.exception for rejection in rejections(MULTIMODAL)} - {None}
+    assert named == {AN_UNTRAINABLE_RECORD, A_SAMPLE_DISAGREEMENT}, (
+        f"{MULTIMODAL} raises {sorted(named)}; classify a new exception as a record no dataset "
+        "should have frozen, which the troubleshooting table of docs/training.md owes a row, or as "
+        "a disagreement between two descriptions of one sample, which is a verdict on the asset"
+    )
+    dropped = getattr(sft_multimodal, AN_UNTRAINABLE_RECORD)
+    assert issubclass(dropped, ValueError) and dropped.__module__ == sft_multimodal.__name__, (
+        f"{MULTIMODAL} must keep {AN_UNTRAINABLE_RECORD} as a ValueError of its own, so a caller "
+        "freezing a dataset can catch it without catching every sample disagreement too"
+    )
+
+
+def test_the_troubleshooting_table_names_every_record_the_renderer_refuses_to_train_on():
+    """The other direction for the branch that renders frozen pixels: nothing in this repository
+    catches the class, so one of these records ends an `hf_processor` branch that is already
+    holding a cluster, and the submission is not what has to change - the frozen dataset is. A row
+    is what says so. A new one beside them would abort a paid run with nothing in this guide to
+    read it by, and the disagreements the same module raises are the staged asset's, not these."""
+    found = multimodal_coverage()
+    assert found.named, f"docs/training.md must keep the untrainable records of {MULTIMODAL} in it"
+    assert not found.unnamed, (
+        f"{MULTIMODAL} refuses to train on a record with "
+        f"{[rejection.texts for rejection in found.unnamed]}, but no troubleshooting row of "
+        "docs/training.md quotes it; document the record, lead its message with a stem a row can "
+        "quote, or raise it as a disagreement between two descriptions of one sample instead"
     )
 
 
