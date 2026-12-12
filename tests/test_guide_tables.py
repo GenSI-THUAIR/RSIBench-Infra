@@ -20,10 +20,39 @@ from textwrap import dedent
 
 import pytest
 
-from tests.guide_tables import raised_texts, rejections, returned_texts
+from tests.guide_tables import (
+    coverage,
+    raised_texts,
+    rejections,
+    returned_texts,
+    unexplained,
+)
 
 FLOOR = "step count below the floor"
 NOTE = "no output"
+# Two probes of one watched service, as the real liveness check writes them: the per-pod state
+# probe, whose message a table quotes as `probe failed:`, and the namespace probe of every rank at
+# once, whose own transport failure spells the same words behind a prefix of its own. One exit
+# verdict is raised from both branches, in the one wording an operator reads either way.
+TWO_PROBES = """
+    def check_launches(pod, rank, marker, tail):
+        try:
+            probe(pod)
+        except OSError as exc:
+            raise ProbeError(f"infer rank-{rank} ({pod}) probe failed: {exc}") from exc
+        if marker not in ("RUNNING", "0"):
+            raise ExitedError(f"infer rank-{rank} ({pod}) service_failed rc={marker}: {tail}")
+
+    def check_ray_launches(count, rows):
+        try:
+            rows = status(count)
+        except OSError as exc:
+            raise ProbeError(f"Ray status probe failed: {exc}") from exc
+        for row in rows:
+            raise ExitedError(
+                f"Ray rank-{row['rank']} ({row['host']}) "
+                f"service_failed rc={row['rc']}: {row['tail']}")
+"""
 
 # Every way a module can collect a breach for a caller to score instead of raising it.
 COLLECTED_SHAPES = {
@@ -242,6 +271,79 @@ def test_the_notes_both_guides_quote_are_still_read_as_notes():
     handed = returned_texts("verify/delivery/patch_eval.py")
     assert {"<no log output>", "default pod", ", no output"} <= set(handed.notes)
     assert handed.recorded == () and handed.unattributed == ()
+
+
+def test_a_rejection_is_credited_to_the_row_that_names_it_most_specifically(tmp_path):
+    """The hole bare containment leaves: `probe failed:` is a piece of `Ray status probe failed:`,
+    so a table read that way credits the shorter row with a transport failure of the other branch
+    as well, and the row written for that branch could be deleted without any check noticing."""
+    found = coverage(["probe failed:", "Ray status probe failed:", "service_failed rc="],
+                     rejections(written(tmp_path, TWO_PROBES)))
+
+    assert found.named == {
+        "probe failed:": (") probe failed: ",),
+        "Ray status probe failed:": ("Ray status probe failed: ",),
+        # One failure raised from two branches, spelled one way: one row, one fix, one text.
+        "service_failed rc=": (") service_failed rc=",),
+    }
+    assert found.unnamed == () and found.conflated() == {} and found.shadowed() == ()
+
+
+def test_a_row_left_standing_for_two_spellings_is_reported_as_conflated(tmp_path):
+    """Delete the row written for the namespace probe and its rejection falls back to the shorter
+    row, which is then credited with two differently worded messages - the signal that a rejection
+    is being explained by a fix written for another branch."""
+    found = coverage(["probe failed:", "service_failed rc="],
+                     rejections(written(tmp_path, TWO_PROBES)))
+
+    assert found.conflated() == {
+        "probe failed:": (") probe failed: ", "Ray status probe failed: "),
+    }
+    assert found.unnamed == ()
+
+
+def test_a_row_a_more_specific_row_already_covers_is_reported_as_stale(tmp_path):
+    """A row no rejection is credited to states a second fix for a failure another row explains."""
+    module = written(tmp_path, TWO_PROBES)
+    found = coverage(["probe failed:", "Ray status probe failed:", "status probe failed:"],
+                     rejections(module))
+
+    assert found.shadowed() == ("status probe failed:",)
+    assert unexplained(module, found) == ("status probe failed:",)
+
+
+def test_a_row_quoting_a_note_the_module_returns_is_not_read_as_stale(tmp_path):
+    """A table quotes the notes a module hands a caller to raise beside its own rejections, and no
+    rejection is ever credited with one; reading those rows as stale would unbind every one."""
+    module = written(tmp_path, """
+        def log_note(text) -> str:
+            return text.strip() or "<no log output>"
+
+        def check(pod, tail):
+            raise ProbeError(f"rank-0 ({pod}) probe failed: {log_note(tail)}")
+    """)
+    found = coverage(["probe failed:", "<no log output>"], rejections(module))
+
+    assert found.shadowed() == ("<no log output>",)
+    assert unexplained(module, found) == ()
+
+
+def test_a_rejection_with_no_stem_of_its_own_is_named_by_nobody(tmp_path):
+    """A message assembled out of joiners has nothing a row could quote, so it is reported as
+    uncovered rather than silently skipped; a re-raise is not, because its text was built where
+    the exception was constructed and whatever quotes it there covers it."""
+    found = coverage(["frozen length coverage unmet:"], rejections(written(tmp_path, """
+        def check(failures, measured):
+            if failures:
+                raise ValueError("; ".join(failures))
+            try:
+                return measured()
+            except ValueError:
+                raise
+    """)))
+
+    assert [rejection.texts for rejection in found.unnamed] == [("; ",)]
+    assert found.named == {"frozen length coverage unmet:": ()}
 
 
 def test_a_returned_payload_key_is_not_read_as_a_note():

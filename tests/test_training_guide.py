@@ -18,7 +18,16 @@ import yaml
 
 from schemas.build import load_yaml
 from schemas.run_config import prepare_run
-from tests.guide_tables import ROOT, Guide, raised_texts, returned_texts
+from tests.guide_tables import (
+    ROOT,
+    Coverage,
+    Guide,
+    coverage,
+    raised_texts,
+    rejections,
+    returned_texts,
+    unexplained,
+)
 from verify.training.train_verifier import _build_rewards
 
 GUIDE = Guide("docs/training.md")
@@ -155,22 +164,51 @@ def test_every_recorded_failure_is_returned_by_the_module_the_guide_names():
         )
 
 
+def rl_coverage() -> Coverage:
+    """Return how the troubleshooting rows quoting the RL contract divide its rejections.
+
+    Read per `raise` rather than per literal, so a message assembled out of a fixed stem and a
+    joiner is one rejection the stem covers - and a message built out of joiners alone, with no
+    stem a row could quote, is one nothing covers.
+    """
+    return coverage([message for message, module in GUIDE.failure_rows("Troubleshooting")
+                     if module == RL_CONTRACT], rejections(RL_CONTRACT))
+
+
 def test_the_troubleshooting_table_names_every_rejection_of_the_rl_contract():
     """The other direction of the same binding: a row cannot outlive its message, and a message
     cannot stay undocumented either. Held for this one module because its table coverage is
     complete - every rejection it can raise has a row - and a new rejection added beside them
     would otherwise reach an operator as a traceback the guide never mentions."""
-    quoted = [message for message, module in GUIDE.failure_rows("Troubleshooting")
-              if module == RL_CONTRACT]
-    assert quoted, f"docs/training.md must keep the rejections of {RL_CONTRACT} in its table"
-    for text in raised_texts(RL_CONTRACT):
-        if not any(character.isalpha() for character in text):
-            continue  # A joiner such as "; " builds a message out of parts; it is not one.
-        assert any(message in text for message in quoted), (
-            f"{RL_CONTRACT} raises {text!r}, but no troubleshooting row of docs/training.md "
-            "quotes it; document the rejection, or raise it from a module the guide covers "
-            "only in part"
-        )
+    found = rl_coverage()
+    assert found.named, f"docs/training.md must keep the rejections of {RL_CONTRACT} in its table"
+    assert not found.unnamed, (
+        f"{RL_CONTRACT} raises {[rejection.texts for rejection in found.unnamed]}, but no "
+        "troubleshooting row of docs/training.md quotes it; document the rejection, lead its "
+        "message with a stem a row can quote, or raise it from a module the guide covers in part"
+    )
+
+
+def test_no_rl_contract_row_stands_for_a_rejection_another_row_explains():
+    """The same attribution read row by row. A row quotes the fixed part of a message, so a short
+    quote also reaches the longer message of another rejection; coverage held by bare containment
+    would then let one row answer for two failures, and deleting the more specific row would leave
+    its rejection explained by a fix written for something else. A row may stand for several
+    rejections only while they spell the message the same way, and a row standing for none is one
+    a more specific row already covers."""
+    found = rl_coverage()
+    conflated = found.conflated()
+    assert not conflated, (
+        f"docs/training.md rows {sorted(conflated)} each cover rejections of {RL_CONTRACT} that "
+        f"spell their message differently ({conflated}); quote a longer piece of each message so "
+        "every rejection has the row whose fix explains it"
+    )
+    stale = unexplained(RL_CONTRACT, found)
+    assert not stale, (
+        f"docs/training.md rows {list(stale)} quote {RL_CONTRACT} but name no rejection a more "
+        "specific row does not already name; drop the row, or quote the message of the rejection "
+        "it was meant to explain"
+    )
 
 
 def test_the_two_failure_tables_never_claim_the_same_text():

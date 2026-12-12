@@ -7,6 +7,10 @@ three: the module still produces that text, it produces it the way the table cla
 table covers a module completely, no rejection the route can reach in that module is missing a row.
 Reading a table and classifying a module therefore live here, and each guide applies them to its
 own sections.
+
+Coverage is read by specificity rather than by bare containment, because a row quotes only the
+fixed part of a message: a short quote also matches the longer message of a different rejection,
+which would let the row covering it stand in for a rejection that has no row of its own.
 """
 from __future__ import annotations
 
@@ -155,13 +159,18 @@ class Rejection:
     exception: str | None
     texts: tuple[str, ...]
 
-    def quoted_by(self, message: str) -> bool:
-        """Say whether one quoted message of a guide names this rejection.
+    def matched_texts(self, message: str) -> tuple[str, ...]:
+        """Return the texts of this rejection that one quoted message of a guide names.
 
         A message built around a measurement reaches the parser in pieces, so whether a row covers
-        a rejection is a question about the whole statement rather than about any one literal.
+        a rejection is a question about the whole statement rather than about any one literal; the
+        piece it matched is what says how specifically the row named it.
         """
-        return any(message in text for text in self.texts)
+        return tuple(text for text in self.texts if message in text)
+
+    def quoted_by(self, message: str) -> bool:
+        """Say whether one quoted message of a guide names this rejection at all."""
+        return bool(self.matched_texts(message))
 
 
 def rejections_in(node: ast.AST) -> list[Rejection]:
@@ -178,6 +187,74 @@ def rejections_in(node: ast.AST) -> list[Rejection]:
 def rejections(module: str) -> list[Rejection]:
     """Return one record per `raise` statement of one module."""
     return rejections_in(parsed(module))
+
+
+@dataclass(frozen=True)
+class Coverage:
+    """How the rows of one failure table divide the rejections of one module between them.
+
+    A row is credited with the texts of every rejection it names more specifically than any other
+    row of the same table, which leaves two readings. A row credited with more than one spelling of
+    a message stands for failures that are written differently, so the fix it states can explain at
+    most one of them and the rest have no row of their own - the hole a short quote opens, because
+    `probe failed:` is a piece of `Ray status probe failed:`, a transport failure of another branch.
+    A row credited with nothing is one a more specific row already explains, unless it quotes a
+    note the module hands back rather than a rejection of its own.
+
+    Two branches raising one text are a different matter: they spell the message the same way, so
+    an operator reads one failure and one fix, and the single row covering both is credited with
+    that one spelling.
+    """
+
+    named: dict[str, tuple[str, ...]]
+    unnamed: tuple[Rejection, ...]
+
+    def conflated(self) -> dict[str, tuple[str, ...]]:
+        """Return the rows credited with more than one spelling of a message."""
+        return {message: texts for message, texts in self.named.items() if len(texts) > 1}
+
+    def shadowed(self) -> tuple[str, ...]:
+        """Return the rows credited with no rejection, in the order the table lists them."""
+        return tuple(message for message, texts in self.named.items() if not texts)
+
+
+def coverage(messages: Iterable[str], found: Iterable[Rejection]) -> Coverage:
+    """Credit every rejection to the row of one table that names it most specifically.
+
+    A rejection that builds no text of its own is a re-raise of a message built elsewhere, so no
+    row can quote it and it is credited to none. A rejection assembled entirely out of joiners has
+    no fixed stem a row could quote either, and is reported as named by nobody.
+    """
+    quoted = list(dict.fromkeys(messages))
+    named: dict[str, list[str]] = {message: [] for message in quoted}
+    unnamed: list[Rejection] = []
+    for rejection in found:
+        if not any(rejection.texts):
+            continue
+        matched = {message: rejection.matched_texts(message) for message in quoted}
+        claimed = [message for message, texts in matched.items() if texts]
+        if not claimed:
+            unnamed.append(rejection)
+            continue
+        # Length orders specificity; the name breaks a tie so one reading cannot depend on which
+        # row a table happens to list first.
+        best = max(claimed, key=lambda message: (len(message), message))
+        named[best].extend(matched[best])
+    return Coverage({message: tuple(dict.fromkeys(texts)) for message, texts in named.items()},
+                    tuple(unnamed))
+
+
+def unexplained(module: str, found: Coverage) -> tuple[str, ...]:
+    """Return the rows of one table that neither name a rejection nor quote a note of *module*.
+
+    A table also quotes the notes a module hands back for a caller to raise - an absent log tail
+    reaches an operator inside the message of whoever read it - and those rows are credited with no
+    rejection by construction. What remains is a row a more specific row already covers: a second
+    fix for one failure, where one of the two is stale.
+    """
+    notes = returned_texts(module).notes
+    return tuple(message for message in found.shadowed()
+                 if not any(message in text for text in notes))
 
 
 def functions(module: str) -> dict[str, ast.AST]:

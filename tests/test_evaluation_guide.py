@@ -13,6 +13,12 @@ rejection about a watched service has a row and whose rejections about its own c
 the delivery helpers the host verifier runs, where coverage is only owed for the helpers this route
 reaches - the same module serves the training route, which documents the rest in its own guide.
 
+Both of those modules are read by specificity, because a row quotes only the fixed part of a
+message: `probe failed:` is a piece of `Ray status probe failed:`, which a different branch raises
+about a different probe. Each rejection is therefore credited to the row that names it most
+specifically, and the result is held both ways - no row may be left standing for two rejections
+that spell their message differently, and no row may be left standing for none.
+
 One row is held against more than its own text. The note a silent process leaves cannot be
 explained by the log it did not write, so its row names what that process was handed instead: the
 receipts it sends an operator to are bound to the modules that write them, and the two processes it
@@ -27,8 +33,10 @@ import re
 from tests.guide_tables import (
     BACKTICKED,
     ROOT,
+    Coverage,
     Guide,
     Rejection,
+    coverage,
     parsed,
     raised_texts,
     reached,
@@ -36,6 +44,7 @@ from tests.guide_tables import (
     rejections_in,
     returned_texts,
     stated_name,
+    unexplained,
 )
 from verify.delivery import patch_eval, serve_controller
 from verify.inference import infer_verifier
@@ -152,21 +161,25 @@ def test_the_liveness_rejections_are_split_by_the_exception_each_one_builds():
     )
 
 
+def liveness_coverage() -> Coverage:
+    """Return how the host table's rows divide the liveness rejections about a watched service."""
+    return coverage(liveness_rows(), [rejection for rejection in rejections(LIVENESS)
+                                      if rejection.exception in WATCHED_SERVICE])
+
+
 def test_the_host_table_names_every_liveness_rejection_about_a_watched_service():
     """The other direction of the binding, held for the one check both routes drive: a row cannot
     outlive its message, and a message cannot stay undocumented either. Every rejection this check
     reports about a service is infrastructure evidence an operator has to place, and a new one
     beside them would otherwise reach a job directory with nothing in the guide to read it by."""
-    quoted = liveness_rows()
-    assert quoted, f"docs/evaluation.md must keep the rejections of {LIVENESS} in its table"
-    for rejection in rejections(LIVENESS):
-        if rejection.exception not in WATCHED_SERVICE:
-            continue
-        assert any(rejection.quoted_by(message) for message in quoted), (
-            f"{LIVENESS} rejects a watched service with {rejection.texts}, but no troubleshooting "
-            "row of docs/evaluation.md quotes it; document the rejection, or raise it from a "
-            "module the guide covers only in part"
-        )
+    assert liveness_rows(), \
+        f"docs/evaluation.md must keep the rejections of {LIVENESS} in its table"
+    unnamed = liveness_coverage().unnamed
+    assert not unnamed, (
+        f"{LIVENESS} rejects a watched service with {[rejection.texts for rejection in unnamed]}, "
+        "but no troubleshooting row of docs/evaluation.md quotes it; document the rejection, or "
+        "raise it from a module the guide covers only in part"
+    )
 
 
 def test_the_host_table_leaves_out_what_the_liveness_check_rejects_about_its_own_call():
@@ -237,21 +250,60 @@ def test_the_delivery_rejections_are_split_by_the_exception_each_one_builds():
     )
 
 
+def delivery_coverage() -> Coverage:
+    """Return how the host table's rows divide the delivery rejections this route can reach."""
+    return coverage(delivery_rows(), [rejection for rejection in host_delivery_rejections()
+                                      if rejection.exception in RUN_FAILURES])
+
+
 def test_the_host_table_names_every_delivery_rejection_the_verifier_can_reach():
     """The other direction of the binding for the delivery helpers, scoped to the helpers the host
     verifier imports and whatever those call: every failure of the run they can report on this
     route is a stage an operator has to place, and a new one beside them would otherwise abort a
     trial with nothing in the guide to read it by. The helpers this route never calls are the
     training route's, and docs/training.md tabulates those."""
-    quoted = delivery_rows()
-    assert quoted, f"docs/evaluation.md must keep the rejections of {DELIVERY} in its table"
-    for rejection in host_delivery_rejections():
-        if rejection.exception not in RUN_FAILURES:
-            continue
-        assert any(rejection.quoted_by(message) for message in quoted), (
-            f"{DELIVERY} rejects a run with {rejection.texts}, but no troubleshooting row of "
-            "docs/evaluation.md quotes it; document the rejection, or raise it from a helper the "
-            "host verifier does not reach"
+    assert delivery_rows(), \
+        f"docs/evaluation.md must keep the rejections of {DELIVERY} in its table"
+    unnamed = delivery_coverage().unnamed
+    assert not unnamed, (
+        f"{DELIVERY} rejects a run with {[rejection.texts for rejection in unnamed]}, but no "
+        "troubleshooting row of docs/evaluation.md quotes it; document the rejection, or raise it "
+        "from a helper the host verifier does not reach"
+    )
+
+
+def completely_covered() -> dict[str, Coverage]:
+    """Return the attribution of each module whose table coverage this guide holds completely."""
+    return {LIVENESS: liveness_coverage(), DELIVERY: delivery_coverage()}
+
+
+def test_no_row_of_a_completely_covered_module_stands_for_a_second_rejection():
+    """A row quotes the fixed part of a message, so a short quote reaches a longer message another
+    branch builds: `probe failed:` is a piece of `Ray status probe failed:`. Coverage held by bare
+    containment would let that row answer for both, and deleting the Ray row would leave its
+    transport failure documented by a fix about a per-pod probe that was never run. A row is
+    therefore allowed to stand for several rejections only while they spell the message the same
+    way, which is one failure raised from two branches."""
+    for module, found in completely_covered().items():
+        conflated = found.conflated()
+        assert not conflated, (
+            f"docs/evaluation.md rows {sorted(conflated)} each cover rejections of {module} that "
+            f"spell their message differently ({conflated}); quote a longer piece of each message "
+            "so every rejection has the row whose fix explains it"
+        )
+
+
+def test_every_row_of_a_completely_covered_module_explains_a_rejection_of_its_own():
+    """The same attribution read the other way. A row that no rejection is credited to is one a
+    more specific row already explains, so an operator meeting the failure reads two fixes and at
+    least one of them is stale - unless the row quotes a note the module hands a caller to raise,
+    which is how an absent log tail is tabulated."""
+    for module, found in completely_covered().items():
+        stale = unexplained(module, found)
+        assert not stale, (
+            f"docs/evaluation.md rows {list(stale)} quote {module} but name no rejection a more "
+            "specific row does not already name; drop the row, or quote the message of the "
+            "rejection it was meant to explain"
         )
 
 
