@@ -7,21 +7,24 @@ guide following, and a new rejection reaches an operator with no row at all. Eac
 against the real compiler, the real contracts, and the real modules, so the guide cannot describe a
 route the repository no longer has.
 
-Eight modules are held in the last direction as well. Six because this table covers them
+Nine modules are held in the last direction as well. Seven because this table covers them
 completely: the offline compiler, whose every refusal is a verdict on the configuration a caller
 wrote, the RL performance contract, whose every rejection has a row, the SFT gate driver, whose
-every refusal ends the replay a gate is scored from, and the three modules both routes drive - the
-liveness check, the delivery helpers that ship trusted code into a job, start the patched
-service, and poll the detached drivers, and the baseline schema a contract's `performance_baseline`
-block is validated through. Those three are read on the subset
+every refusal ends the replay a gate is scored from, the trusted SFT driver, which every command of
+an SFT run reads the frozen dataset and recomputes each step through, and the three modules both
+routes drive - the liveness check, the delivery helpers that ship trusted code into a job, start
+the patched service, and poll the detached drivers, and the baseline schema a contract's
+`performance_baseline` block is validated through. Those three are read on the subset
 this route reaches - the names its verifier imports, and whatever those call. A shared module read
 whole would owe this guide rows for failures only the inference route can produce, and would credit
 a row quoting the fixed part of a message with the longer message of a branch this route never
 runs. The gate driver is read whole instead, through the command a Train job starts it as and the
-table it selects an objective out of, because the route that runs it is the only one that can.
-The seventh is the host verifier itself, held on the kind of rejection a row can act on: every
+table it selects an objective out of, because the route that runs it is the only one that can. The
+trusted driver is read whole through who imports it, because its refusals are raised inside the two
+classes it defines and no walk over module-level functions can see into either.
+The eighth is the host verifier itself, held on the kind of rejection a row can act on: every
 failure of a run it reports has a row, while a verdict it passes on the contract it was handed is
-step 3's to report and is owed none. The eighth is the multimodal SFT renderer, split the same way:
+step 3's to report and is owed none. The ninth is the multimodal SFT renderer, split the same way:
 every record it refuses to train on has a row, because the fix is on the frozen dataset, while the
 disagreements it finds between two descriptions of one sample are verdicts on the staged asset that
 this table documents in part.
@@ -109,6 +112,26 @@ A_REPLAY_FAILURE = "ValueError"
 # sampling objective, and the name both copies live under.
 RL_DRIVER = "verify/training/rl/rl_curve_driver.py"
 IS_OBJECTIVE = "trusted_is_loss"
+# The trusted side of every SFT run: it reads the frozen dataset, renders and masks each record
+# itself, and recomputes every loss and learning rate instead of reading what the engine reports.
+SFT_DRIVER = "verify/training/sft/sft_train_driver.py"
+# The flat name the payload bundle ships it under. Everything that drives an SFT run imports it by
+# that name, because the bundle is unpacked beside the command a job starts rather than as the
+# package this repository holds it in, so it is also the name a reading of its callers has to use.
+SFT_DRIVER_PAYLOAD = "sft_train_driver.py"
+# What this route enters it from, which is what makes it readable whole: the performance driver a
+# Train job starts, the gate driver that records a replay, and the calibration recorder that froze
+# the replay window. The host performance contract recomputes the schedule through the same module,
+# loaded out of the payload rather than imported, and `test_sft_perf_driver.py` holds that side.
+SFT_DRIVER_READERS = ("verify/training/sft/sft_perf_driver.py", CURVE_DRIVER,
+                      "scripts/calibration/train_record_curve.py")
+# The two of those a job starts as a command, where a refusal ends a replay already holding GPUs.
+SFT_DRIVER_COMMANDS = ("verify/training/sft/sft_perf_driver.py", CURVE_DRIVER)
+# What it rejects, which this table owes a row for either way: a `ValueError` says a value is
+# outside the contract the branch was compiled from and a `TypeError` says it arrived in the wrong
+# shape, so the class names the shape of the defect rather than who has to act on it. Both end the
+# same replay and land in the same driver log, which is the receipt a row sends an operator to.
+A_DEFECTIVE_SFT_RUN = ("ValueError", "TypeError")
 # The compiler this route is selected by, and the shared entry point that selects it. Unlike the
 # modules below it belongs to this route alone, so it is read whole rather than per entry point.
 COMPILER = "schemas/training_run.py"
@@ -313,6 +336,39 @@ def curve_driver_coverage() -> Coverage:
     return coverage(curve_driver_rows(), rejections(CURVE_DRIVER))
 
 
+def sft_driver_readers() -> set[str]:
+    """Return the modules of this repository that import the trusted SFT driver to drive a run.
+
+    By the flat payload name, which is the only name a shipped module can be imported under. Tests
+    are left out because they import it to exercise it rather than to drive a branch, and so is a
+    module that loads it out of the payload at runtime - that is a string rather than an import,
+    and this reading identifies a reader by what it imports absolutely.
+    """
+    return {str(path.relative_to(ROOT))
+            for folder in ("verify", "scripts") for path in sorted((ROOT / folder).rglob("*.py"))
+            if imported_names(str(path.relative_to(ROOT)), SFT_DRIVER_PAYLOAD)}
+
+
+def sft_driver_rows() -> list[str]:
+    """Return the messages the troubleshooting table credits the trusted SFT driver with."""
+    return [message for message, module in GUIDE.failure_rows("Troubleshooting")
+            if module == SFT_DRIVER]
+
+
+def sft_driver_coverage() -> Coverage:
+    """Return how those rows divide the refusals of the module every SFT run is validated by.
+
+    Read whole, like the gate driver and the compiler: nothing outside this route's SFT work enters
+    it, which the check below holds, so every refusal it builds is one an SFT branch can produce.
+    The reading rests on who enters it rather than on what an entry point calls, because most of
+    these refusals are raised inside the two classes it defines - the renderer and the driver - and
+    a call-graph walk over module-level functions cannot see into either. There is no second kind
+    to leave out: a refusal naming a trusted caller's own mistake still ends a replay that is
+    holding the cluster, and the driver log is where every one of them is read.
+    """
+    return coverage(sft_driver_rows(), rejections(SFT_DRIVER))
+
+
 def objective_rejections(module: str) -> set[tuple[str, ...]]:
     """Return how one module's copy of the importance-sampling objective spells its refusals."""
     return {rejection.texts for rejection in reachable_rejections(module, [IS_OBJECTIVE])}
@@ -459,16 +515,17 @@ def multimodal_attribution() -> Coverage:
 def completely_covered() -> dict[str, Coverage]:
     """Return the attribution of each module whose table coverage this guide holds completely."""
     return {COMPILER: compiler_coverage(), RL_CONTRACT: rl_coverage(),
-            CURVE_DRIVER: curve_driver_coverage(), LIVENESS: liveness_coverage(),
-            DELIVERY: delivery_coverage(), BASELINE: baseline_coverage()}
+            CURVE_DRIVER: curve_driver_coverage(), SFT_DRIVER: sft_driver_coverage(),
+            LIVENESS: liveness_coverage(), DELIVERY: delivery_coverage(),
+            BASELINE: baseline_coverage()}
 
 
 def attributed() -> dict[str, Coverage]:
     """Return the attribution of every module whose troubleshooting rows this guide divides.
 
-    The six modules the table covers completely, plus the two read by the exception each rejection
-    builds - the host verifier and the multimodal renderer - whose rows are complete for one of
-    those kinds and are read here against everything either module rejects.
+    The seven modules the table covers completely, plus the two read by the exception each
+    rejection builds - the host verifier and the multimodal renderer - whose rows are complete for
+    one of those kinds and are read here against everything either module rejects.
     """
     return {**completely_covered(), VERIFIER: verifier_attribution(),
             MULTIMODAL: multimodal_attribution()}
@@ -580,6 +637,63 @@ def test_both_gate_drivers_spell_the_shared_objective_refusals_the_same_way():
         f"{RL_DRIVER} and {CURVE_DRIVER} spell the refusals of {IS_OBJECTIVE} differently "
         f"({mirrored ^ objective_rejections(CURVE_DRIVER)}); keep both copies refusing in one "
         "wording, or give the other driver rows of its own in docs/training.md"
+    )
+
+
+def test_the_trusted_sft_driver_is_entered_only_from_the_route_that_runs_it():
+    """What makes the trusted SFT driver readable whole, stated as who imports it: the performance
+    driver a Train job starts, the gate driver that records a replay, and the calibration recorder
+    that froze the window - all of them this route's SFT work, so every refusal the module builds
+    is one an SFT branch can produce. The reading cannot rest on what an entry point calls, because
+    most of these refusals live inside the two classes it defines and a call-graph walk over
+    module-level functions sees into neither, so a reader added outside this route has to be placed
+    by hand before the rows below can still claim the module whole. Both commands are also held to
+    having an entry point at all, since that is how a job reaches the module without importing
+    it."""
+    assert sft_driver_readers() == set(SFT_DRIVER_READERS), (
+        f"{SFT_DRIVER} is imported by {sorted(sft_driver_readers())}, not by "
+        f"{sorted(SFT_DRIVER_READERS)}; a new reader outside this route's SFT work means the "
+        "troubleshooting rows of docs/training.md no longer cover the module for whoever runs it, "
+        "so scope the reading or give the other route rows of its own"
+    )
+    unstarted = [command for command in SFT_DRIVER_COMMANDS
+                 if not command_entry_points(command)]
+    assert not unstarted, (
+        f"{unstarted} must stay startable as commands for {SFT_DRIVER} to be reached inside a job "
+        "the way these rows describe"
+    )
+
+
+def test_the_trusted_sft_driver_rejects_nothing_an_operator_cannot_read_in_the_driver_log():
+    """The check below rests on this: every refusal this module builds ends an SFT replay and is
+    read in the driver log archived beside the trial, so the table owes a row for each one. It
+    raises two classes to say so and they are one kind of thing here - the class says whether a
+    value is outside the contract or arrived in the wrong shape, not who has to act on it - so a
+    third class beside them would be a kind this reading has not placed, such as the untrainable
+    record its multimodal renderer defines a class for because the fix is on the frozen dataset."""
+    named = {rejection.exception for rejection in rejections(SFT_DRIVER)} - {None}
+    assert named == set(A_DEFECTIVE_SFT_RUN), (
+        f"{SFT_DRIVER} raises {sorted(named)}; the trusted side of a run refuses a replay that "
+        "cannot be scored, which the troubleshooting table of docs/training.md owes a row, so "
+        "classify a new exception as something else before raising it here"
+    )
+
+
+def test_the_troubleshooting_table_names_every_refusal_of_the_trusted_sft_driver():
+    """The other direction for the module every SFT run is validated by: it refuses before the
+    first step whenever a staged asset is not the one the configuration pins, and during the run
+    whenever a rendered record or the engine's own forward output cannot be scored. Either way the
+    branch ends while it holds the cluster and the only receipt is the driver log, so the row is
+    what tells an operator whether the dataset, the model directory, the contract, or the engine is
+    what has to change. A new refusal beside them would end a paid run with nothing to read it
+    by."""
+    found = sft_driver_coverage()
+    assert found.named, f"docs/training.md must keep the refusals of {SFT_DRIVER} in its table"
+    assert not found.unnamed, (
+        f"{SFT_DRIVER} refuses to score an SFT run with "
+        f"{[rejection.texts for rejection in found.unnamed]}, but no troubleshooting row of "
+        "docs/training.md quotes it; document the refusal, or lead its message with a stem a row "
+        "can quote"
     )
 
 
