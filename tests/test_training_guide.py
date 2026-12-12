@@ -7,20 +7,21 @@ guide following, and a new rejection reaches an operator with no row at all. Eac
 against the real compiler, the real contracts, and the real modules, so the guide cannot describe a
 route the repository no longer has.
 
-Seven modules are held in the last direction as well. Five because this table covers them
+Eight modules are held in the last direction as well. Six because this table covers them
 completely: the offline compiler, whose every refusal is a verdict on the configuration a caller
 wrote, the RL performance contract, whose every rejection has a row, the SFT gate driver, whose
-every refusal ends the replay a gate is scored from, and the two modules both routes drive - the
-liveness check, and the delivery helpers that ship trusted code into a job, start the patched
-service, and poll the detached drivers. The shared pair is read on the subset
+every refusal ends the replay a gate is scored from, and the three modules both routes drive - the
+liveness check, the delivery helpers that ship trusted code into a job, start the patched
+service, and poll the detached drivers, and the baseline schema a contract's `performance_baseline`
+block is validated through. Those three are read on the subset
 this route reaches - the names its verifier imports, and whatever those call. A shared module read
 whole would owe this guide rows for failures only the inference route can produce, and would credit
 a row quoting the fixed part of a message with the longer message of a branch this route never
 runs. The gate driver is read whole instead, through the command a Train job starts it as and the
 table it selects an objective out of, because the route that runs it is the only one that can.
-The sixth is the host verifier itself, held on the kind of rejection a row can act on: every
+The seventh is the host verifier itself, held on the kind of rejection a row can act on: every
 failure of a run it reports has a row, while a verdict it passes on the contract it was handed is
-step 3's to report and is owed none. The seventh is the multimodal SFT renderer, split the same way:
+step 3's to report and is owed none. The eighth is the multimodal SFT renderer, split the same way:
 every record it refuses to train on has a row, because the fix is on the frozen dataset, while the
 disagreements it finds between two descriptions of one sample are verdicts on the staged asset that
 this table documents in part.
@@ -117,6 +118,15 @@ RUN_CONFIG = "schemas/run_config.py"
 # `DELIVERY`, are shared the same way, and their rejections are classified in one place for both
 # guides because the split is a fact about the module rather than about either route.
 LIVENESS = "verify/grading/service_liveness.py"
+# The schema both routes validate a contract's `performance_baseline` block through: the compiler
+# reads it while compiling `task.yaml`, and this route's verifier reads it again while loading the
+# compiled contract of a trial. Scoped like the two above, through the names that verifier imports.
+BASELINE = "schemas/performance_baseline.py"
+# The one kind of thing it rejects: a `ValueError` says the block a task author wrote cannot be
+# scored against - a denominator nobody measured, a unit or a direction this route does not
+# publish, the metric key of the other route. Every one of them is a fix on `task.yaml`, which is
+# what a row can say, so the table owes each a row even though the compiler reports it first.
+AN_UNSCORABLE_BASELINE = "ValueError"
 TASKS = ("train-mimo-7b-sft-fp8", "train-qwen3-4b-longctxgrpo")
 YAML_FENCE = re.compile(r"^```yaml\n(.*?)^```", re.DOTALL | re.MULTILINE)
 BACKTICKED = re.compile(r"`([^`]+)`")
@@ -364,6 +374,27 @@ def delivery_coverage() -> Coverage:
     return coverage(delivery_rows(), route_run_failures(VERIFIER))
 
 
+def baseline_rows() -> list[str]:
+    """Return the messages the troubleshooting table credits the shared baseline schema with."""
+    return [message for message, module in GUIDE.failure_rows("Troubleshooting")
+            if module == BASELINE]
+
+
+def baseline_coverage() -> Coverage:
+    """Return how those rows divide the baseline rejections this route can reach.
+
+    Scoped like the liveness check and the delivery helpers, through the names this route's verifier
+    imports: the inference route validates a baseline of its own through the same schema, so a
+    branch only its compiler reaches would be documented here as a verdict a training contract can
+    produce. Both entry points are imported, and between them they reach every rejection the module
+    builds, so this route's reading is the whole module today - a helper added for the inference
+    side alone would narrow it, which is what reading a shared module per route is for.
+    """
+    entry_points = imported_names(VERIFIER, BASELINE)
+    assert entry_points, f"{VERIFIER} must drive {BASELINE} for this guide to own any of its rows"
+    return coverage(baseline_rows(), reachable_rejections(BASELINE, entry_points))
+
+
 def verifier_rows() -> list[str]:
     """Return the messages the troubleshooting table credits this route's host verifier with."""
     return [message for message, module in GUIDE.failure_rows("Troubleshooting")
@@ -429,13 +460,13 @@ def completely_covered() -> dict[str, Coverage]:
     """Return the attribution of each module whose table coverage this guide holds completely."""
     return {COMPILER: compiler_coverage(), RL_CONTRACT: rl_coverage(),
             CURVE_DRIVER: curve_driver_coverage(), LIVENESS: liveness_coverage(),
-            DELIVERY: delivery_coverage()}
+            DELIVERY: delivery_coverage(), BASELINE: baseline_coverage()}
 
 
 def attributed() -> dict[str, Coverage]:
     """Return the attribution of every module whose troubleshooting rows this guide divides.
 
-    The five modules the table covers completely, plus the two read by the exception each rejection
+    The six modules the table covers completely, plus the two read by the exception each rejection
     builds - the host verifier and the multimodal renderer - whose rows are complete for one of
     those kinds and are read here against everything either module rejects.
     """
@@ -609,6 +640,38 @@ def test_the_troubleshooting_table_leaves_out_the_delivery_rejections_this_route
             "a training branch cannot be triaged from it, so the row belongs in the guide of the "
             "route that runs it, or in none"
         )
+
+
+def test_the_baseline_schema_rejects_nothing_but_the_block_a_task_author_wrote():
+    """The check below rests on this: every rejection this schema builds is a verdict on the
+    `performance_baseline` block of a contract, so the fix is on `task.yaml` in every case and the
+    table owes a row for each. A second class beside it would be a kind this reading has not placed
+    - a trusted caller handing the validation something that is not a scoring block, say, which is a
+    defect of this repository rather than of the contract, and which no row can help with."""
+    named = {rejection.exception for rejection in rejections(BASELINE)} - {None}
+    assert named == {AN_UNSCORABLE_BASELINE}, (
+        f"{BASELINE} raises {sorted(named)}; a verdict on the baseline a task author declared is "
+        "one the troubleshooting table of docs/training.md owes a row, so classify a new exception "
+        "as something else before raising it here"
+    )
+
+
+def test_the_troubleshooting_table_names_every_baseline_rejection_this_route_can_reach():
+    """The other direction for the block every scored run is measured against: a baseline that
+    cannot be scored against is refused while the task compiles and again while the trial's contract
+    is loaded, so the row quoting the refusal is the whole fix in either place - and it is the only
+    place an author learns that a draft may not look measured, or that a rate and the seconds
+    recorded beside it have to agree. A new one beside them would reach an author as a traceback
+    this guide never mentions. The branches only the inference compiler reaches are
+    docs/evaluation.md's to tabulate."""
+    found = baseline_coverage()
+    assert found.named, f"docs/training.md must keep the rejections of {BASELINE} in its table"
+    assert not found.unnamed, (
+        f"{BASELINE} refuses a declared baseline with "
+        f"{[rejection.texts for rejection in found.unnamed]} where this route can reach it, but no "
+        "troubleshooting row of docs/training.md quotes it; document the rejection, lead its "
+        f"message with a stem a row can quote, or raise it where {VERIFIER} cannot reach it"
+    )
 
 
 def test_the_verifier_rejections_are_split_by_the_exception_each_one_builds():

@@ -297,6 +297,16 @@ run configuration or the task path you wrote: nothing is launched and nothing is
 configuration resolves, so a row is the whole fix. The rows quoting `schemas/training_run.py` are
 the refusals of [step 3](#3-compile-the-run-offline).
 
+Every rejection of the shared baseline schema has a row here as well. Both routes validate the
+`performance_baseline` block of a contract through it, and this route reaches all of them, because
+the host verifier imports both of its entry points: each one is a verdict on the block a task author
+wrote, reported by the compiler while it reads `task.yaml` and again by the verifier while it loads
+the compiled contract of the trial. Nothing is scored against a denominator that was not measured,
+which is why an uncalibrated draft is refused rather than defaulted, and why a rate and the seconds
+recorded beside it have to agree. The rows naming `gate.kind` and an inference `timed_step_count`
+are the branch that reads an inference baseline, which a training contract reaches only while its
+scoring block does not declare `verify.training.train_verifier:TrainVerifier`.
+
 Every failure of a run the host verifier reports has a row here as well. That module rejects two
 different things, and the exception each `raise` builds says which: a `RuntimeError` or a
 `FileNotFoundError` ends the trial over the run itself - an artifact the trial never collected, a
@@ -360,6 +370,21 @@ while a contract pins a `runtime_adapter`, which neither published training cont
 | `runtime.training cannot compile it` | `schemas/training_run.py` | The task path names an inference task. Launch it through the inference route |
 | `Training compilation only supports` | `schemas/training_run.py` | The contract declares a `training_kind` this route cannot grade; the message prints the kinds it can and the one it read. Only `sft` and `rl` curves are scored |
 | `Training recipe is pending real-cluster calibration and cannot be scored` | `schemas/performance_baseline.py` | The contract has no measured denominator yet. Record one before asking for a score |
+| `performance_baseline must use unit='step/hour' and higher_is_better=true` | `schemas/performance_baseline.py` | A calibrated training baseline states another unit or another direction. A wall-time denominator is a step rate on which more is better; convert the measurement instead of relabelling it |
+| `performance_baseline.steps_per_hour must be a finite positive number` | `schemas/performance_baseline.py` | The recorded rate is absent, not a number, not finite, or not positive, so the seconds behind it cannot be derived. This is the rate read while the training denominator is converted, without the `verifier.scoring.` prefix the row below prints |
+| `performance_baseline.timed_step_count must be a positive integer` | `schemas/performance_baseline.py` | `timed_step_count` is missing, a float, a boolean, or not positive. The denominator is the seconds that exact number of timed steps took, so the count is part of it |
+| `performance_baseline converted total seconds must be finite and positive` | `schemas/performance_baseline.py` | The rate and the step count are each valid alone but convert to zero seconds or to a total no float can hold. Re-record both from one calibration run |
+| `performance_baseline.extra.timed_steps_sec disagrees with steps_per_hour` | `schemas/performance_baseline.py` | The seconds recorded beside the rate are not the seconds that rate converts to. The two describe one measurement, so a hand-edited rate is caught here rather than scoring a run against a denominator nobody timed |
+| `must be a mapping` | `schemas/performance_baseline.py` | `verifier.scoring.performance_baseline` is absent or is not a block of keys. Every task declares a baseline, an uncalibrated draft included |
+| `performance workload.timed_steps must be a positive integer` | `schemas/performance_baseline.py` | The performance branch of a training contract declares no timed step count, neither in `workload.timed_steps` nor in that experiment's `overrides`. The denominator is per that number of steps |
+| `Uncalibrated training draft must keep an empty denominator without stale fields` | `schemas/performance_baseline.py` | A draft marked `pending_real_cluster_calibration` still carries a `steps_per_hour`, another unit or direction, or a key beside `status`, `unit`, `higher_is_better`, and `source`. A draft compiles but cannot score, so it may not look measured |
+| `has no defined metric/unit for gate.kind=` | `schemas/performance_baseline.py` | The block was read as an inference baseline and the `gate.kind` it names has no declared unit; the message prints the kind it read. On this route it means the scoring block no longer declares `verify.training.train_verifier:TrainVerifier`, so recompile the task |
+| `and cannot contain` | `schemas/performance_baseline.py` | `<path> must use <metric> and cannot contain <other>`: the baseline carries the metric key of the other route beside its own - `output_throughput` or `timed_steps_sec` in a training baseline, `steps_per_hour` in an inference one. One baseline declares one metric |
+| `must be a finite positive number` | `schemas/performance_baseline.py` | `<path>.<metric> must be a finite positive number`: the metric a route scores against - `steps_per_hour` on this one, `output_throughput` on the inference one - is absent, not a number, not finite, or not positive. The message leads with the full `verifier.scoring.performance_baseline` path |
+| `.unit must be` | `schemas/performance_baseline.py` | `<path>.unit must be <expected>, got <found>`: the baseline declares a unit other than the one its route measures in, which is `step/hour` here and whatever the inference `gate.kind` defines otherwise. A published denominator carries its unit rather than having one inferred from the number |
+| `.higher_is_better must be boolean` | `schemas/performance_baseline.py` | `higher_is_better` is absent, a string, or false. Every baseline in this repository is a rate on which more is better, and the flag is read as a boolean rather than for truthiness |
+| `.extra.unit differs from top-level unit` | `schemas/performance_baseline.py` | The `extra` block restates a different unit than the baseline itself. Those are two descriptions of one measurement: keep them equal, or drop the one in `extra` |
+| `.timed_step_count applies only to training wall-time baselines` | `schemas/performance_baseline.py` | An inference baseline carries `timed_step_count`, which only means something where the denominator is the seconds a fixed number of steps took. Remove it, or compile the task as a training one |
 | `Missing evaluation artifact:` | `verify/training/train_verifier.py` | A top-level artifact of the trial is not under `<trial>/artifacts/`; the message prints the path it looked for. The verifier reads two of them before either branch starts - the submission the contract names through `layer_artifact` or `patch_artifact`, and `patch-metadata.json` - so a trial that reaches this has nothing to grade: the agent left no submission behind, or collection never ran. No cluster has been held yet |
 | `topology mismatch` | `verify/training/train_verifier.py` | The platform reported fewer or duplicate pods than the branch requires. The job was scheduled smaller than it was requested |
 | `Gate and Performance critical configuration fingerprints must match` | `verify/training/train_verifier.py` | The two branches would train different workloads. Compare the `overrides` of both experiments in `task.yaml` |
