@@ -46,7 +46,7 @@ sys.path.insert(0, str(payload_dir()))
 
 import sft_perf_driver
 from sft_multimodal import HFProcessorRenderer, UntrainableSample, model_input_from_payload
-from sft_train_driver import SFTDriver, datum_payload, sha256_file
+from sft_train_driver import SFTDriver, datum_payload, sha256_file, validate_messages
 
 from test_sft_multimodal import SDK
 from test_sft_train_driver import ADAM, FakeTrainingClient, fake_modules
@@ -651,6 +651,25 @@ def test_text_only_sample_is_rejected_by_the_multimodal_renderer(sdk, tmp_path):
     with pytest.raises(ValueError, match="missing images"):
         renderer.render({"messages": [{"role": "user", "content": "describe it"},
                                       {"role": "assistant", "content": "a frame"}]})
+
+
+def test_a_turn_this_renderer_cannot_index_is_held_by_the_loader_instead(sdk, tmp_path):
+    """Why the content shape is held one step earlier, in the loader: this renderer walks only the
+    turns whose content is a list of parts, so a turn carrying a mapping - what a dataset converted
+    from a layout that nests its content reads back as - is skipped rather than refused, and the
+    record ends on the same message a text-only one does. That message names no turn, and sends
+    whoever froze the dataset looking for images in a record whose shape was the problem. The
+    loader still knows the row, and names the row, the turn, and the shape."""
+    model, digests = model_directory(tmp_path)
+    record = multimodal_record(0)
+    record["messages"][0]["content"] = {"parts": record["messages"][0]["content"]}
+    renderer = HFProcessorRenderer(str(model), processor_dataset(digests))
+
+    with pytest.raises(ValueError, match="^multimodal SFT sample is missing images$"):
+        renderer.render(record)
+    with pytest.raises(TypeError, match=r"^train\.jsonl:4 messages\[0\] content must be text or a "
+                                        r"list of content parts, not a dict$"):
+        validate_messages(record["messages"], "train.jsonl:4")
 
 
 def test_overlong_sample_is_dropped_instead_of_truncated(sdk, tmp_path):

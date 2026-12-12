@@ -322,7 +322,11 @@ not claim that side completely.
 
 The shape every turn is read by is held one step earlier, in the loader, which is the last step that
 still knows the row a turn came from: the rows quoting a conversation turn or a content part are
-raised against both renderers' records and name the dataset row, the turn, and the part.
+raised against both renderers' records and name the dataset row, the turn, and the part. The content
+of a turn is held there to the two shapes the renderers read - a string for the text renderer, a
+list of parts for the processor one - for the same reason: the processor renderer walks only the
+turns it can index, so a turn of any other shape would reach an operator as a record carrying no
+images, which names neither the turn nor what is wrong with it.
 
 Both published contracts set `ray_isolation: true`, so starting a branch also means attesting an
 isolated Ray cluster against that branch's exact pod set, on one node as well as on two; the rows
@@ -393,6 +397,7 @@ while a contract pins a `runtime_adapter`, which neither published training cont
 | `must contain a messages column` | `verify/training/sft/sft_train_driver.py` | A row of the frozen Parquet dataset carries no messages; the message names the row. Re-stage the dataset the contract froze |
 | `must be a conversation turn, not a` | `verify/training/sft/sft_train_driver.py` | A record of the frozen dataset holds a string or a list where a chat turn belongs; the message names the row and the turn. Re-stage the dataset the contract froze |
 | `is missing conversation fields` | `verify/training/sft/sft_train_driver.py` | A turn of a frozen record carries no `role` or no `content`, the keys both renderers read every turn by; the message names the row, the turn, and what it lacks. Repair the record while freezing the dataset |
+| `content must be text or a list of content parts, not a` | `verify/training/sft/sft_train_driver.py` | A turn carries something neither renderer reads where its content belongs: a mapping left by a dataset converted from a layout that nests its content, the null content of a tool call, a number. The processor renderer skips a turn it cannot index, so this record would otherwise be refused only for carrying no images; the message names the row, the turn, and the shape |
 | `must be a content part, not a` | `verify/training/sft/sft_train_driver.py` | A turn whose content is a list holds something other than an object where a content part belongs; the message names the row, the turn, and the part |
 | `is missing content fields` | `verify/training/sft/sft_train_driver.py` | A content part carries no `type`, or an image part none of the frozen `image` the processor renderer reads it by; the message names the row, the turn, and the part |
 | `dataset.start_index must be a non-negative integer` | `verify/training/sft/sft_train_driver.py` | `dataset.start_index` is a float, a boolean, or negative. The replayed window starts at a record, and any other value would select a different one |

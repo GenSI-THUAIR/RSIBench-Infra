@@ -249,6 +249,36 @@ def test_a_turn_a_renderer_cannot_read_is_named_with_its_row(tmp_path, record, e
         load_records(path)
 
 
+@pytest.mark.parametrize("content,shape", [
+    ({"text": "describe it"}, "dict"),
+    (None, "NoneType"),
+    (7, "int"),
+    (True, "bool"),
+])
+def test_a_turn_whose_content_is_neither_text_nor_parts_is_named(tmp_path, content, shape):
+    """Each renderer reads one content shape and nothing else - the text renderer a string, the
+    processor renderer a list of parts - so a turn carrying anything else is trainable by neither.
+    The text renderer does name such a turn, but the processor renderer skips what it cannot index
+    and would refuse the record only at the end, for carrying no images, naming no turn at all. The
+    loader, which still knows the row, names the row, the turn, and the shape it found."""
+    record = json.dumps({"messages": [{"role": "user", "content": content},
+                                      {"role": "assistant", "content": "a fixture"}]})
+    path = tmp_path / "messages.jsonl"
+    path.write_text(f"{json.dumps(messages(0))}\n{record}\n")
+    with pytest.raises(TypeError, match=rf"messages\.jsonl:2 messages\[0\] content must be text or "
+                                        rf"a list of content parts, not a {shape}$"):
+        load_records(path)
+
+
+def test_a_parquet_row_whose_content_is_a_struct_is_named(parquet, tmp_path):
+    """The same shape arrives on the Parquet side from a converted dataset: a content column read
+    back as a struct becomes a mapping, which the row-wise loader names by its row."""
+    rows = [{"messages": json.dumps([{"role": "user", "content": {"text": "describe it"}},
+                                     {"role": "assistant", "content": "a fixture"}])}]
+    with pytest.raises(TypeError, match=r"train\.parquet:1 messages\[0\] content must be text"):
+        load_records(parquet(tmp_path, rows))
+
+
 def test_a_record_the_renderers_read_survives_the_skeleton_check(tmp_path):
     """The other direction: the loader holds turns to what the renderers read and nothing more, so
     the keys a frozen dataset carries beside them - a tool name, an image part's own metadata, a

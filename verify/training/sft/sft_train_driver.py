@@ -70,7 +70,10 @@ def validate_messages(messages: Sequence[Any], where: str) -> None:
     reads it by travels all the way into the run and reaches an operator as a bare ``KeyError``
     naming neither the record nor the turn - in the performance branch while a cluster is already
     held. Both renderers index the same skeleton, and a loader is the last place that still knows
-    which row a turn came from, so the shape is checked here instead of in either renderer.
+    which row a turn came from, so the shape is checked here instead of in either renderer. That
+    includes the shape of the content itself: a turn neither renderer can read is refused here
+    rather than reaching one of them, which no longer knows the row and, for the processor
+    renderer, cannot say which turn it skipped.
     """
     for index, message in enumerate(messages):
         turn = f"{where} messages[{index}]"
@@ -79,9 +82,19 @@ def validate_messages(messages: Sequence[Any], where: str) -> None:
         absent = [key for key in ("role", "content") if key not in message]
         if absent:
             raise ValueError(f"{turn} is missing conversation fields {absent}")
-        if not isinstance(message["content"], list):
+        content = message["content"]
+        # Each renderer reads one of these two shapes and nothing else: the text renderer tokenizes
+        # a string turn by turn, the processor renderer walks a list of content parts. Anything
+        # else - a mapping left by a converted dataset, the null content of a tool call, a number -
+        # is trainable by neither, and the processor renderer skips what it cannot index, so such a
+        # record would be refused only at the end, for carrying no images, by a message that names
+        # no turn. Name the turn and the shape here instead.
+        if not isinstance(content, (str, list)):
+            shape = type(content).__name__
+            raise TypeError(f"{turn} content must be text or a list of content parts, not a {shape}")
+        if isinstance(content, str):
             continue
-        for position, part in enumerate(message["content"]):
+        for position, part in enumerate(content):
             item = f"{turn} content[{position}]"
             if not isinstance(part, Mapping):
                 raise TypeError(f"{item} must be a content part, not a {type(part).__name__}")
