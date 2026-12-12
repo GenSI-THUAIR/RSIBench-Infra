@@ -99,7 +99,7 @@ Changing the repository instead of scoring a model? Run the
 | A training run is refused before a snapshot exists, or its gate verdict cannot be scored | [Troubleshooting](training.md#troubleshooting), [Training gate verdicts](../verify/README.md#training-gate-verdicts) |
 | A training gate reports `performance_contract_failures` and nothing was raised | [Performance contract failures](training.md#performance-contract-failures) |
 | An agent exit code or a trajectory transfer voided an otherwise complete trial | [Tolerate a broken-pipe agent exit](running.md#tolerate-a-broken-pipe-agent-exit), [Agent trajectory collection](running.md#agent-trajectory-collection) |
-| A trial ends with no `reward.json`, or a verifier phase reports `TIMED_OUT` | [Verifier phases and infrastructure receipts](../verify/README.md#verifier-phases-and-infrastructure-receipts) |
+| A trial ends with no `reward.json`, or a verifier phase reports `TIMED_OUT` | [Verifier phases and infrastructure receipts](../verify/README.md#verifier-phases-and-infrastructure-receipts), [Phases of a scored run](evaluation.md#phases-of-a-scored-run) |
 | A documentation link or a task contract rotted after a rename | [Repository health check](development.md#repository-health-check) |
 
 ## Contract boundaries

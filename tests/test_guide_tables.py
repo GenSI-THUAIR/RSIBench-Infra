@@ -10,7 +10,9 @@ synthetic modules and on the real ones the guides name.
 The phases a guide tabulates are read off the calls that open them, which is a reading of the same
 kind: a label a route builds out of the branch it is running has to be rendered rather than matched,
 and a budget has to be kept as something a table could state, so a deadline moved in the code shows
-up as a row that no longer describes the run.
+up as a row that no longer describes the run. A label the opening function takes as a parameter is
+reported as one that module cannot name, because the receipt carries whatever a caller passed, and
+the calls reaching such a helper are what a guide is then held at.
 
 A table that covers a module completely is read the other way round as well, so the raised side is
 read per `raise` statement rather than per literal: what a row has to cover is a rejection, and the
@@ -28,6 +30,7 @@ import pytest
 from tests.guide_tables import (
     Guide,
     Note,
+    calls_to,
     command_entry_points,
     coverage,
     dispatched_names,
@@ -723,6 +726,58 @@ def test_a_phase_budget_no_table_could_name_is_refused(tmp_path):
 
     with pytest.raises(AssertionError, match="no table could name"):
         phases(module)
+
+
+def test_a_phase_label_its_caller_passes_is_read_as_one_the_module_cannot_name(tmp_path):
+    """A helper opening a phase under the tag it is handed writes whatever its caller named, so the
+    reading reports the function that opens it instead of inventing a label, while the phases the
+    module does name are read exactly as before."""
+    module = written(tmp_path, """
+        async def run_trusted(paths, name, timeout_sec):
+            async with phase(paths / "phases", name, timeout_sec + 180):
+                await drive()
+
+        async def run(paths, config):
+            async with phase(paths / "phases", "verifier", config.timeout_sec):
+                await grade()
+    """)
+
+    opened = {found.label: found for found in phases(module)}
+
+    assert set(opened) == {None, "verifier"}
+    assert opened[None].opener == "run_trusted"
+    assert opened[None].budget == frozenset({"timeout_sec", 180})
+    assert opened["verifier"].opener == "run"
+
+
+def test_a_phase_label_that_is_neither_text_nor_a_parameter_is_refused(tmp_path):
+    """A label read off a name the scope does not take is one neither this reading nor a caller can
+    be held to, and skipping it would let a guide stop documenting the phase unnoticed."""
+    module = written(tmp_path, """
+        TAG = "driver"
+
+        async def run(paths):
+            async with phase(paths / "phases", TAG, 600):
+                await drive()
+    """)
+
+    with pytest.raises(AssertionError, match="built from no text"):
+        phases(module)
+
+
+def test_a_call_is_found_whether_it_is_made_bare_or_through_a_holder(tmp_path):
+    """Whoever names such a phase reaches the helper through `self`, so a reading that only saw
+    bare calls would report an unopened phase as one no table owes a row."""
+    module = written(tmp_path, """
+        async def run(self, other):
+            await self.run_trusted(["true"], "audio-benchmark", 60)
+            await run_trusted([], "", 0)
+            await other.helper.run_trusted([], "", 0)
+            await self.something_else()
+    """)
+
+    assert calls_to(module, "run_trusted") == (2, 3, 4)
+    assert calls_to(module, "never_called") == ()
 
 
 def test_a_phase_table_is_read_by_the_header_it_states(tmp_path):

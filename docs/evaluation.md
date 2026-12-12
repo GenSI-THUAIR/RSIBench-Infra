@@ -95,6 +95,31 @@ python scripts/calibration/record_harbor_baseline.py jobs/CALIBRATION_JOB --vide
 That option computes `3600 × 4 / median(full-workset seconds)`, including media
 delivery. It is a different aggregation from the supplied arithmetic means.
 
+## Phases of a scored run
+
+The verifier opens each stage of a scored run as a phase, and every one is
+recorded under `<trial>/verifier/phases/` as a `verifier-phase/1` record. A
+trial that ends without a score can therefore be placed at the deadline that cut
+it short, rather than only at the message it happened to raise:
+
+| Phase | Budget | What happens |
+| --- | --- | --- |
+| `serve-environment` | the enclosing verifier phase | The Serve job is created and started on the platform, with the image, resources, and read-only mounts the compiled contract pins |
+| `serve-start` | the enclosing verifier phase | The trusted controller, the compiled contract, and the collected submission are uploaded to the Serve job; `verify/delivery/serve_controller.py` applies the OCI layer to the clean engine tree and starts the submission's own launch script on every rank; the port the service answers on is then confirmed to belong to this trial's launch tree |
+| `serve-readiness` | `health_timeout_sec` | Nested in `serve-start`: the host polls the health endpoint while re-reading each rank's exit code, so a rank that exits abandons the remaining budget instead of waiting it out. The one in-place relaunch allowed for a transient graph-capture race opens a second phase under this label |
+| `benchmark-and-collection` | the enclosing verifier phase | The Benchmark job is attested as unpatched, then the trusted workloads measure the service while a watch checks that no rank has exited |
+| `clean-driver` | `poll_budget` | Nested in `benchmark-and-collection`: `verify/inference/clean_benchmark.py` runs detached in the Benchmark job and is polled for its exit code. The budget is the largest benchmark or gate budget the contract declares, never below 5400 seconds, plus 1800 seconds of polling headroom |
+| `clean-artifact` | `artifact_budget` | Nested in `benchmark-and-collection`: the driver's log tail, benchmark summary, gate verdict, and any video evidence are downloaded to the host. The budget is 600 seconds, raised for a video-only task that collects media to three times the platform's own transfer estimate and capped at 7200 seconds |
+| `serve-teardown` | 180 seconds | Serve logs are collected and the Serve job is stopped and deleted. This is a cleanup phase, so it carries its own budget instead of inheriting a deadline an earlier timeout may already have spent |
+
+A nested phase can only shorten the deadline it inherits from the enclosing
+`verifier` phase, which the graded verifier opens around the whole trial from
+`verifier.timeout_sec` and the trial's own multipliers; see
+[Verifier phases and infrastructure receipts](../verify/README.md#verifier-phases-and-infrastructure-receipts)
+for how that budget is resolved and what each field of a phase record holds. The
+agentic rollout of a gate-only task is not a phase of its own: it is bounded by
+`agentic_rollout.rollout_timeout_sec` inside the enclosing `verifier` phase.
+
 ## Troubleshooting
 
 A scored inference run has four stages, and each one has its own named rejections:
@@ -102,7 +127,9 @@ Harbor collects the submission onto the host, the verifier starts a clean Serve
 job and waits for readiness, trusted workloads measure the service, and the
 artifacts come back to be scored. Every message below is raised on the host by
 the module named beside it, so a failed trial can be placed in one stage without
-reading the sources. The training route has its own table in
+reading the sources. A trial that raised none of them ran out of a budget
+instead, which [Phases of a scored run](#phases-of-a-scored-run) maps to the
+stage it was opened for. The training route has its own table in
 [training.md](training.md#troubleshooting).
 
 A failure inside the Serve or the Benchmark job is quoted into one of these host

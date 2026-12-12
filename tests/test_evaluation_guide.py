@@ -25,6 +25,13 @@ One row is held against more than its own text. The note a silent process leaves
 explained by the log it did not write, so its row names what that process was handed instead: the
 receipts it sends an operator to are bound to the modules that write them, and the two processes it
 says printed nothing are bound to what this route actually starts them from.
+
+The guide's phase table is held the same two ways, against the `phase(...)` calls a scored run
+opens: a label the code no longer writes sends an operator looking for a receipt the trial has none
+of, a phase with no row leaves a timeout with no budget to read, and a row stating another budget
+names a deadline nothing enforces. One phase of the verifier is opened under whatever label its
+caller passes, which no reading of that module can name, so the whole verification tree is read for
+a call that would owe this table a row for the family such a call names.
 """
 from __future__ import annotations
 
@@ -42,11 +49,14 @@ from tests.guide_tables import (
     ROOT,
     Coverage,
     Guide,
+    calls_to,
     coverage,
     parsed,
+    phases,
     raised_texts,
     rejections,
     returned_texts,
+    stated_budget,
     stated_name,
     unexplained,
 )
@@ -58,6 +68,15 @@ GUIDE = Guide("docs/evaluation.md")
 VERIFIER = "verify/inference/infer_verifier.py"
 HOST = "Troubleshooting"
 JOB = "Inside the Serve or Benchmark job"
+# The section documenting what a scored run opens, phase by phase, and the budget each one is given.
+PHASES = "Phases of a scored run"
+# The base class the inference verifier extends, which opens the one trial-wide phase every phase of
+# a scored run is nested in: a nested budget can only shorten the deadline it inherits from there.
+GRADED_VERIFIER = "verify/grading/grm_verifier.py"
+# Every module of the verification tree. A phase opened under a label its caller passes is owed a
+# row by that call, and the verifier is only reachable from here, so this is where such a call
+# would have to be made from.
+ROUTE = tuple(sorted(str(path.relative_to(ROOT)) for path in (ROOT / "verify").rglob("*.py")))
 # The two host messages that quote a job-side failure, so the job table has a way to the operator.
 CARRIERS = ("Patched Serve job failed to start controller:", "Clean Benchmark job failed (rc=")
 LIVENESS = "verify/grading/service_liveness.py"
@@ -424,3 +443,50 @@ def test_the_two_tables_never_claim_the_same_text():
     job = {message for message, _ in GUIDE.failure_rows(JOB)}
     assert not host & job, \
         f"docs/evaluation.md tabulates the same text on both sides: {host & job}"
+
+
+def test_the_phase_table_names_every_phase_a_scored_run_opens_with_the_budget_it_is_given():
+    """An operator holding a `TIMED_OUT` receipt reads this table instead of the sources, so its
+    labels have to be the ones the verifier really opens: a label the code no longer writes sends
+    that operator looking for a receipt the trial has none of, a phase with no row leaves a timeout
+    with no budget to read, and a row stating another budget names a deadline nothing enforces."""
+    opened = phases(VERIFIER)
+    named = [found for found in opened if found.label is not None]
+    budgets = {found.label: found.budget for found in named}
+    assert len(budgets) == len(named), \
+        f"{VERIFIER} opens one phase label twice, so a single row cannot state its budget"
+    documented = GUIDE.phase_rows(PHASES)
+    assert set(documented) == set(budgets), (
+        "the phase table disagrees with the phases a scored run opens: "
+        f"undocumented={sorted(set(budgets) - set(documented))}, "
+        f"stale={sorted(set(documented) - set(budgets))}")
+    drifted = {label: (stated, budgets[label]) for label, stated in documented.items()
+               if stated != budgets[label]}
+    assert not drifted, \
+        f"the phase table states a budget no call site passes (stated, passed): {drifted}"
+    # The section sends an operator to the trial's own phase directory, which every one of these
+    # receipts has to land in for them to be there.
+    assert {found.directory for found in named} == {"self.trial_paths.verifier_dir / 'phases'"}, \
+        "every phase of a scored run must be recorded under the trial's own verifier phase directory"
+    # A row stating no budget of its own leaves the phase bounded by the one the graded verifier
+    # opens around the whole trial, so every such row has to name that phase - and by the name it
+    # is really opened under, read off the base class rather than spelled out here.
+    assert not all(documented.values()), \
+        "a phase table whose every row states a budget would document no inherited deadline"
+    enclosing = {found.label for found in phases(GRADED_VERIFIER)}
+    assert len(enclosing) == 1, \
+        f"{GRADED_VERIFIER} must open the one trial-wide phase a nested budget is bounded by"
+    inherited = f"the enclosing {enclosing.pop()} phase"
+    table = next(rows for rows in GUIDE.tables(PHASES) if rows[0][0] == "Phase")
+    unnamed = [row[0] for row in table[1:] if not stated_budget(row[1]) and inherited not in row[1]]
+    assert not unnamed, \
+        f"a row that states no budget must name the phase whose deadline it inherits: {unnamed}"
+    # A phase opened under a label its caller passes carries whatever that caller named it, which
+    # this reading cannot tabulate. The table owes it a row the moment some module of the route
+    # opens one, so asserting that none does is what keeps that omission from passing quietly.
+    handed_in = {found.opener for found in opened if found.label is None}
+    reached = {(module, opener, line) for opener in handed_in
+               for module in ROUTE for line in calls_to(module, opener)}
+    assert not reached, (
+        "a phase is now opened under a label its caller names, so the section must document the "
+        f"family those calls name: {sorted(reached)}")

@@ -19,7 +19,10 @@ calls that open them: a phase no row names leaves an operator with no budget to 
 what cut a run short, and a row naming a phase nothing opens, or the wrong deadline for one, sends
 that operator to a timeout the route cannot reach. A label is rendered from the call rather than
 matched as a literal, because a route opening one phase per branch builds the label out of the
-branch it is running.
+branch it is running. A helper that takes its label as a parameter is reported as opening a phase
+no reading of its own module can name: what the receipt carries is whatever a caller passed, so a
+guide is owed a row by the call sites, and the modules of a route are read for calls reaching such
+a helper rather than the phase being quietly left out of the reading.
 
 Coverage is read by specificity rather than by bare containment, because a row quotes only the
 fixed part of a message: a short quote also matches the longer message of a different rejection,
@@ -557,26 +560,43 @@ class Phase:
 
     The label is rendered with every interpolation replaced by the name it is read off, because a
     route that opens one phase per branch spells it `f"{profile.name}-driver"` while a guide
-    documents the family as `<profile>-driver`. The budget is read as the tokens an operator can
-    act on - a number of seconds, or the last name of the field the call passes - so a guide that
-    names the contract field where the code reads it off a local block still answers for it, and an
-    empty set is a phase that inherits the deadline of the one it is nested in.
+    documents the family as `<profile>-driver`. It is None where the function opening the phase
+    takes the label as a parameter: the receipt then carries whatever a caller named it, which no
+    reading of that one module can say, so the phase is reported against the function that opens it
+    and a guide is held at the calls reaching it instead. The budget is read as the tokens an
+    operator can act on - a number of seconds, or the last name of the field the call passes - so a
+    guide that names the contract field where the code reads it off a local block still answers for
+    it, and an empty set is a phase that inherits the deadline of the one it is nested in.
     """
 
-    label: str
+    label: str | None
     budget: frozenset[int | str]
     directory: str
     lineno: int
+    opener: str
 
 
-def phase_label(node: ast.AST) -> str:
+def taken_parameters(scope: ast.AST) -> frozenset[str]:
+    """Return every name one function takes as a parameter, which is a name its caller binds."""
+    if not isinstance(scope, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        return frozenset()
+    taken = [*scope.args.posonlyargs, *scope.args.args, *scope.args.kwonlyargs,
+             scope.args.vararg, scope.args.kwarg]
+    return frozenset(argument.arg for argument in taken if argument is not None)
+
+
+def phase_label(node: ast.AST, scope: ast.AST) -> str | None:
     """Render the label one `phase(...)` call writes, each interpolation as the name behind it.
 
-    A label assembled any other way is refused rather than skipped: a phase a reading cannot name
-    is one a guide could stop documenting without any table going stale.
+    A label the scope opening the phase takes as a parameter is returned as None rather than
+    rendered, because the receipt carries whatever its caller passed. A label assembled out of
+    anything else is refused rather than skipped: a phase a reading cannot name at all is one a
+    guide could stop documenting without any table going stale.
     """
     if isinstance(node, ast.Constant) and isinstance(node.value, str):
         return node.value
+    if isinstance(node, ast.Name) and node.id in taken_parameters(scope):
+        return None
     assert isinstance(node, ast.JoinedStr), f"a phase label built from no text: {ast.unparse(node)}"
     pieces: list[str] = []
     for part in node.values:
@@ -614,21 +634,35 @@ def phases(module: str) -> list[Phase]:
     A budget handed over by keyword is refused rather than read past, because a reading that missed
     one would report an unbounded phase and let a table claiming a deadline pass as current.
     """
+    tree = parsed(module)
     found: list[Phase] = []
-    for node in ast.walk(parsed(module)):
+    for node in ast.walk(tree):
         if not (isinstance(node, ast.Call) and stated_name(node.func) == "phase"):
             continue
         assert len(node.args) >= 2, (
             f"{module}:{node.lineno}: a phase opened without a receipt directory and a label")
         assert all(keyword.arg == "cleanup" for keyword in node.keywords), (
             f"{module}:{node.lineno}: a phase budget passed by keyword hides the deadline it sets")
+        scope = owning_scope(tree, node)
         found.append(Phase(
-            phase_label(node.args[1]),
+            phase_label(node.args[1], scope),
             phase_budget(node.args[2]) if len(node.args) > 2 else frozenset(),
             ast.unparse(node.args[0]),
             node.lineno,
+            getattr(scope, "name", ""),
         ))
     return found
+
+
+def calls_to(module: str, name: str) -> tuple[int, ...]:
+    """Return the line of every call one module makes to one name, bare or through an attribute.
+
+    A phase opened under a label its caller passes is owed a row by whoever opens it, so the
+    modules of a route are read this way for the calls that reach such a helper: the module
+    defining it cannot say what any of them named the phase.
+    """
+    return tuple(node.lineno for node in ast.walk(parsed(module))
+                 if isinstance(node, ast.Call) and stated_name(node.func) == name)
 
 
 def stated_budget(cell: str) -> frozenset[int | str]:
