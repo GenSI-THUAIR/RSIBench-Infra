@@ -1,10 +1,11 @@
 """Offline checks that the training route guide stays bound to the route it documents.
 
-A route guide rots in four ways: the run configuration it publishes stops compiling, the contract
+A route guide rots in five ways: the run configuration it publishes stops compiling, the contract
 facts it tabulates drift away from `task.yaml`, the messages it promises in its troubleshooting
-table are reworded in the code, and a failure moves between being raised and being recorded without
-the guide following. Each is checked here against the real compiler, the real contracts, and the
-real modules, so the guide cannot describe a route the repository no longer has.
+table are reworded in the code, a failure moves between being raised and being recorded without the
+guide following, and a new rejection reaches an operator with no row at all. Each is checked here
+against the real compiler, the real contracts, and the real modules, so the guide cannot describe a
+route the repository no longer has.
 """
 from __future__ import annotations
 
@@ -22,6 +23,7 @@ from verify.training.train_verifier import _build_rewards
 
 GUIDE = Guide("docs/training.md")
 VERIFIER = "verify/training/train_verifier.py"
+RL_CONTRACT = "verify/training/rl/rl_performance_contract.py"
 TASKS = ("train-mimo-7b-sft-fp8", "train-qwen3-4b-longctxgrpo")
 YAML_FENCE = re.compile(r"^```yaml\n(.*?)^```", re.DOTALL | re.MULTILINE)
 BACKTICKED = re.compile(r"`([^`]+)`")
@@ -150,6 +152,24 @@ def test_every_recorded_failure_is_returned_by_the_module_the_guide_names():
         assert module == VERIFIER or Path(module).stem in verifier, (
             f"docs/training.md credits {module} with recording a performance contract failure, "
             f"but {VERIFIER} does not use it"
+        )
+
+
+def test_the_troubleshooting_table_names_every_rejection_of_the_rl_contract():
+    """The other direction of the same binding: a row cannot outlive its message, and a message
+    cannot stay undocumented either. Held for this one module because its table coverage is
+    complete - every rejection it can raise has a row - and a new rejection added beside them
+    would otherwise reach an operator as a traceback the guide never mentions."""
+    quoted = [message for message, module in GUIDE.failure_rows("Troubleshooting")
+              if module == RL_CONTRACT]
+    assert quoted, f"docs/training.md must keep the rejections of {RL_CONTRACT} in its table"
+    for text in raised_texts(RL_CONTRACT):
+        if not any(character.isalpha() for character in text):
+            continue  # A joiner such as "; " builds a message out of parts; it is not one.
+        assert any(message in text for message in quoted), (
+            f"{RL_CONTRACT} raises {text!r}, but no troubleshooting row of docs/training.md "
+            "quotes it; document the rejection, or raise it from a module the guide covers "
+            "only in part"
         )
 
 

@@ -85,7 +85,10 @@ def require_frozen_coverage(frozen, config: dict) -> None:
         errors, _ = check_sequence_lengths(pairs, config, f"frozen_batches[{index}]")
         failures.extend(errors)
     if failures:
-        raise ValueError("; ".join(failures))
+        # The joined per-batch failures have no fixed text of their own, so this rejection leads
+        # with the same stem as the one above: that stem is what a guide can quote and an operator
+        # can search the driver log for.
+        raise ValueError("frozen length coverage unmet: " + "; ".join(failures))
 
 
 def validate_requirements(summary: dict, config: dict) -> list[str]:

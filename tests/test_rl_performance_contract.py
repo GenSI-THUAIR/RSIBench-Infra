@@ -82,6 +82,14 @@ def test_observations_use_unpadded_tokens():
     assert measured["truncation_rate"] is None
 
 
+def test_observing_a_step_that_generated_nothing_is_refused():
+    """Every published quantile and rate divides by the rollouts of the step, so a step with none
+    has nothing to summarize; a zeroed observation would read as a measured short step instead."""
+    groups = [{"prompt_tokens": [1] * 5, "rollouts": []}]
+    with pytest.raises(ValueError, match="length observations require nonempty rollouts"):
+        contract.length_observations(groups, 10)
+
+
 def test_stop_reason_distinguishes_natural_stop_at_cap_from_truncation():
     groups = [{"prompt_tokens": [1] * 5, "rollouts": [
         {"tokens": [2] * 10, "stop_reason": "stop"},
@@ -111,12 +119,29 @@ def test_frozen_coverage_checks_every_batch_without_performance_timing():
     frozen = SimpleNamespace(batches=batches)
     contract.require_frozen_coverage(frozen, config)
     batches[1] = [SimpleNamespace(prompt_tokens=range(128), response_tokens=range(1024))] * 512
-    with pytest.raises(ValueError, match=r"frozen_batches\[1\]: long sequence coverage 0 < 52"):
+    with pytest.raises(ValueError, match=r"unmet: frozen_batches\[1\]: long sequence coverage 0 < 52"):
         contract.require_frozen_coverage(frozen, config)
     frozen.batches = batches[:2]
     with pytest.raises(ValueError, match="incomplete batch count"):
         contract.require_frozen_coverage(frozen, config)
     contract.require_frozen_coverage(None, {})
+
+
+def test_both_frozen_coverage_rejections_lead_with_the_same_stem():
+    """One of the two rejections joins per-batch texts and so has no fixed message of its own. Both
+    therefore lead with one stem, which is the fragment the route guide quotes for either of them
+    and the fragment an operator greps a gate driver log for."""
+    config = example()[1]
+    config["gate_policy"] = {"schedule": {"batch_count": 1}}
+    short = [SimpleNamespace(prompt_tokens=range(128), response_tokens=range(1024))] * 512
+    raised = []
+    for batches in ([], [short]):
+        with pytest.raises(ValueError) as error:
+            contract.require_frozen_coverage(SimpleNamespace(batches=batches), config)
+        raised.append(str(error.value))
+    assert [text.startswith("frozen length coverage") for text in raised] == [True, True], \
+        f"both frozen coverage rejections must name the check they come from: {raised}"
+    assert raised[0] != raised[1], "an incomplete asset and an unmet one are different rejections"
 
 
 def test_sequential_experiments_finish_one_before_starting_next():
