@@ -615,14 +615,33 @@ def test_sample_must_end_with_an_assistant_turn(sdk, tmp_path, record, error):
 @pytest.mark.parametrize("image,error", [
     ("data:image/gif;base64,R0lGODlhAQABAAAAACw=", "JPEG/PNG data URIs"),
     ("data:image/png,plain", "JPEG/PNG data URIs"),
-    ("https://example.invalid/frame.png", "JPEG/PNG data URIs"),
+    ("https://example.invalid/frame.png", r"JPEG/PNG data URIs: messages\[0\] content\[1\]"),
+    (None, r"JPEG/PNG data URIs: messages\[0\] content\[1\]"),
+    ({"bytes": None, "path": "frame.png"}, r"JPEG/PNG data URIs: messages\[0\] content\[1\]"),
 ])
 def test_image_that_is_not_a_frozen_data_uri_is_rejected(sdk, tmp_path, image, error):
+    """A value that is not text at all lands here too, named by the turn and the part it sits in:
+    a dataset converted from one of the image column layouts that carry a path beside the pixels
+    reaches the renderer with a mapping where a data URI belongs, and partitioning a non-string
+    would otherwise end the run on an attribute error that names nothing."""
     model, digests = model_directory(tmp_path)
     record = multimodal_record(0)
     record["messages"][0]["content"][1]["image"] = image
     renderer = HFProcessorRenderer(str(model), processor_dataset(digests))
     with pytest.raises(ValueError, match=error):
+        renderer.render(record)
+
+
+def test_frozen_image_bytes_that_base64_cannot_decode_are_named(sdk, tmp_path):
+    """The header can be right while the payload beside it is not base64 - a truncated copy, or a
+    URI reassembled by a tool that broke it across lines. `binascii` names neither the record nor
+    the part, so the renderer wraps it: the pixels this sample was frozen with cannot be recovered
+    and the record has to be frozen again."""
+    model, digests = model_directory(tmp_path)
+    record = multimodal_record(0)
+    record["messages"][0]["content"][1]["image"] = "data:image/png;base64,iVBOR!!"
+    renderer = HFProcessorRenderer(str(model), processor_dataset(digests))
+    with pytest.raises(ValueError, match=r"not valid base64 at messages\[0\] content\[1\]"):
         renderer.render(record)
 
 

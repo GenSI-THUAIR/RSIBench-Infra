@@ -200,6 +200,8 @@ def test_a_parquet_dataset_drives_the_window_like_a_jsonl_one(cookbook, parquet,
     ([{"messages": 7}], r"train\.parquet:1 messages must be a list or JSON-encoded list"),
     ([messages(0), {"messages": json.dumps({"role": "user"})}],
      r"train\.parquet:2 messages must be a list or JSON-encoded list"),
+    ([{"messages": json.dumps([{"role": "user", "content": "q"}, "answer"])}],
+     r"train\.parquet:1 messages\[1\] must be a conversation turn, not a str"),
 ])
 def test_a_malformed_parquet_row_is_named(parquet, tmp_path, rows, error):
     with pytest.raises((TypeError, ValueError), match=error):
@@ -216,6 +218,51 @@ def test_a_malformed_jsonl_line_is_named(tmp_path, line, error):
     path.write_text(f"{json.dumps(messages(0))}\n\n{line}\n{json.dumps(messages(1))}\n")
     with pytest.raises((TypeError, ValueError), match=error):
         load_records(path)
+
+
+def turns(*conversation: object) -> str:
+    """Return one JSONL record carrying exactly the turns a case hands it."""
+    return json.dumps({"messages": list(conversation)})
+
+
+@pytest.mark.parametrize("record,error", [
+    (turns({"content": "who asked?"}), r"messages\[0\] is missing conversation fields \['role'\]"),
+    (turns({"role": "user"}), r"messages\[0\] is missing conversation fields \['content'\]"),
+    (turns({}), r"messages\[0\] is missing conversation fields \['role', 'content'\]"),
+    (turns({"role": "user", "content": "q"}, ["answer"]),
+     r"messages\[1\] must be a conversation turn, not a list"),
+    (turns({"role": "user", "content": [{"type": "text", "text": "q"}, "pixels"]}),
+     r"messages\[0\] content\[1\] must be a content part, not a str"),
+    (turns({"role": "user", "content": [{"text": "q"}]}),
+     r"messages\[0\] content\[0\] is missing content fields \['type'\]"),
+    (turns({"role": "user", "content": [{"type": "image"}]}),
+     r"messages\[0\] content\[0\] is missing content fields \['image'\]"),
+])
+def test_a_turn_a_renderer_cannot_read_is_named_with_its_row(tmp_path, record, error):
+    """Both renderers index this skeleton, and neither knows which row a turn came from. A record
+    that is missing a key one of them reads a turn by would otherwise reach an operator as a bare
+    `KeyError` - in the performance branch while a cluster is already held - so the loader that
+    still knows the row rejects it, naming the row, the turn, and the content part."""
+    path = tmp_path / "messages.jsonl"
+    path.write_text(f"{json.dumps(messages(0))}\n{record}\n")
+    with pytest.raises((TypeError, ValueError), match=rf"messages\.jsonl:2 {error}"):
+        load_records(path)
+
+
+def test_a_record_the_renderers_read_survives_the_skeleton_check(tmp_path):
+    """The other direction: the loader holds turns to what the renderers read and nothing more, so
+    the keys a frozen dataset carries beside them - a tool name, an image part's own metadata, a
+    text part - stay in the record the renderer is handed."""
+    record = {"messages": [
+        {"role": "user", "name": "asker", "content": [
+            {"type": "text", "text": "what is in this image?"},
+            {"type": "image", "image": "data:image/png;base64,AAA=", "detail": "high"},
+        ]},
+        {"role": "assistant", "content": "a fixture"},
+    ]}
+    path = tmp_path / "messages.jsonl"
+    path.write_text(f"{json.dumps(record)}\n")
+    assert load_records(path) == [record]
 
 
 def test_blank_jsonl_lines_are_skipped_without_shifting_line_numbers(tmp_path):

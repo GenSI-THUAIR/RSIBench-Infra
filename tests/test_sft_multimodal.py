@@ -2,6 +2,7 @@
 
 Example: python -m pytest tests/test_sft_multimodal.py
 """
+import ast
 import base64
 import copy
 import hashlib
@@ -11,11 +12,11 @@ from types import SimpleNamespace
 
 import pytest
 
-from verify.resources import payload_dir
+from verify.resources import payload_dir, source_file
 sys.path.insert(0, str(payload_dir()))
 from sft_multimodal import build_batch_datums, model_input_from_payload, model_input_payload, validate_images
 from sft_train_driver import datum_payload
-from train_curve_protocol import FrozenDatum
+from train_curve_protocol import FrozenDatum, FrozenImageInput
 from train_curve_driver import build_datum
 
 
@@ -148,6 +149,40 @@ def test_batch_without_supervised_tokens_is_rejected():
         item["weights"] = [0.0] * len(item["weights"])
     with pytest.raises(ValueError, match="no supervised tokens"):
         build_batch_datums(SDK, items, 2)
+
+
+def image_keys_read(*functions: str) -> set[str]:
+    """Return the keys the named module-level functions read off one image mapping by subscript."""
+    module = ast.parse(source_file("sft_multimodal.py").read_text())
+    bodies = [node for node in module.body
+              if isinstance(node, ast.FunctionDef) and node.name in functions]
+    assert {node.name for node in bodies} == set(functions)
+    return {node.slice.value for body in bodies for node in ast.walk(body)
+            if isinstance(node, ast.Subscript) and isinstance(node.value, ast.Name)
+            and node.value.id == "item" and isinstance(node.slice, ast.Constant)
+            and isinstance(node.slice.value, str)}
+
+
+def test_every_image_field_a_replay_reads_is_required_by_the_frozen_schema():
+    """Both functions read a frozen image by subscript, so a mapping that lacked one of those keys
+    would abort a replay with a bare `KeyError` naming neither the image nor the datum. Nothing
+    guards against that in either function because nothing has to: every replay reaches them
+    through `FrozenImageInput`. The two sets are held equal so neither side can drift - a key read
+    with no field behind it regains that `KeyError`, and a field nothing reads would travel into a
+    frozen asset unchecked."""
+    assert image_keys_read("validate_images", "model_input_from_payload") == {
+        name for name, field in FrozenImageInput.model_fields.items() if field.is_required()}
+
+
+@pytest.mark.parametrize("key", ["offset", "expected_tokens", "token_id", "data", "format", "sha256"])
+def test_a_frozen_image_missing_a_field_is_named_before_any_replay_reads_it(key):
+    """The same claim read as behaviour: the schema rejects an incomplete image while the frozen
+    asset is being parsed - before a training client is asked for or a cluster is held - and names
+    the datum's image and the field it lacks."""
+    item = payload()
+    item["images"][0].pop(key)
+    with pytest.raises(ValueError, match=rf"images\.0\.{key}\n  Field required"):
+        FrozenDatum.model_validate({"id": "incomplete-image", **item})
 
 
 def test_text_assets_do_not_gain_fields_or_change_input_hashes():

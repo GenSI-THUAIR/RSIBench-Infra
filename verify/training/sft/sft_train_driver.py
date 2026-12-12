@@ -63,6 +63,34 @@ def write_json(output_dir: Path, name: str, payload: object) -> Path:
     return path
 
 
+def validate_messages(messages: Sequence[Any], where: str) -> None:
+    """Hold one record's turns to the skeleton both renderers read, naming the turn and the part.
+
+    A frozen dataset is pinned by its digest alone, so a turn that is missing a key a renderer
+    reads it by travels all the way into the run and reaches an operator as a bare ``KeyError``
+    naming neither the record nor the turn - in the performance branch while a cluster is already
+    held. Both renderers index the same skeleton, and a loader is the last place that still knows
+    which row a turn came from, so the shape is checked here instead of in either renderer.
+    """
+    for index, message in enumerate(messages):
+        turn = f"{where} messages[{index}]"
+        if not isinstance(message, Mapping):
+            raise TypeError(f"{turn} must be a conversation turn, not a {type(message).__name__}")
+        absent = [key for key in ("role", "content") if key not in message]
+        if absent:
+            raise ValueError(f"{turn} is missing conversation fields {absent}")
+        if not isinstance(message["content"], list):
+            continue
+        for position, part in enumerate(message["content"]):
+            item = f"{turn} content[{position}]"
+            if not isinstance(part, Mapping):
+                raise TypeError(f"{item} must be a content part, not a {type(part).__name__}")
+            expected = ("type", "image") if part.get("type") == "image" else ("type",)
+            absent = [key for key in expected if key not in part]
+            if absent:
+                raise ValueError(f"{item} is missing content fields {absent}")
+
+
 def load_jsonl(path: Path) -> list[dict[str, Any]]:
     """Load ``{"messages": [...]}`` JSONL records, failing immediately on malformed lines."""
     records: list[dict[str, Any]] = []
@@ -75,6 +103,7 @@ def load_jsonl(path: Path) -> list[dict[str, Any]]:
             raise ValueError(f"{path}:{line_number} is not valid JSON: {error}") from error
         if not isinstance(record, dict) or not isinstance(record.get("messages"), list):
             raise TypeError(f"{path}:{line_number} must contain a messages list")
+        validate_messages(record["messages"], f"{path}:{line_number}")
         records.append(record)
     return records
 
@@ -99,6 +128,7 @@ def load_records(path: Path) -> list[dict[str, Any]]:
                 raise ValueError(f"{path}:{row} messages is not valid JSON: {error}") from error
         if not isinstance(record["messages"], list):
             raise TypeError(f"{path}:{row} messages must be a list or JSON-encoded list")
+        validate_messages(record["messages"], f"{path}:{row}")
     return records
 
 
@@ -236,7 +266,7 @@ class HFChatRenderer:
         tokens, mask = [], []
         for index, message in enumerate(messages):
             if not isinstance(message["content"], str):
-                raise TypeError("text renderer accepts string content only")
+                raise TypeError(f"text renderer accepts string content only: messages[{index}]")
             turn = self.tokens([message])
             if index and message["role"] != "system":
                 if turn[:len(self.system)] != self.system:

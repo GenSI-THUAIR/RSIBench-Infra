@@ -7,6 +7,7 @@ Images replace expanded placeholder tokens in place as ordered ImageChunks rathe
 from __future__ import annotations
 
 import base64
+import binascii
 import copy
 import hashlib
 import io
@@ -127,18 +128,26 @@ class HFProcessorRenderer:
         if not messages or messages[-1]["role"] != "assistant":
             raise ValueError("SFT sample must end with an assistant message")
         payloads = []
-        for message in messages:
+        for index, message in enumerate(messages):
             content = message["content"]
             if isinstance(content, list):
-                for part in content:
+                for position, part in enumerate(content):
                     if part["type"] == "image":
-                        # Partition rather than unpack a split: a record that was never frozen into a
-                        # data URI (a bare path or URL has no comma) must be named here instead of
-                        # leaving an unpacking error for whoever is freezing the assets.
-                        header, _, data = part["image"].partition(",")
+                        where = f"messages[{index}] content[{position}]"
+                        # Partition rather than unpack a split, and name the turn and the part the
+                        # pixels were read from: a record that was never frozen into a data URI (a
+                        # bare path or URL has no comma, and an image column converted from another
+                        # layout holds no text at all), or one whose payload base64 cannot decode,
+                        # must be named here instead of leaving an unpacking error or a bare
+                        # binascii message for whoever is freezing the assets.
+                        uri = part["image"] if isinstance(part["image"], str) else ""
+                        header, _, data = uri.partition(",")
                         if header not in {"data:image/jpeg;base64", "data:image/png;base64"}:
-                            raise ValueError("frozen images must use JPEG/PNG data URIs")
-                        raw = base64.b64decode(data, validate=True)
+                            raise ValueError(f"frozen images must use JPEG/PNG data URIs: {where}")
+                        try:
+                            raw = base64.b64decode(data, validate=True)
+                        except binascii.Error as error:
+                            raise ValueError(f"frozen image data is not valid base64 at {where}: {error}") from error
                         payloads.append({"data": data, "format": header.split("/")[1].split(";")[0],
                                          "sha256": hashlib.sha256(raw).hexdigest()})
                         # Decode frozen images explicitly via PIL so the processor avoids URL fetches or torchvision JPEG builds.

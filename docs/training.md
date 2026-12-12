@@ -313,11 +313,16 @@ itself cannot be supervised: it renders longer than `dataset.max_length`, or it 
 target tokens. Whoever freezes a dataset catches that class to drop the record, so a scored run
 meeting it means the frozen asset still holds one the freezing step should have dropped - a fix on
 the dataset, which is what a row can say, and every one of them has a row here. A plain `ValueError`
-from the same module says two descriptions of one sample disagree instead - the processor the model
-directory holds against the one `dataset.processor_files` pins, the frozen pixels against the tokens
-they expand into, a rebuilt request against the targets beside it - which is a verdict on the staged
-asset or on the trusted caller. Two of those have rows below because re-staging is the fix; this
-table does not claim that side completely.
+from the same module is a verdict on the staged asset or on the trusted caller instead: two
+descriptions of one sample disagree - the processor the model directory holds against the one
+`dataset.processor_files` pins, the frozen pixels against the tokens they expand into, a rebuilt
+request against the targets beside it - or a record carries nothing the renderer can read where its
+frozen pixels belong. Three of those have rows below because re-staging is the fix; this table does
+not claim that side completely.
+
+The shape every turn is read by is held one step earlier, in the loader, which is the last step that
+still knows the row a turn came from: the rows quoting a conversation turn or a content part are
+raised against both renderers' records and name the dataset row, the turn, and the part.
 
 Both published contracts set `ray_isolation: true`, so starting a branch also means attesting an
 isolated Ray cluster against that branch's exact pod set, on one node as well as on two; the rows
@@ -386,9 +391,14 @@ while a contract pins a `runtime_adapter`, which neither published training cont
 | `length observations require nonempty rollouts` | `verify/training/rl/rl_performance_contract.py` | A step was measured although its groups hold no rollout at all, so there was no unpadded length to record. The trusted RL driver observes a step it has generated, so an empty one means the generation loop published nothing rather than something short |
 | `must be a JSON object, not a` | `verify/training/sft/sft_train_driver.py` | The `dataset` or `workload` section of the per-branch configuration is a list or a scalar. Both are read key by key |
 | `must contain a messages column` | `verify/training/sft/sft_train_driver.py` | A row of the frozen Parquet dataset carries no messages; the message names the row. Re-stage the dataset the contract froze |
+| `must be a conversation turn, not a` | `verify/training/sft/sft_train_driver.py` | A record of the frozen dataset holds a string or a list where a chat turn belongs; the message names the row and the turn. Re-stage the dataset the contract froze |
+| `is missing conversation fields` | `verify/training/sft/sft_train_driver.py` | A turn of a frozen record carries no `role` or no `content`, the keys both renderers read every turn by; the message names the row, the turn, and what it lacks. Repair the record while freezing the dataset |
+| `must be a content part, not a` | `verify/training/sft/sft_train_driver.py` | A turn whose content is a list holds something other than an object where a content part belongs; the message names the row, the turn, and the part |
+| `is missing content fields` | `verify/training/sft/sft_train_driver.py` | A content part carries no `type`, or an image part none of the frozen `image` the processor renderer reads it by; the message names the row, the turn, and the part |
 | `dataset.start_index must be a non-negative integer` | `verify/training/sft/sft_train_driver.py` | `dataset.start_index` is a float, a boolean, or negative. The replayed window starts at a record, and any other value would select a different one |
 | `forward logprobs overflow the trusted loss` | `verify/training/sft/sft_train_driver.py` | Every logprob the engine returned is finite, but their weighted sum is not a representable float, so the batch cannot be scored. Check the scale the engine reports logprobs on |
 | `frozen images must use JPEG/PNG data URIs` | `verify/training/sft/sft_multimodal.py` | A record of an `hf_processor` dataset carries a path, a URL, or another media type where the frozen pixels belong. Freeze the bytes into the record: the renderer never fetches an image |
+| `frozen image data is not valid base64 at` | `verify/training/sft/sft_multimodal.py` | The data URI of a frozen image carries characters base64 cannot decode, so the pixels the record was frozen with cannot be recovered; the message names the turn and the part. Re-freeze that record |
 | `VLM sample exceeds max_length` | `verify/training/sft/sft_multimodal.py` | A processor-rendered sample is longer than `dataset.max_length`. Drop it while freezing the dataset; truncating it at runtime would score a shorter workload than the contract declares |
 | `VLM sample has no assistant target tokens` | `verify/training/sft/sft_multimodal.py` | The record's last assistant turn rendered no tokens of its own, so the processor's prompt rendering is already as long as its full one and the sample supervises nothing. Drop it while freezing the dataset; an empty answer left in would be weighted as a record that was trained on |
 | `processor image grid disagrees with token count` | `verify/training/sft/sft_multimodal.py` | The processor expanded the placeholder to a different number of tokens than its own image grid implies. The model directory and the pinned `dataset.processor_files` are not the same processor |
