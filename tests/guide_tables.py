@@ -14,6 +14,13 @@ carries cannot be read off any one record, because a record rewritten when the w
 ends carries different keys depending on how that ended, so the writer is read off the statements
 that build it and a table is held against that union.
 
+A guide that tabulates the phases a route opens is held the same two ways, against the `phase(...)`
+calls that open them: a phase no row names leaves an operator with no budget to read when it is
+what cut a run short, and a row naming a phase nothing opens, or the wrong deadline for one, sends
+that operator to a timeout the route cannot reach. A label is rendered from the call rather than
+matched as a literal, because a route opening one phase per branch builds the label out of the
+branch it is running.
+
 Coverage is read by specificity rather than by bare containment, because a row quotes only the
 fixed part of a message: a short quote also matches the longer message of a different rejection,
 which would let the row covering it stand in for a rejection that has no row of its own. It is
@@ -39,6 +46,7 @@ import re
 ROOT = Path(__file__).resolve().parents[1]
 BACKTICKED = re.compile(r"`([^`]+)`")
 RULE_CELL = re.compile(r"^:?-+:?$")
+SECONDS = re.compile(r"\b\d+\b")
 
 
 # The annotations a function uses to promise a container of failure texts to its caller.
@@ -544,6 +552,101 @@ def receipt(module: str, schema: str) -> Receipt:
 
 
 @dataclass(frozen=True)
+class Phase:
+    """One phase a route opens: the label its receipt carries and the budget the call is given.
+
+    The label is rendered with every interpolation replaced by the name it is read off, because a
+    route that opens one phase per branch spells it `f"{profile.name}-driver"` while a guide
+    documents the family as `<profile>-driver`. The budget is read as the tokens an operator can
+    act on - a number of seconds, or the last name of the field the call passes - so a guide that
+    names the contract field where the code reads it off a local block still answers for it, and an
+    empty set is a phase that inherits the deadline of the one it is nested in.
+    """
+
+    label: str
+    budget: frozenset[int | str]
+    directory: str
+    lineno: int
+
+
+def phase_label(node: ast.AST) -> str:
+    """Render the label one `phase(...)` call writes, each interpolation as the name behind it.
+
+    A label assembled any other way is refused rather than skipped: a phase a reading cannot name
+    is one a guide could stop documenting without any table going stale.
+    """
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return node.value
+    assert isinstance(node, ast.JoinedStr), f"a phase label built from no text: {ast.unparse(node)}"
+    pieces: list[str] = []
+    for part in node.values:
+        if isinstance(part, ast.Constant) and isinstance(part.value, str):
+            pieces.append(part.value)
+            continue
+        names = [child.id for child in ast.walk(part) if isinstance(child, ast.Name)]
+        assert len(names) == 1, f"a phase label naming no one thing: {ast.unparse(node)}"
+        pieces.append(f"<{names[0]}>")
+    return "".join(pieces)
+
+
+def phase_budget(node: ast.AST) -> frozenset[int | str]:
+    """Return the tokens one phase budget is spelled with: its numbers and the fields it reads.
+
+    Only the last name of a field path is kept, because where the budget comes from is what a guide
+    documents and the local block a call reads it off is not: `network.timeout_sec` and the
+    contract's `network_preflight.timeout_sec` are the same budget. A budget assembled out of
+    anything else is refused, so a table cannot be held against a number nothing states.
+    """
+    if isinstance(node, ast.Constant) and isinstance(node.value, (int, float)):
+        return frozenset({int(node.value)})
+    if isinstance(node, ast.Name):
+        return frozenset({node.id})
+    if isinstance(node, ast.Attribute):
+        return frozenset({node.attr})
+    if isinstance(node, ast.BinOp):
+        return phase_budget(node.left) | phase_budget(node.right)
+    raise AssertionError(f"a phase budget no table could name: {ast.unparse(node)}")
+
+
+def phases(module: str) -> list[Phase]:
+    """Return every phase one module opens, read off the `phase(...)` calls it makes.
+
+    A budget handed over by keyword is refused rather than read past, because a reading that missed
+    one would report an unbounded phase and let a table claiming a deadline pass as current.
+    """
+    found: list[Phase] = []
+    for node in ast.walk(parsed(module)):
+        if not (isinstance(node, ast.Call) and stated_name(node.func) == "phase"):
+            continue
+        assert len(node.args) >= 2, (
+            f"{module}:{node.lineno}: a phase opened without a receipt directory and a label")
+        assert all(keyword.arg == "cleanup" for keyword in node.keywords), (
+            f"{module}:{node.lineno}: a phase budget passed by keyword hides the deadline it sets")
+        found.append(Phase(
+            phase_label(node.args[1]),
+            phase_budget(node.args[2]) if len(node.args) > 2 else frozenset(),
+            ast.unparse(node.args[0]),
+            node.lineno,
+        ))
+    return found
+
+
+def stated_budget(cell: str) -> frozenset[int | str]:
+    """Return the budget tokens one table cell states, read the way a call site's budget is read.
+
+    Seconds are taken from the prose, because a table writes them as a count rather than as code,
+    and a quoted token contributes the last name of its field path - or its number, when a table
+    quotes one.
+    """
+    quoted = BACKTICKED.findall(cell)
+    tokens: set[int | str] = {int(found) for found in SECONDS.findall(BACKTICKED.sub(" ", cell))}
+    for token in quoted:
+        last = token.split(".")[-1]
+        tokens.add(int(last) if last.isdigit() else last)
+    return frozenset(tokens)
+
+
+@dataclass(frozen=True)
 class FieldTable:
     """One field table of a guide: the fields it lists for one receipt, and what it states each holds.
 
@@ -621,6 +724,27 @@ class Guide:
                 f"{self.path}: a field table under '{title}' must state the one schema it describes")
             found[schema[0]] = FieldTable(schema[0], stated)
         assert found, f"{self.path} must keep a field table under '{title}'"
+        return found
+
+    def phase_rows(self, title: str) -> dict[str, frozenset[int | str]]:
+        """Return the budget each row of the phase table of one section states, by phase label.
+
+        A phase table names in its first column the label a receipt is recorded under and in its
+        second where that phase's deadline comes from, which is the pair an operator reads to know
+        which budget cut a run short. A label tabulated twice is refused, because one of the two
+        rows would answer for the phase and the other could go stale unread.
+        """
+        found: dict[str, frozenset[int | str]] = {}
+        for table in self.tables(title):
+            header, *body = table
+            if header[0] != "Phase":
+                continue
+            for row in body:
+                label = self.quoted(row[0])
+                assert label not in found, (
+                    f"{self.path}: '{title}' gives {label} two rows of its own")
+                found[label] = stated_budget(row[1])
+        assert found, f"{self.path} must keep a phase table under '{title}'"
         return found
 
     def failure_rows(self, title: str) -> list[tuple[str, str]]:

@@ -1,9 +1,10 @@
 """Offline checks that the training route guide stays bound to the route it documents.
 
-A route guide rots in five ways: the run configuration it publishes stops compiling, the contract
+A route guide rots in six ways: the run configuration it publishes stops compiling, the contract
 facts it tabulates drift away from `task.yaml`, the messages it promises in its troubleshooting
 table are reworded in the code, a failure moves between being raised and being recorded without the
-guide following, and a new rejection reaches an operator with no row at all. Each is checked here
+guide following, a new rejection reaches an operator with no row at all, and a phase of the run is
+renamed or given another deadline while the budget table keeps the old one. Each is checked here
 against the real compiler, the real contracts, and the real modules, so the guide cannot describe a
 route the repository no longer has.
 
@@ -57,6 +58,7 @@ from tests.guide_tables import (
     coverage,
     dispatched_names,
     imported_names,
+    phases,
     raised_texts,
     reachable_rejections,
     rejections,
@@ -68,7 +70,12 @@ from verify.training.sft import sft_multimodal
 from verify.training.train_verifier import _build_rewards, _exec_failure
 
 GUIDE = Guide("docs/training.md")
+# The section documenting what a scored run opens, phase by phase, and the budget each one is given.
+LAUNCH = "4. Launch the scored run"
 VERIFIER = "verify/training/train_verifier.py"
+# The base class that verifier extends, which opens the one trial-wide phase every phase of a branch
+# is nested in: a nested budget can only shorten the deadline it inherits from there.
+GRADED_VERIFIER = "verify/grading/grm_verifier.py"
 # The host verifier's own factory for a failed remote command. Like the exception the delivery
 # helpers select from remote evidence, it fails a run only while the class it builds is one.
 EXEC_FAILURE = "_exec_failure"
@@ -913,6 +920,38 @@ def test_the_two_failure_tables_never_claim_the_same_text():
     recorded = {message for message, _ in GUIDE.failure_rows("Performance contract failures")}
     assert not raised & recorded, \
         f"docs/training.md tabulates the same text as raised and as recorded: {raised & recorded}"
+
+
+def test_the_phase_table_names_every_phase_a_branch_opens_with_the_budget_it_is_given():
+    """The budget table is what an operator reads when a deadline cut a branch short, so it has to
+    be the phases the verifier really opens: a label the code no longer writes sends that operator
+    looking for a receipt the trial has none of, a phase with no row leaves a timeout with no budget
+    to read, and a row keeping the old number says the run had time it did not have."""
+    opened = phases(VERIFIER)
+    budgets = {phase.label: phase.budget for phase in opened}
+    assert len(budgets) == len(opened), \
+        f"{VERIFIER} opens one phase label twice, so a single row cannot state its budget"
+    documented = GUIDE.phase_rows(LAUNCH)
+    assert set(documented) == set(budgets), (
+        "the phase table disagrees with the phases a branch opens: "
+        f"{sorted(set(documented) ^ set(budgets))}")
+    drifted = {label: (sorted(map(str, documented[label])), sorted(map(str, budget)))
+               for label, budget in budgets.items() if documented[label] != budget}
+    assert not drifted, \
+        f"the phase table states a budget no call site passes (stated, passed): {drifted}"
+    # The section also states where these receipts land, which every phase of a branch has to obey
+    # for the operator reading the table to find the record it describes.
+    assert {phase.directory for phase in opened} == {"self.trial_paths.verifier_dir / 'phases'"}, \
+        "every phase of a branch must be recorded under the trial's own verifier phase directory"
+    # A row stating no budget of its own leaves the phase bounded by the one the base verifier opens
+    # around the whole trial, so the name the section gives that phase has to be the one it opens.
+    assert any(not budget for budget in documented.values()), \
+        "a phase table whose every row states a budget would document no inherited deadline"
+    enclosing = {phase.label for phase in phases(GRADED_VERIFIER)}
+    assert len(enclosing) == 1, \
+        f"{GRADED_VERIFIER} must open the one trial-wide phase a nested budget is bounded by"
+    assert f"the enclosing {enclosing.pop()} phase" in GUIDE.section(LAUNCH), \
+        "the row that states no budget must name the phase whose deadline it inherits"
 
 
 def test_reward_key_table_names_every_published_reward_key():

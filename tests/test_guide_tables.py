@@ -7,6 +7,11 @@ would let a row pass for a text no operator can ever read - the defect those tab
 so every shape a module can hand a text back in is held against the bucket it belongs to here, on
 synthetic modules and on the real ones the guides name.
 
+The phases a guide tabulates are read off the calls that open them, which is a reading of the same
+kind: a label a route builds out of the branch it is running has to be rendered rather than matched,
+and a budget has to be kept as something a table could state, so a deadline moved in the code shows
+up as a row that no longer describes the run.
+
 A table that covers a module completely is read the other way round as well, so the raised side is
 read per `raise` statement rather than per literal: what a row has to cover is a rejection, and the
 exception each one builds is what separates a failure an operator reads from an invariant about the
@@ -27,6 +32,7 @@ from tests.guide_tables import (
     coverage,
     dispatched_names,
     imported_names,
+    phases,
     raised_texts,
     reachable_rejections,
     receipt,
@@ -659,3 +665,92 @@ def test_a_field_table_that_states_no_schema_is_refused(tmp_path):
 
     with pytest.raises(AssertionError, match="must state the one schema it describes"):
         Guide(str(guide)).field_tables("Receipts")
+
+
+def test_a_phase_is_read_off_the_call_that_opens_it(tmp_path):
+    """A route opens one phase per branch, so a label is rendered from the call rather than matched
+    as a literal, and a budget is kept as the tokens a guide can state: a number of seconds, the
+    field a call reads one off whichever local block it reads it through, or nothing at all for a
+    phase that inherits the deadline it is nested in."""
+    module = written(tmp_path, """
+        async def run(profile, config, paths):
+            async with phase(paths.verifier_dir / "phases", "verifier", config.timeout_sec):
+                async with phase(paths.verifier_dir / "phases", f"{profile.name}-environment"):
+                    await start()
+                async with phase(paths.verifier_dir / "phases", f"{profile.name}-readiness",
+                                 profile.readiness_timeout_sec):
+                    await ready()
+                async with phase(paths.verifier_dir / "phases", f"{profile.name}-teardown", 180,
+                                 cleanup=True):
+                    await stop()
+    """)
+
+    opened = phases(module)
+
+    assert {found.label: found.budget for found in opened} == {
+        "verifier": frozenset({"timeout_sec"}),
+        "<profile>-environment": frozenset(),
+        "<profile>-readiness": frozenset({"readiness_timeout_sec"}),
+        "<profile>-teardown": frozenset({180}),
+    }
+    # `ast.unparse` renders a quoted path segment with single quotes.
+    assert {found.directory for found in opened} == {"paths.verifier_dir / 'phases'"}
+
+
+@pytest.mark.parametrize("hidden", ['phase(paths, "driver", seconds=profile.driver_timeout_sec)',
+                                    'phase(paths, "driver", **budget)'])
+def test_a_phase_budget_handed_over_by_keyword_is_refused(tmp_path, hidden):
+    """A reading that missed a budget would report an unbounded phase, which would let a table
+    claiming a deadline pass as current while the call site set another one."""
+    module = written(tmp_path, f"""
+        async def run(profile, paths, budget):
+            async with {hidden}:
+                await drive()
+    """)
+
+    with pytest.raises(AssertionError, match="hides the deadline it sets"):
+        phases(module)
+
+
+def test_a_phase_budget_no_table_could_name_is_refused(tmp_path):
+    """A budget selected out of a mapping is not a token a guide could document, and reading past
+    it would hold the table against a deadline nothing states."""
+    module = written(tmp_path, """
+        async def run(paths, budgets):
+            async with phase(paths, "driver", budgets["driver"]):
+                await drive()
+    """)
+
+    with pytest.raises(AssertionError, match="no table could name"):
+        phases(module)
+
+
+def test_a_phase_table_is_read_by_the_header_it_states(tmp_path):
+    """A section documents more than one table, so the phases are read out of the one naming them
+    and a budget is read as tokens: a count of seconds from the prose, a field from the quote."""
+    guide = tmp_path / "guide.md"
+    guide.write_text(
+        "# Train\n\n## Launch\n\n"
+        "| Path | Contents |\n| --- | --- |\n| `<work>/sources.json` | The provenance record |\n\n"
+        "| Phase | Budget | What happens |\n| --- | --- | --- |\n"
+        "| `<profile>-environment` | the enclosing verifier phase | The job is started |\n"
+        "| `<profile>-network-preflight` | `network_preflight.timeout_sec` | Only when declared |\n"
+        "| `<profile>-teardown` | 180 seconds | Logs are collected |\n")
+
+    assert Guide(str(guide)).phase_rows("Launch") == {
+        "<profile>-environment": frozenset(),
+        "<profile>-network-preflight": frozenset({"timeout_sec"}),
+        "<profile>-teardown": frozenset({180}),
+    }
+
+
+def test_a_phase_given_two_rows_of_its_own_is_refused(tmp_path):
+    """One of the two rows would answer for the phase, leaving the other free to go stale unread."""
+    guide = tmp_path / "guide.md"
+    guide.write_text(
+        "# Train\n\n## Launch\n\n| Phase | Budget | What happens |\n| --- | --- | --- |\n"
+        "| `<profile>-driver` | `driver_timeout_sec` | The driver runs |\n"
+        "| `<profile>-driver` | 600 seconds | The driver runs |\n")
+
+    with pytest.raises(AssertionError, match="two rows of its own"):
+        Guide(str(guide)).phase_rows("Launch")
