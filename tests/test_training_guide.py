@@ -7,12 +7,13 @@ guide following, and a new rejection reaches an operator with no row at all. Eac
 against the real compiler, the real contracts, and the real modules, so the guide cannot describe a
 route the repository no longer has.
 
-Two modules are held in the last direction as well, because this table covers them completely: the
-RL performance contract, whose every rejection has a row, and the liveness check both routes drive,
-which is read on the subset this route reaches - the names its verifier imports, and whatever those
-call. A shared module read whole would owe this guide rows for failures only the inference route
-can produce, and would credit a row quoting the fixed part of a message with the longer message of
-a branch this route never runs.
+Three modules are held in the last direction as well, because this table covers them completely:
+the RL performance contract, whose every rejection has a row, and the two modules both routes
+drive - the liveness check, and the delivery helpers that ship trusted code into a job, start the
+patched service, and poll the detached drivers. The shared pair is read on the subset this route
+reaches - the names its verifier imports, and whatever those call. A shared module read whole would
+owe this guide rows for failures only the inference route can produce, and would credit a row
+quoting the fixed part of a message with the longer message of a branch this route never runs.
 """
 from __future__ import annotations
 
@@ -25,6 +26,12 @@ import yaml
 
 from schemas.build import load_yaml
 from schemas.run_config import prepare_run
+from tests.delivery_rejections import (
+    DELIVERY,
+    NOT_A_RUN_FAILURE,
+    assert_classified,
+    route_run_failures,
+)
 from tests.guide_tables import (
     ROOT,
     Coverage,
@@ -44,7 +51,9 @@ GUIDE = Guide("docs/training.md")
 VERIFIER = "verify/training/train_verifier.py"
 RL_CONTRACT = "verify/training/rl/rl_performance_contract.py"
 # The liveness check both routes drive. This guide owns the rows for the rejections this route's
-# verifier can reach in it; docs/evaluation.md owns the rest.
+# verifier can reach in it; docs/evaluation.md owns the rest. The delivery helpers, named by
+# `DELIVERY`, are shared the same way, and their rejections are classified in one place for both
+# guides because the split is a fact about the module rather than about either route.
 LIVENESS = "verify/grading/service_liveness.py"
 TASKS = ("train-mimo-7b-sft-fp8", "train-qwen3-4b-longctxgrpo")
 YAML_FENCE = re.compile(r"^```yaml\n(.*?)^```", re.DOTALL | re.MULTILINE)
@@ -226,9 +235,28 @@ def liveness_coverage() -> Coverage:
                      if rejection.exception in watched])
 
 
+def delivery_rows() -> list[str]:
+    """Return the messages the troubleshooting table credits the shared delivery helpers with."""
+    return [message for message, module in GUIDE.failure_rows("Troubleshooting")
+            if module == DELIVERY]
+
+
+def delivery_coverage() -> Coverage:
+    """Return how those rows divide the delivery rejections this route can reach.
+
+    Scoped the same way as the liveness check, through the names this route's verifier imports: a
+    training branch is launched, attested, and polled by these helpers, so every failure they
+    report about it belongs here, while the helpers only the inference verifier calls stay in
+    docs/evaluation.md. The classification of what counts as a failure of the run is shared, so a
+    row cannot be credited with a rejection of the call a trusted caller built.
+    """
+    return coverage(delivery_rows(), route_run_failures(VERIFIER))
+
+
 def completely_covered() -> dict[str, Coverage]:
     """Return the attribution of each module whose table coverage this guide holds completely."""
-    return {RL_CONTRACT: rl_coverage(), LIVENESS: liveness_coverage()}
+    return {RL_CONTRACT: rl_coverage(), LIVENESS: liveness_coverage(),
+            DELIVERY: delivery_coverage()}
 
 
 def test_the_troubleshooting_table_names_every_rejection_of_the_rl_contract():
@@ -259,6 +287,49 @@ def test_the_troubleshooting_table_names_every_liveness_rejection_this_route_can
         "troubleshooting row of docs/training.md quotes it; document the rejection, or raise it "
         f"from a branch {VERIFIER} does not reach"
     )
+
+
+def test_the_delivery_rejections_are_split_by_the_exception_each_one_builds():
+    """The two checks below rest on this split, read where both route guides can apply it: the
+    delivery helpers may not grow a rejection of a third kind without saying whether it fails the
+    run they were driving, which this guide has to tabulate for the branches it reaches, or rejects
+    a call built wrong and signals something they answer themselves, which an operator cannot act
+    on."""
+    assert_classified()
+
+
+def test_the_troubleshooting_table_names_every_delivery_rejection_this_route_can_reach():
+    """The same direction for the helpers that put a branch on a cluster: they create the staging
+    directories, start the trusted controller on every pod, attest the branch's isolated Ray
+    cluster, wait for readiness, prove the service port is this trial's, and poll the detached
+    drivers - so each failure they report is a launch stage an operator has to place, and a new one
+    beside them would abort a branch with nothing in this guide to read it by."""
+    found = delivery_coverage()
+    assert found.named, f"docs/training.md must keep the rejections of {DELIVERY} in its table"
+    assert not found.unnamed, (
+        f"{DELIVERY} fails a run with {[rejection.texts for rejection in found.unnamed]} where "
+        "this route can reach it, but no troubleshooting row of docs/training.md quotes it; "
+        f"document the rejection, or raise it from a helper {VERIFIER} does not reach"
+    )
+
+
+def test_the_troubleshooting_table_leaves_out_the_delivery_rejections_this_route_cannot_produce():
+    """A row for a call invariant would send an operator to triage a branch over a defect in
+    trusted code, and a row for a helper only the inference verifier calls promises a failure no
+    training branch produces: either way the stage it names cannot be the one that failed."""
+    documented = {rejection.texts for rejection in route_run_failures(VERIFIER)}
+    for rejection in rejections(DELIVERY):
+        if rejection.texts in documented or not any(rejection.texts):
+            continue
+        claimed = [message for message in delivery_rows() if rejection.quoted_by(message)]
+        reason = ("rejects the call a trusted caller built, or signals something it answers itself"
+                  if rejection.exception in NOT_A_RUN_FAILURE
+                  else f"is raised by a helper {VERIFIER} never reaches")
+        assert not claimed, (
+            f"docs/training.md quotes {claimed} for {rejection.texts}, which {DELIVERY} {reason}; "
+            "a training branch cannot be triaged from it, so the row belongs in the guide of the "
+            "route that runs it, or in none"
+        )
 
 
 def test_no_row_of_a_completely_covered_module_stands_for_a_second_rejection():

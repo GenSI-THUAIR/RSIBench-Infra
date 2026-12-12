@@ -27,26 +27,28 @@ says printed nothing are bound to what this route actually starts them from.
 from __future__ import annotations
 
 import ast
-import builtins
 import re
 
+from tests.delivery_rejections import (
+    DELIVERY,
+    NOT_A_RUN_FAILURE,
+    assert_classified,
+    route_run_failures,
+)
 from tests.guide_tables import (
     BACKTICKED,
     ROOT,
     Coverage,
     Guide,
-    Rejection,
     coverage,
-    imported_names,
     parsed,
     raised_texts,
-    reachable_rejections,
     rejections,
     returned_texts,
     stated_name,
     unexplained,
 )
-from verify.delivery import patch_eval, serve_controller
+from verify.delivery import serve_controller
 from verify.inference import infer_verifier
 from verify.resources import PAYLOADS
 
@@ -63,19 +65,6 @@ WATCHED_SERVICE = ("ServiceExitedError", "ServiceProbeError")
 # What the same module rejects about the call it was handed: a topology its caller built wrong, and
 # a grace window that is not a window. Neither describes a run, so neither belongs in the table.
 CALLER_INVARIANTS = ("Invalid service topology: ", "probe_failure_grace_sec must be positive")
-DELIVERY = "verify/delivery/patch_eval.py"
-# The local name the delivery helpers raise after selecting an exception class from remote evidence.
-SELECTED = "error_type"
-# What the delivery helpers reject about the run they were driving: a remote command, the platform,
-# or the compiled contract the run was dispatched with. Each one aborts the trial on the host and
-# reaches an operator as its own failure, so the table owes every one of them a row.
-RUN_FAILURES = ("RuntimeError", SELECTED)
-# The rest, which no row may claim. A `ValueError` or a `TypeError` rejects the call a trusted
-# caller built, and no artifact of the trial explains it. A `TimeoutError` or a `TransientError` is
-# a signal this module answers itself: the shared Ray deadline is converted into the attestation
-# timeout the table does quote, and a transient port probe is retried until `retry_async` reports
-# its own exhaustion instead.
-NOT_A_RUN_FAILURE = ("ValueError", "TypeError", "TimeoutError", "TransientError")
 CONTROLLER = "verify/delivery/serve_controller.py"
 # The note a process that wrote nothing leaves behind, the script a rank is started from - the
 # submission's own, so any output it had would have been the engine's - and the tag of the one
@@ -202,50 +191,17 @@ def delivery_rows() -> list[str]:
     return [message for message, module in GUIDE.failure_rows(HOST) if module == DELIVERY]
 
 
-def host_delivery_rejections() -> list[Rejection]:
-    """Return the rejections of the delivery helpers this route can actually reach."""
-    entry_points = imported_names(VERIFIER, DELIVERY)
-    assert entry_points, f"{VERIFIER} must drive {DELIVERY} for this guide to own its rows"
-    return reachable_rejections(DELIVERY, entry_points)
-
-
-def selected_exceptions() -> set[type]:
-    """Return the exception classes the delivery helpers bind to `error_type` before raising it."""
-    found: set[type] = set()
-    for node in ast.walk(parsed(DELIVERY)):
-        if not isinstance(node, ast.Assign) or not any(
-                isinstance(target, ast.Name) and target.id == SELECTED for target in node.targets):
-            continue
-        for child in ast.walk(node.value):
-            name = stated_name(child) or ""
-            candidate = getattr(patch_eval, name, None) or getattr(builtins, name, None)
-            if isinstance(candidate, type) and issubclass(candidate, BaseException):
-                found.add(candidate)
-    return found
-
-
 def test_the_delivery_rejections_are_split_by_the_exception_each_one_builds():
-    """The two checks below rest on this split, so the delivery helpers may not grow a rejection of
-    a fourth kind without saying which side it falls on: a failure of the run they were driving,
-    which this guide has to tabulate, or a call built wrong and a signal they answer themselves,
-    which an operator cannot act on. The selected exception is held to the same reading: it is only
-    a failure of the run while every class it can carry is one."""
-    named = {rejection.exception for rejection in rejections(DELIVERY)} - {None}
-    assert named == {*RUN_FAILURES, *NOT_A_RUN_FAILURE}, (
-        f"{DELIVERY} raises {sorted(named)}; classify a new exception as a failure of the run, "
-        "which docs/evaluation.md has to tabulate, or as a call invariant and a signal of its own"
-    )
-    selected = selected_exceptions()
-    assert selected and all(issubclass(kind, RuntimeError) for kind in selected), (
-        f"{DELIVERY} raises {SELECTED} as a failure of the run, but the classes it can hold are "
-        f"{sorted(kind.__name__ for kind in selected)}; keep every one of them a RuntimeError"
-    )
+    """The two checks below rest on this split, so it is read where both route guides can apply it:
+    the delivery helpers may not grow a rejection of a third kind without saying whether it fails
+    the run they were driving, which this guide has to tabulate, or rejects a call built wrong and
+    signals something they answer themselves, which an operator cannot act on."""
+    assert_classified()
 
 
 def delivery_coverage() -> Coverage:
     """Return how the host table's rows divide the delivery rejections this route can reach."""
-    return coverage(delivery_rows(), [rejection for rejection in host_delivery_rejections()
-                                      if rejection.exception in RUN_FAILURES])
+    return coverage(delivery_rows(), route_run_failures(VERIFIER))
 
 
 def test_the_host_table_names_every_delivery_rejection_the_verifier_can_reach():
@@ -303,8 +259,7 @@ def test_the_host_table_leaves_out_the_delivery_rejections_this_route_cannot_pro
     """A row for a call invariant would send an operator to triage a trial over a defect in trusted
     code, and a row for a helper only the training route calls promises a failure this route never
     produces: either way the stage it names cannot be the one that failed."""
-    documented = {rejection.texts for rejection in host_delivery_rejections()
-                  if rejection.exception in RUN_FAILURES}
+    documented = {rejection.texts for rejection in route_run_failures(VERIFIER)}
     for rejection in rejections(DELIVERY):
         if rejection.texts in documented or not any(rejection.texts):
             continue
