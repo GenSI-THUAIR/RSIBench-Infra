@@ -11,6 +11,7 @@ from pathlib import Path
 import sys
 import shlex
 import tempfile
+import time
 from types import SimpleNamespace
 import unittest
 import urllib.error
@@ -87,6 +88,55 @@ class PhaseTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(rows["total"]["status"], "TIMED_OUT")
             self.assertLessEqual(rows["driver"]["effective_budget_sec"], .1)
             self.assertLess(rows["total"]["elapsed_sec"], 1)
+            # The child shares the deadline it could not extend, so its own timer expires too: the
+            # receipt names the budget that ran out instead of reporting a bare outside cancellation.
+            self.assertEqual(rows["driver"]["status"], "TIMED_OUT")
+            self.assertEqual(rows["driver"]["remaining_sec"], 0)
+
+    async def test_overrun_is_recorded_when_a_phase_ends_past_its_deadline(self):
+        """A deadline is enforced where the phase waits, so work that never waits ends past it and still completes."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            async with phase(root, "artifact-digest", .02):
+                time.sleep(.08)  # a real blocking call, as digesting a large artifact would be
+            row = json.loads(next(root.glob("*.json")).read_text())
+            self.assertEqual(row["status"], "COMPLETED")
+            self.assertGreater(row["elapsed_sec"], row["budget_sec"])
+            self.assertGreater(row["overran_sec"], 0)
+            self.assertEqual(row["remaining_sec"], 0)
+
+    async def test_child_entered_past_the_inherited_deadline_records_the_overrun_nothing_else_shows(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            async with phase(root, "profile", .02):
+                time.sleep(.05)
+                async with phase(root, "artifact", 600):
+                    pass
+            rows = {row["phase"]: row for row in map(lambda p: json.loads(p.read_text()), root.glob("*.json"))}
+            child = rows["artifact"]
+            # Asked for ten minutes, inherited a deadline that had already passed, and spent no time
+            # itself: budget against elapsed reads like a phase that finished early, and both clamped
+            # fields read zero whether the deadline was met or missed.
+            self.assertEqual(child["budget_sec"], 600)
+            self.assertLess(child["elapsed_sec"], child["budget_sec"])
+            self.assertEqual(child["effective_budget_sec"], 0)
+            self.assertEqual(child["remaining_sec"], 0)
+            self.assertGreater(child["overran_sec"], .03)
+            self.assertGreater(rows["profile"]["overran_sec"], .03)
+
+    async def test_a_phase_inside_its_budget_and_an_unbounded_one_report_no_overrun(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            async with phase(root, "bounded", 30):
+                await asyncio.sleep(.01)
+            async with phase(root, "unbounded"):
+                await asyncio.sleep(.01)
+            rows = {row["phase"]: row for row in map(lambda p: json.loads(p.read_text()), root.glob("*.json"))}
+            self.assertEqual(rows["bounded"]["overran_sec"], 0)
+            self.assertGreater(rows["bounded"]["remaining_sec"], 0)
+            # An unbounded phase has no deadline to miss, so neither field is invented for it.
+            self.assertIsNone(rows["unbounded"]["overran_sec"])
+            self.assertIsNone(rows["unbounded"]["remaining_sec"])
 
     async def test_parallel_profiles_preserve_every_record(self):
         with tempfile.TemporaryDirectory() as tmp:

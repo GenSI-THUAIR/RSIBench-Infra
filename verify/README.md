@@ -29,10 +29,32 @@ the Harbor trial configuration, in this order:
 | 4 | `verifier.max_timeout_sec` of the trial | Truncates the budget, never raises it |
 | 5 | `verifier_timeout_multiplier`, else `timeout_multiplier` | Scales the truncated budget |
 
-The resolved budget lands in `<trial>/verifier/phases/<id>.json` as a `verifier-phase/1` record
-holding the budget, the derived deadline, the elapsed time, and the terminal status (`COMPLETED`,
-`TIMED_OUT`, `CANCELLED`, or `FAILED`). Nested phases, such as the per-profile phases a training
-run opens, can only shorten the deadline they inherit. A budget that resolves to zero or to a
+The resolved budget lands in `<trial>/verifier/phases/<id>.json` as a `verifier-phase/1` record,
+written once while the phase is still open and rewritten when it ends:
+
+| Field | Value |
+| --- | --- |
+| `schema` | `verifier-phase/1` |
+| `id` | One file per phase, so the concurrent phases of a run never overwrite each other |
+| `phase` | The phase name, such as `verifier`, `clean-artifact`, or `serve-teardown` |
+| `cleanup` | `true` for a teardown phase, which carries its own budget instead of inheriting a deadline that may already have passed |
+| `budget_sec` | The budget this phase asked for, `null` when it asked for none |
+| `started_at_unix` | Wall-clock start, for lining phases up against platform logs |
+| `deadline_at_unix` | The wall-clock deadline actually enforced, `null` when the phase is unbounded |
+| `effective_budget_sec` | What was left of the inherited deadline when the phase opened, so `0` once that deadline has passed |
+| `elapsed_sec` | Time spent in the phase |
+| `remaining_sec` | Budget left when the phase ended, `0` once the deadline has passed |
+| `overran_sec` | How far past the deadline the phase ended, `0` while it stayed inside it |
+| `status` | `COMPLETED`, `TIMED_OUT`, `CANCELLED`, or `FAILED` |
+| `error_type` and `error` | The exception class and text, present only when the phase did not complete |
+
+Nested phases, such as the per-profile phases a training run opens, can only shorten the deadline
+they inherit. `COMPLETED` says the body returned, not that it respected the budget: a deadline is
+enforced at the next point the phase waits, so work that neither waits nor yields runs to its end,
+and a child opened after the inherited deadline has passed runs with no budget at all. `overran_sec`
+is what separates those cases from a phase that finished early, because `remaining_sec` and
+`effective_budget_sec` are both clamped at zero and read the same either way; at most one of
+`remaining_sec` and `overran_sec` is ever non-zero. A budget that resolves to zero or to a
 non-finite number is refused before the phase is entered, and a step name the task contract does
 not declare is named in the error instead of surfacing as an iteration failure: both mean the
 contract and the trial configuration disagree, which is not something a verifier may guess past.

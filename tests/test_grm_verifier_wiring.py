@@ -256,12 +256,16 @@ class ReceiptDocumentationTest(_FunnelCase):
                 await verifier.verify()
         receipt = json.loads((verifier.trial_paths.verifier_dir / "infrastructure-error.json").read_text())
         section = self._section()
-        for field, value in receipt.items():
-            with self.subTest(field):
-                self.assertIn(f"`{field}`", section)
+        # A phase that ends on this failure carries the error fields too, so one record covers them all.
+        phase_record = self._phase_records(verifier)[0]
+        self.assertEqual(phase_record["status"], "FAILED")
+        for receipt_name, fields in ((receipt["schema"], receipt), (phase_record["schema"], phase_record)):
+            for field in fields:
+                with self.subTest(receipt=receipt_name, field=field):
+                    self.assertIn(f"`{field}`", section)
         self.assertIn(f"`{receipt['schema']}`", section)
         self.assertIn(f"`{receipt['status']}`", section)
-        self.assertIn(f"`{self._phase_records(verifier)[0]['schema']}`", section)
+        self.assertIn(f"`{phase_record['schema']}`", section)
         for status in self._status_literals(phase_budget) - {_IN_FLIGHT_STATUS}:
             with self.subTest(status):
                 self.assertIn(f"`{status}`", section)

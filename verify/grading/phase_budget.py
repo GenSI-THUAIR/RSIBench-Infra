@@ -56,7 +56,13 @@ async def phase(path: Path, name: str, seconds: float | None = None, *, cleanup:
                       error_type=type(exc).__name__, error=str(exc))
         raise
     finally:
-        record.update(elapsed_sec=time.monotonic() - started,
-                      remaining_sec=None if deadline is None else max(0, deadline - time.monotonic()))
+        # One clock reading, so elapsed, remaining, and overran all describe the same instant.
+        # The overrun is recorded because neither clamped field can express it: a phase that spends
+        # its deadline inside one synchronous call is never interrupted and still completes, and a
+        # child opened after an inherited deadline has passed reports an effective budget of zero.
+        ended = time.monotonic()
+        record.update(elapsed_sec=ended - started,
+                      remaining_sec=None if deadline is None else max(0, deadline - ended),
+                      overran_sec=None if deadline is None else max(0, ended - deadline))
         _deadline.reset(context)
         write()
