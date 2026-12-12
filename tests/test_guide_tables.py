@@ -12,7 +12,11 @@ kind: a label a route builds out of the branch it is running has to be rendered 
 and a budget has to be kept as something a table could state, so a deadline moved in the code shows
 up as a row that no longer describes the run. A label the opening function takes as a parameter is
 reported as one that module cannot name, because the receipt carries whatever a caller passed, and
-the calls reaching such a helper are what a guide is then held at.
+the calls reaching such a helper are what a guide is then held at. A guide that names a phase in a
+sentence instead of tabulating it is read the same way, so the phases of several modules are grouped
+by label - any route may be the one opening what such a sentence names - and only what the prose
+calls a phase is read out of a section. The flag that frees a phase from the deadline above it is
+read as the literal it is passed, since a value decided at run time would be read as both.
 
 What one phase sits inside is read the same way, by walking the calls an entry point makes: a route
 opens a phase around a call and the next one two functions deeper, so the chain a label hangs from
@@ -43,6 +47,7 @@ from tests.guide_tables import (
     dispatched_names,
     imported_names,
     nesting,
+    opened_phases,
     phases,
     raised_texts,
     reachable_rejections,
@@ -788,6 +793,72 @@ def test_a_call_is_found_whether_it_is_made_bare_or_through_a_holder(tmp_path):
     assert calls_to(module, "never_called") == ()
 
 
+def test_the_phases_of_several_modules_are_grouped_by_the_label_each_one_opens(tmp_path):
+    """A guide the whole verification tree shares names a phase of whichever route opens it, and one
+    label is opened by more than one of them, so the reading groups by label across modules. A phase
+    whose label its caller passes is left out: no reading of the module defining it can say what a
+    receipt of that phase carries."""
+    funnel = tmp_path / "funnel.py"
+    funnel.write_text(dedent("""
+        async def verify(self, paths, timeout):
+            async with phase(paths / "phases", "verifier", timeout):
+                await self.run()
+    """).lstrip())
+    route = written(tmp_path, """
+        async def run(self, paths, name):
+            async with phase(paths / "phases", "verifier"):
+                await self.collect()
+            async with phase(paths / "phases", "serve-teardown", 180, cleanup=True):
+                await self.stop()
+            async with phase(paths / "phases", name, 60):
+                await self.trusted()
+    """)
+
+    opened = opened_phases([str(funnel), route])
+
+    assert sorted(opened) == ["serve-teardown", "verifier"]
+    assert len(opened["verifier"]) == 2 and not any(found.cleanup for found in opened["verifier"])
+    assert [found.cleanup for found in opened["serve-teardown"]] == [True]
+
+
+def test_a_cleanup_flag_built_from_no_literal_is_refused(tmp_path):
+    """A cleanup phase is the one phase whose budget is the whole of what it has, so a flag decided
+    at run time would be read as a fresh budget on a path that inherits a deadline already spent."""
+    module = written(tmp_path, """
+        async def run(paths, teardown_only):
+            async with phase(paths / "phases", "serve-teardown", 180, cleanup=teardown_only):
+                await stop()
+    """)
+
+    with pytest.raises(AssertionError, match="cleanup flag built from no literal"):
+        phases(module)
+
+
+def test_a_phase_the_prose_calls_one_is_read_out_of_its_own_section(tmp_path):
+    """A guide names a phase in a sentence as well as in a table, and that sentence is the only place
+    the label appears, so it is read back out - but only where the prose calls it a phase, because
+    every other quoted token of such a section names a field, a status, or a file."""
+    guide = tmp_path / "guide.md"
+    guide.write_text(
+        "# Trusted evaluation\n\n## Receipts\n\n"
+        "The whole run is wrapped in one `verifier` phase, and a branch collects inside a\n"
+        "`<profile>-artifact` phase of its own. The record lands in `phases/<id>.json`, and its\n"
+        "`status` is `TIMED_OUT` once the deadline has passed.\n\n"
+        "## Elsewhere\n\nA `serve-teardown` phase runs after it.\n")
+
+    assert Guide(str(guide)).phase_names("Receipts") == frozenset({"verifier", "<profile>-artifact"})
+
+
+def test_a_section_that_names_no_phase_is_refused(tmp_path):
+    """A reading over an empty set passes whatever the section says, so a section that stopped naming
+    a phase would retire the binding instead of turning it red."""
+    guide = tmp_path / "guide.md"
+    guide.write_text("# Trusted evaluation\n\n## Receipts\n\nThe `status` field holds the verdict.\n")
+
+    with pytest.raises(AssertionError, match="names no phase"):
+        Guide(str(guide)).phase_names("Receipts")
+
+
 def test_a_phase_table_is_read_by_the_header_it_states(tmp_path):
     """A section documents more than one table, so the phases are read out of the one naming them
     and a budget is read as tokens: a count of seconds from the prose, a field from the quote."""
@@ -930,6 +1001,21 @@ def test_a_chain_under_a_label_the_module_cannot_name_is_refused(tmp_path):
 
     with pytest.raises(AssertionError, match="label its caller names"):
         nesting(module, "run_trusted")
+
+
+def test_a_phase_opened_with_the_cleanup_flag_set_false_still_inherits_its_deadline(tmp_path):
+    """Only a cleanup phase roots a chain of its own, so the flag is read as the value it is passed:
+    read as present-or-absent, this phase would be reported as bounded by nothing above it and the
+    600 seconds of its row as time it is really given."""
+    module = written(tmp_path, """
+        async def verify(paths, config):
+            async with phase(paths / "phases", "verifier", config.timeout_sec):
+                async with phase(paths / "phases", "clean-artifact", 600, cleanup=False):
+                    await collect()
+    """)
+
+    assert nesting(module, "verify").parents() == {"verifier": None, "clean-artifact": "verifier"}
+    assert not any(found.cleanup for found in phases(module))
 
 
 def test_a_phase_table_is_read_for_the_phase_each_row_is_nested_in(tmp_path):

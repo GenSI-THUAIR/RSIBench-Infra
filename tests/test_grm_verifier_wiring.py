@@ -1,6 +1,6 @@
 """Unit tests for the Modal-path wiring of the GRM verifier funnel: step budgets and infrastructure receipts.
 
-Eight properties are covered:
+Ten properties are covered:
   - the phase budget the funnel enforces equals the deadline Harbor itself derives for a step
     verifier, so `verifier/phases` records the real deadline instead of an optimistic copy; every
     Modal run is a step verifier, because schemas/run_config.py emits a single `optimize` step;
@@ -12,7 +12,11 @@ Eight properties are covered:
   - verify/README.md names every field and status those two receipts carry;
   - its field tables list exactly those fields and nothing else, read against the union over every
     way the work a receipt describes can end and against the statements that write the record;
-  - and the statuses a table lists are the ones a record ends on, never one it only opens with.
+  - the statuses a table lists are the ones a record ends on, never one it only opens with;
+  - every phase this guide names in a sentence is one some route really opens, and the trial-wide
+    phase the funnel itself opens is named, so a renamed phase cannot leave the prose stale;
+  - and the field holding that name lists literal labels a receipt can carry, recorded where the
+    guide sends an operator looking, with the teardown shape the `cleanup` field describes.
 
 Example: PYTHONPATH=. python -m unittest tests.test_grm_verifier_wiring
 """
@@ -53,19 +57,29 @@ from verify.grading import phase_budget  # noqa: E402
 from verify.grading.grm_verifier import GrmGradedVerifier, VerifyOutcome  # noqa: E402
 from verify.grading.service_liveness import ServiceExitedError, ServiceProbeError  # noqa: E402
 
-from tests.guide_tables import Guide, receipt  # noqa: E402
+from tests.guide_tables import Guide, opened_phases, phases, receipt  # noqa: E402
 
 _REPO = Path(__file__).resolve().parents[1]
 # The guide section this round's receipts are described in.
 _GUIDE_HEADING = "## Verifier phases and infrastructure receipts"
 _GUIDE = Guide("verify/README.md")
 _GUIDE_SECTION = _GUIDE_HEADING.removeprefix("## ")
+# The other section of this guide that names a phase, by the contract field budgeting it.
+_PREFLIGHT_SECTION = "Optional network preflight"
 # Written while a phase is open, so it is not one of the terminal statuses the guide lists.
 _IN_FLIGHT_STATUS = "RUNNING"
 
+# The funnel itself, which opens the one trial-wide phase every other phase of a run is nested in.
+_FUNNEL = "verify/grading/grm_verifier.py"
+# Every module of the verification tree. This guide covers the whole tree, so a phase it names in a
+# sentence may be opened by either route's verifier or by the funnel both of them extend.
+_ROUTE = tuple(sorted(str(path.relative_to(_REPO)) for path in (_REPO / "verify").rglob("*.py")))
+# Where the guide sends an operator for these records, as the call sites spell that directory.
+_PHASE_DIRECTORY = "self.trial_paths.verifier_dir / 'phases'"
+
 # The two receipts that section describes, each with the module whose statements write it.
 _PHASE_RECEIPT = ("verify/grading/phase_budget.py", "verifier-phase/1")
-_INFRA_RECEIPT = ("verify/grading/grm_verifier.py", "verifier-infrastructure-error/1")
+_INFRA_RECEIPT = (_FUNNEL, "verifier-infrastructure-error/1")
 # The label of the record read before its phase ended, which is the one shape that carries a status
 # no finished receipt can: what an operator reads while the trial is still running.
 _WHILE_OPEN = "still open"
@@ -390,6 +404,58 @@ class ReceiptDocumentationTest(_FunnelCase):
             with self.subTest(status):
                 self.assertIn(f"`{status}`", section)
         self.assertNotIn(f"`{_IN_FLIGHT_STATUS}`", section)
+
+
+class PhaseNameDocumentationTest(unittest.TestCase):
+    """The phase names this guide gives are what an operator matches a receipt against, and no table
+    of this guide tabulates them, so they are held against the calls that open them instead."""
+
+    def test_every_phase_the_guide_names_is_one_some_route_really_opens(self) -> None:
+        """A sentence naming a phase is the only place this guide states that label, so renaming the
+        phase leaves the sentence pointing at a receipt no trial has, with no row anywhere to go
+        stale. The whole verification tree is read, because this guide covers the whole tree: the
+        funnel opens the phase a run is wrapped in, each route's verifier opens its own.
+        """
+        opened = opened_phases(_ROUTE)
+        self.assertTrue(opened, "no module of the verification tree opens a phase any more")
+        named = _GUIDE.phase_names(_GUIDE_SECTION) | _GUIDE.phase_names(_PREFLIGHT_SECTION)
+        self.assertFalse(sorted(named - set(opened)),
+                         f"{_GUIDE.path} names a phase no module of the tree opens: "
+                         f"{sorted(named - set(opened))}")
+        # The phase every other one inherits its deadline from is the one this section exists to
+        # explain, so the section has to name it - and by the label the funnel really opens, read
+        # off that module rather than spelled out here.
+        wrapping = {found.label for found in phases(_FUNNEL)}
+        self.assertEqual(len(wrapping), 1,
+                         f"{_FUNNEL} must open the one trial-wide phase a nested budget is bounded by")
+        self.assertIn(wrapping.pop(), _GUIDE.phase_names(_GUIDE_SECTION),
+                      f"{_GUIDE.path} must name the phase the whole run is wrapped in")
+
+    def test_the_phase_field_lists_literal_labels_a_receipt_can_carry(self) -> None:
+        """The field holding the name is documented by example, so each example has to be a value a
+        receipt really carries: a family spelling such as `<profile>-driver` is how a guide
+        tabulates the phases a branch opens, not something an operator can match a record against.
+        The examples also have to cover the teardown shape, because the `cleanup` field below them
+        is explained in terms of it, and each has to be recorded where the section sends an operator
+        looking.
+        """
+        opened = opened_phases(_ROUTE)
+        listed = _GUIDE.field_tables(_GUIDE_SECTION)[_PHASE_RECEIPT[1]].stated["phase"]
+        self.assertGreater(len(listed), 1,
+                           f"{_GUIDE.path} documents the phase name by example, so it must give more "
+                           "than one")
+        stale = [name for name in listed if name not in opened]
+        self.assertFalse(stale, f"{_GUIDE.path} gives a phase name no module of the tree opens: {stale}")
+        families = [name for name in listed if "<" in name]
+        self.assertFalse(families,
+                         f"{_GUIDE.path} gives a family spelling as a value a receipt carries: {families}")
+        self.assertTrue(any(found.cleanup for name in listed for found in opened[name]),
+                        f"{_GUIDE.path} explains `cleanup` with a teardown phase, so the names beside "
+                        "it must include one")
+        recorded = {found.directory for name in listed for found in opened[name]}
+        self.assertEqual(recorded, {_PHASE_DIRECTORY},
+                         f"{_GUIDE.path} sends an operator to the trial's own phase directory, so every "
+                         f"name it gives must be recorded there: {sorted(recorded)}")
 
 
 if __name__ == "__main__":

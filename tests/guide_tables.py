@@ -32,6 +32,14 @@ each. A cleanup phase roots a chain of its own, as it does at run time, and a la
 two different chains is refused: its deadline would depend on who called it, and no row could state
 it.
 
+A guide that names a phase in a sentence instead of tabulating it is held against the same calls,
+because the sentence is about a label an operator reads off a receipt and a renamed phase leaves it
+stale with no row of any table to go red. Only what the prose calls a phase is read that way: a
+quoted token carries no claim by itself, and reading every token of a section as a label would hold
+a field name or a status to the phases a route opens. The phases of several modules are grouped by
+label for that reading, since a sentence of a guide the whole tree shares may name a phase of any
+route.
+
 Coverage is read by specificity rather than by bare containment, because a row quotes only the
 fixed part of a message: a short quote also matches the longer message of a different rejection,
 which would let the row covering it stand in for a rejection that has no row of its own. It is
@@ -65,6 +73,10 @@ SECONDS = re.compile(r"\b\d+\b")
 # - "the enclosing verifier phase" - while one naming a nesting quotes the label a receipt carries.
 NESTED_IN = re.compile(r"(?:nested in|the enclosing) (?:the )?`?([^`\s]+)`?(?: phase)?",
                        re.IGNORECASE)
+# How prose names a phase rather than tabulating it: the label quoted, followed by the word it is
+# being called. Only a token the sentence itself calls a phase is read, because every other quoted
+# token of such a section names a field, a status, or a file.
+NAMED_PHASE = re.compile(r"`([^`]+)` phase\b")
 
 
 # The annotations a function uses to promise a container of failure texts to its caller.
@@ -582,6 +594,10 @@ class Phase:
     operator can act on - a number of seconds, or the last name of the field the call passes - so a
     guide that names the contract field where the code reads it off a local block still answers for
     it, and an empty set is a phase that inherits the deadline of the one it is nested in.
+
+    A cleanup phase is recorded as one because its budget is the whole of what it has: it takes no
+    deadline from the phase it sits inside, which is what lets a teardown run after the deadline
+    above it has already passed.
     """
 
     label: str | None
@@ -589,6 +605,23 @@ class Phase:
     directory: str
     lineno: int
     opener: str
+    cleanup: bool = False
+
+
+def opens_cleanup(node: ast.Call) -> bool:
+    """Say whether one `phase(...)` call opens a cleanup phase, which takes no deadline from above.
+
+    The flag is read as the literal it is passed. Read as present-or-absent instead, a call handing
+    it a value decided at run time would be reported as a cleanup phase on both paths, and a guide
+    would state a fresh budget for a phase that may have inherited one already spent.
+    """
+    for keyword in node.keywords:
+        if keyword.arg != "cleanup":
+            continue
+        assert isinstance(keyword.value, ast.Constant) and isinstance(keyword.value.value, bool), (
+            f"a cleanup flag built from no literal: {ast.unparse(node)}")
+        return keyword.value.value
+    return False
 
 
 def taken_parameters(scope: ast.AST) -> frozenset[str]:
@@ -665,8 +698,26 @@ def phases(module: str) -> list[Phase]:
             ast.unparse(node.args[0]),
             node.lineno,
             getattr(scope, "name", ""),
+            opens_cleanup(node),
         ))
     return found
+
+
+def opened_phases(modules: Iterable[str]) -> dict[str, tuple[Phase, ...]]:
+    """Return the phases a set of modules opens, grouped by the label each receipt is recorded under.
+
+    A guide shared by the whole verification tree names a phase of whichever route writes it, so the
+    sentence naming one is held against every module rather than against any single route's own.
+    A phase opened under a label its caller passes is left out: no reading of the module defining it
+    can say what a receipt of it carries, and the guide of each route already holds the call sites
+    of such a helper to a row of their own.
+    """
+    found: dict[str, list[Phase]] = {}
+    for module in modules:
+        for opened in phases(module):
+            if opened.label is not None:
+                found.setdefault(opened.label, []).append(opened)
+    return {label: tuple(group) for label, group in found.items()}
 
 
 def calls_to(module: str, name: str) -> tuple[int, ...]:
@@ -761,7 +812,7 @@ def steps(scope: ast.AST) -> list[Step]:
                 assert label is not None, (
                     f"line {opener.lineno}: a phase under a label its caller names has no chain this "
                     "reading could state")
-                cleanup = any(word.arg == "cleanup" for word in opener.keywords)
+                cleanup = opens_cleanup(opener)
                 found.append(Step(label, None, () if cleanup else inner, cleanup or under,
                                   opener.lineno))
                 inner, under = ((label,), True) if cleanup else (inner + (label,), under)
@@ -972,6 +1023,21 @@ class Guide:
                     f"{self.path}: '{title}' gives {label} two rows of its own")
                 found[label] = stated_budget(row[1])
         assert found, f"{self.path} must keep a phase table under '{title}'"
+        return found
+
+    def phase_names(self, title: str) -> frozenset[str]:
+        """Return the phase labels the prose of one section names, quoted and called a phase.
+
+        A guide explaining what a receipt holds names phases in sentences as well as in tables - the
+        one phase a whole run is wrapped in, the phase a contract field budgets - and such a sentence
+        goes stale silently when a label is renamed, because no row states it. What the sentence
+        calls a phase is what it is held to, because reading every quoted token of a section as a
+        label would hold a field name or a status to the phases a route opens. A section that names
+        none is refused rather than read as satisfied, which is what a reading of an empty set would
+        be.
+        """
+        found = frozenset(NAMED_PHASE.findall(self.section(title)))
+        assert found, f"{self.path}: '{title}' names no phase for this reading to hold"
         return found
 
     def phase_nesting(self, title: str) -> dict[str, str | None]:
