@@ -6,10 +6,10 @@ the real environment fails. A double that drifts from any of those turns a check
 into a check of the double, so each property is read from production here.
 
 * `publish_benchmark` has to publish every artifact `InferVerifier._collect_clean_benchmark`
-  downloads for every run, under the names `verify/inference/clean_benchmark.py` writes beside each
-  other, and its two copies of the gate must pass the scoring-time reconciliation - a double whose
-  copies disagreed, or that answered both paths with one document, would make that reconciliation
-  unobservable;
+  downloads for a run of the gate kind it stands for, under the names
+  `verify/inference/clean_benchmark.py` writes beside each other, and its two copies of the gate
+  must pass the scoring-time reconciliation - a double whose copies disagreed, or that answered
+  both paths with one document, would make that reconciliation unobservable;
 * an artifact nobody published has to fail the way the real transport fails on one. The expected
   error is not asserted as a literal: `MLPlatformEnvironment.download_file` is driven against a
   staging exec that cannot read the path, and what it raises is what the double must raise;
@@ -17,21 +17,22 @@ into a check of the double, so each property is read from production here.
   That is the single direction where a `FileNotFoundError` belongs, and a check that confuses it
   with an absent remote artifact would pass against a verifier that mishandles either.
 
-The two artifact scans the fixtures read the route through are held here as well, because this is
-where a collection can be driven. `tests.test_verifier_artifacts.unconditional_artifacts` sees only
-a direct `download_file` call inside the collection step, so a required fetch delegated to a helper
-would shrink the set both this double and the Harbor result fixture are measured against without
-failing either. A passing collection is therefore driven against the double, and every artifact it
-asked for has to be named by that scan or by the optional one.
+The artifact scans the fixtures read the route through are held here as well, because this is where
+a collection can be driven. `tests/collection_artifacts.py` reads the route's own source, so a
+fetch it cannot see would shrink the set both this double and the Harbor result fixture are
+measured against without failing either: a run is therefore driven for every gate kind that
+collects an artifact of its own, and what it asked for has to be exactly what the scans name for
+that kind - no more, so a stale name cannot sit in the obligation a fixture carries, and no less,
+so a new fetch cannot arrive unaccounted for.
 """
 from __future__ import annotations
 
 import ast
 import asyncio
-import inspect
+import functools
 import json
 import logging
-import textwrap
+from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -40,15 +41,25 @@ import pytest
 from harbor.environments.base import ExecResult
 
 from harbor_envs.abstract_mlplat.mlplatform_base import MLPlatformEnvironment
-from tests.test_verifier_artifacts import unconditional_artifacts
+from tests.collection_artifacts import gate_kinds, optional_artifacts, required_artifacts
+from tests.verifier_artifacts import video_cases
 from tests.verifier_pod import Call, VerifierPod, absent, raising, remote_path
-from verify.inference.infer_verifier import InferVerifier, _published_gate_matches
+from verify.inference.infer_verifier import GATE_KINDS, InferVerifier, _published_gate_matches
 
 ROOT = Path(__file__).resolve().parents[1]
 DRIVER = ROOT / 'verify/inference/clean_benchmark.py'
 GATE = {'accuracy': 1.0, 'passed': True, 'count': 8}
 SUMMARY = {'gate': GATE, 'performance': {'output_throughput': 420.0}}
-PLAIN_CONFIG = SimpleNamespace(gate_kind='gsm8k-openai-chat', collect_video_outputs=False)
+# The contract of a video-only task, as `tasks/infer-wan2p2ti2v-5b` declares it: a case list the
+# driver publishes one file and one evidence record for. A video task that declares no mode - the
+# shape `tasks/infer-minimaxh3-64b` carries - publishes a single file and no per-case manifest.
+CASE_IDS = ['case-1', 'case-2']
+VIDEO_CASES = video_cases(CASE_IDS)
+VIDEO_ONLY = {'video_benchmark': {'mode': 'video-only', 'case_ids': CASE_IDS}}
+SINGLE_FILE = {'video_benchmark': {}}
+VIDEO_SUMMARY = {'gate': {'accuracy': 1.0, 'passed': True, 'mode': 'video-only',
+                          'cases': VIDEO_CASES},
+                 'performance': {'output_throughput': 6.6}}
 
 
 async def instant_sleep(delay, result=None):
@@ -69,25 +80,75 @@ def driver_artifacts() -> set[str]:
             and isinstance(node.right, ast.Constant) and isinstance(node.right.value, str)}
 
 
-def optional_artifacts() -> list[str]:
-    """Name the artifacts the collection step only logs the absence of, for a plain gate kind."""
-    tree = ast.parse(textwrap.dedent(inspect.getsource(InferVerifier._collect_clean_benchmark)))
-    for node in ast.walk(tree):
-        if (isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name)
-                and node.targets[0].id == 'optional_names'):
-            return [element.value for element in node.value.elts]
-    return []
+@dataclass(frozen=True)
+class Scenario:
+    """One scored run as the collection step meets it: a gate kind, and the contract that reached it.
+
+    A run is driven for each gate kind that collects an artifact of its own, because the artifacts
+    of one kind are invisible on the route of another. Where a kind collects a different set in
+    each of its modes - a video task returns either a per-case manifest or a single file - both
+    modes are driven, and `withheld` names what the other one records, so the run is measured
+    against the artifacts its own contract selects rather than against the union of the two.
+    """
+
+    label: str
+    gate_kind: str
+    summary: dict
+    raw_cfg: dict = field(default_factory=dict)
+    media: bool = False
+    withheld: frozenset[str] = frozenset()
+
+    @property
+    def config(self) -> SimpleNamespace:
+        """Return the verifier config this run is scored under."""
+        return SimpleNamespace(gate_kind=self.gate_kind, collect_video_outputs=self.media)
+
+    def optional(self) -> list[str]:
+        """Name the artifacts this run attempts and only logs the absence of, in fetch order."""
+        return [name for name in optional_artifacts(self.gate_kind) if name not in self.withheld]
+
+    def expected(self) -> set[str]:
+        """Name every artifact this run asks for, read from the scans and its own contract."""
+        names = (required_artifacts(self.gate_kind) | set(self.optional())) - self.withheld
+        if self.media:
+            # One file per declared case, under a remote path built from the case ID: a fetch no
+            # source scan can name, which is why `tests/test_clean_artifact_budget.py` prices that
+            # transfer and drives it.
+            names |= {PurePosixPath(case['file']).name for case in VIDEO_CASES}
+        return names
 
 
-def collect(root: Path, pod: VerifierPod, logged: list[str]):
-    """Drive one plain-gate collection against *pod*, recording the artifacts it reports missing."""
+PLAIN = Scenario('plain', 'gsm8k-openai-chat', SUMMARY)
+VIDEO_ONLY_RUN = Scenario('video-only', 'video-reference', VIDEO_SUMMARY, raw_cfg=VIDEO_ONLY,
+                          withheld=frozenset({'video-output.mp4'}))
+SCENARIOS = (
+    PLAIN,
+    VIDEO_ONLY_RUN,
+    Scenario('video-only with media', 'video-reference', VIDEO_SUMMARY, raw_cfg=VIDEO_ONLY,
+             media=True, withheld=frozenset({'video-output.mp4'})),
+    Scenario('single video file', 'video-reference', SUMMARY, raw_cfg=SINGLE_FILE,
+             withheld=frozenset({'video-evidence.json'})),
+    Scenario('action reference', 'action-reference', SUMMARY),
+    Scenario('realtime video', 'realtime-video-reference', SUMMARY),
+    Scenario('speech WER', 'tts-c1-wer', SUMMARY),
+)
+
+
+def collect(root: Path, pod: VerifierPod, logged: list[str], scenario: Scenario = PLAIN):
+    """Drive one collection of *scenario* against *pod*, recording what it reports missing."""
     verifier = SimpleNamespace(
         environment=pod,
         trial_paths=SimpleNamespace(verifier_dir=root),
         logger=SimpleNamespace(info=lambda *args: logged.append(args[-1])),
     )
+    # The manifest of a video-only run is fetched by a method of the verifier, so the real one is
+    # bound to the stand-in: an artifact the step collects through a helper has to reach the pod
+    # here, the way the scan follows it in the source.
+    verifier._download_video_evidence = functools.partial(
+        InferVerifier._download_video_evidence, verifier)
+    root.mkdir(parents=True, exist_ok=True)
     return asyncio.run(
-        InferVerifier._collect_clean_benchmark(verifier, 0, {}, PLAIN_CONFIG)
+        InferVerifier._collect_clean_benchmark(verifier, 0, scenario.raw_cfg, scenario.config)
     )
 
 
@@ -104,12 +165,24 @@ def served(pod: VerifierPod, remote: str, root: Path) -> bytes:
     return local.read_bytes()
 
 
-def test_a_published_benchmark_carries_every_artifact_the_route_downloads_for_every_run():
-    required = unconditional_artifacts()
+def test_a_published_benchmark_carries_every_artifact_a_run_of_its_kind_records():
+    required = required_artifacts()
     assert required, 'the collection step downloads no fixed artifact name; the scan is stale'
     pod = VerifierPod()
     pod.publish_benchmark(SUMMARY)
     assert pod.published() == required
+    # A gate kind that records evidence of its own publishes it from the same call, derived from
+    # the summary the way its driver derives it, so a check driving such a run has nothing left to
+    # assemble beside the route it stands for.
+    video = VerifierPod()
+    video.publish_benchmark(VIDEO_SUMMARY)
+    assert video.published() == required_artifacts('video-reference')
+    assert video.published() == required | {'video-evidence.json'}
+    # Media is published per declared case, as a run that returns its files asks for those too.
+    media = VerifierPod()
+    media.publish_benchmark(VIDEO_SUMMARY, media=True)
+    assert media.published() == video.published() | {
+        PurePosixPath(case['file']).name for case in VIDEO_CASES}
 
 
 def test_a_published_benchmark_uses_the_names_the_trusted_driver_writes():
@@ -219,7 +292,7 @@ def test_a_missing_local_upload_source_is_refused_the_way_the_environment_refuse
 
 
 def test_each_absent_optional_artifact_is_logged_while_the_run_still_collects(tmp_path):
-    optional = optional_artifacts()
+    optional = PLAIN.optional()
     assert optional, 'the collection step names no optional artifact; the scan is stale'
     logged: list[str] = []
     pod = VerifierPod()
@@ -234,25 +307,41 @@ def test_each_absent_optional_artifact_is_logged_while_the_run_still_collects(tm
                              '/logs/verifier/benchmark-summary.json']
 
 
-def test_the_two_scans_account_for_every_artifact_a_passing_run_asks_for(tmp_path):
+@pytest.mark.parametrize('scenario', SCENARIOS, ids=lambda scenario: scenario.label)
+def test_a_run_of_each_gate_kind_asks_for_exactly_what_the_scans_name_for_it(scenario, tmp_path):
     logged: list[str] = []
     pod = VerifierPod()
-    pod.publish_benchmark(SUMMARY)
+    pod.publish_benchmark(scenario.summary, media=scenario.media)
 
-    assert collect(tmp_path, pod, logged) == SUMMARY
+    assert collect(tmp_path, pod, logged, scenario) == scenario.summary
 
-    # The required scan reads direct `download_file` calls out of the collection step, so a fetch
-    # delegated to a helper is invisible to it - and to the two fixture checks that measure a
-    # published set against it. Holding the run that actually happened against both scans is what
-    # keeps that gap closed: an artifact neither scan names is a download the fixtures were never
-    # asked to carry, whether it arrived as a new required fetch or as a required one moved behind
-    # a helper. Either way it belongs in the collection step as a direct download, or in the
-    # optional list whose absence is only logged.
-    unaccounted = requested(pod) - unconditional_artifacts() - set(optional_artifacts())
-    assert unaccounted == set(), f'neither scan names {sorted(unaccounted)}'
-    # And the required scan names nothing the run does not ask for, so a stale name cannot sit in
-    # the set a fixture is obliged to publish.
-    assert unconditional_artifacts() <= requested(pod)
+    # The scans read the route's source; this is the run that actually happened. An artifact they
+    # do not name is a download the fixtures were never asked to carry - a new fetch, or one moved
+    # behind a helper - and a name they hold that no run asks for is a stale obligation on every
+    # fixture. Either direction is a drift between the route and what stands in for it.
+    assert requested(pod) == scenario.expected()
+    # Each optional artifact is attempted in the order the route lists it, and its absence noted;
+    # none of them voids the run, which returned its summary above.
+    assert logged == scenario.optional()
+
+
+def test_a_run_is_driven_for_every_gate_kind_the_route_collects_an_artifact_for(tmp_path):
+    kinds = gate_kinds()
+    assert set(kinds) <= set(GATE_KINDS), 'the scan read a kind no verifier config can declare'
+    # A gate kind the scans name but no scenario drives is the gap this table exists to close: its
+    # artifacts would be read out of the source and never asked of the double, so a renamed or
+    # withdrawn one would fail nothing. A new kind therefore belongs in `SCENARIOS`.
+    driven: dict[str, set[str]] = {}
+    for index, scenario in enumerate(SCENARIOS):
+        pod = VerifierPod()
+        pod.publish_benchmark(scenario.summary, media=scenario.media)
+        collect(tmp_path / str(index), pod, [], scenario)
+        driven.setdefault(scenario.gate_kind, set()).update(requested(pod))
+    assert set(kinds) <= set(driven), f'no run is driven for {sorted(set(kinds) - set(driven))}'
+    for kind in kinds:
+        named = required_artifacts(kind) | set(optional_artifacts(kind))
+        missing = named - driven[kind]
+        assert missing == set(), f'no driven run of {kind} asks for {sorted(missing)}'
 
 
 def test_a_withheld_mandatory_artifact_is_not_absorbed_as_an_optional_one(tmp_path):
@@ -260,7 +349,16 @@ def test_a_withheld_mandatory_artifact_is_not_absorbed_as_an_optional_one(tmp_pa
     pod = VerifierPod()
     pod.publish_benchmark(SUMMARY, gate_result=None)
     with pytest.raises(RuntimeError, match='No such file or directory'):
-        collect(tmp_path, pod, logged)
+        collect(tmp_path / 'plain', pod, logged)
+    assert logged == []
+    # An artifact only one gate kind records is required just as firmly: the manifest of a
+    # video-only run is fetched through a helper, and its absence raises there rather than being
+    # logged like an optional one. A route that lost it would void every run of that kind.
+    assert 'video-evidence.json' in required_artifacts('video-reference')
+    withheld = VerifierPod()
+    withheld.publish_benchmark(VIDEO_SUMMARY, evidence=None)
+    with pytest.raises(RuntimeError, match='No such file or directory'):
+        collect(tmp_path / 'video-only', withheld, logged, VIDEO_ONLY_RUN)
     assert logged == []
 
 

@@ -28,7 +28,6 @@ Everything runs offline against doubles: no pod, platform, service, or model is 
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import json
 import math
 import tempfile
@@ -37,6 +36,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
+from tests.verifier_artifacts import video_cases
 from tests.verifier_pod import VerifierPod
 from verify.inference import infer_verifier
 from verify.inference.infer_verifier import (
@@ -197,20 +197,13 @@ class PricedTransferTest(unittest.IsolatedAsyncioTestCase):
         against a transfer that does not happen."""
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            media = {case_id: f"video-{case_id}".encode() for case_id in CASE_IDS}
-            cases = [
-                {
-                    "id": case_id,
-                    "file": f"video-outputs/{case_id}.mp4",
-                    "sha256": hashlib.sha256(payload).hexdigest(),
-                }
-                for case_id, payload in media.items()
-            ]
+            # One call publishes what a media-collecting video-only driver leaves on the pod: the
+            # summary, the gate copy, the manifest derived from its cases, and one file per case.
+            cases = video_cases(CASE_IDS)
             pod = VerifierPod()
-            pod.publish_benchmark({"gate": {"accuracy": 1.0, "passed": True, "cases": cases}})
-            pod.publish("video-evidence.json", {"cases": cases})
-            for case_id, payload in media.items():
-                pod.publish(f"video-outputs/{case_id}.mp4", payload)
+            pod.publish_benchmark(
+                {"gate": {"accuracy": 1.0, "passed": True, "cases": cases}}, media=True
+            )
             verifier = SimpleNamespace(
                 environment=pod,
                 trial_paths=SimpleNamespace(verifier_dir=root),

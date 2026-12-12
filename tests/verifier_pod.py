@@ -11,14 +11,17 @@ decide what such a double may do:
   every gate kind, and the verifier refuses a run whose two copies disagree. A double that answers
   every path with one document makes that reconciliation unobservable, so artifacts are served by
   remote path here, and `publish_benchmark` derives the gate copy through the same rule the
-  result fixture uses, `tests.verifier_artifacts.gate_document`;
+  result fixture uses, `tests.verifier_artifacts.gate_document`. A gate kind recording evidence of
+  its own - the per-case manifest of a video-only run, which the verifier reconciles against the
+  gate as well - is derived the same way, so one call publishes everything a run of that kind
+  collects and no check has to assemble that set beside the route it stands for;
 * an artifact that is not there is not a `FileNotFoundError`. The transport stages a download with
   `gzip -c`, retries the failing exec, and surfaces the `RuntimeError` that `retry_async` raises
   once the attempts are spent; the environment reserves `FileNotFoundError` for a missing local
   source on upload. An optional artifact whose absence the verifier only logs therefore has to be
   absent in that way - see `absent`.
 
-Only the derivation rule is shared with `tests/verifier_artifacts.py`, which writes the result
+Only the derivation rules are shared with `tests/verifier_artifacts.py`, which writes the result
 directory a finished run leaves behind on the host. The two doubles stay separate on purpose: a
 check of this transport programs failures - a log tail that cannot be fetched, an artifact that was
 never published, a shell that exits without printing - and a written result has no way to express
@@ -32,11 +35,11 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
-from typing import Any
+from typing import Any, cast
 
 from harbor.environments.base import ExecResult
 
-from tests.verifier_artifacts import DERIVED, gate_document
+from tests.verifier_artifacts import DERIVED, gate_document, media_payload, video_evidence
 from verify.delivery.patch_eval import REMOTE_VERIFIER_DIR
 
 
@@ -109,17 +112,29 @@ class VerifierPod:
             payload if isinstance(payload, bytes) else json.dumps(payload).encode()
         )
 
-    def publish_benchmark(self, summary: object, *, gate_result: object = DERIVED) -> None:
-        """Publish the two artifacts a benchmark driver writes beside each other.
+    def publish_benchmark(self, summary: object, *, gate_result: object = DERIVED,
+                          evidence: object = DERIVED, media: bool = False) -> None:
+        """Publish what a benchmark driver of one gate kind writes beside its summary.
 
         The gate copy is derived from *summary* the way the driver derives it, so the two copies
-        agree unless a check names the edit it wants with `gate_result=`.
+        agree unless a check names the edit it wants with `gate_result=`. A summary carrying the
+        per-case records of a video-only run also publishes the manifest derived from them, which
+        is the evidence that gate kind records on every scored run; `media=True` publishes the file
+        each case stands for as well, as a run that returns its media asks for those too. Any
+        other gate kind publishes the two documents alone, because that is all its driver writes.
         """
         gate = gate_document(summary, gate_result)
         if summary is not None:
             self.publish("benchmark-summary.json", summary)
         if gate is not None:
             self.publish("gate-result.json", gate)
+        manifest = video_evidence(summary, evidence)
+        if manifest is None:
+            return
+        self.publish("video-evidence.json", manifest)
+        if media:
+            for case in cast(Any, manifest)["cases"]:
+                self.publish(case["file"], media_payload(case["id"]))
 
     def commands(self, needle: str) -> list[Call]:
         return [call for call in self.calls if needle in call.command]

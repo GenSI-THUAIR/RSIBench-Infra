@@ -3,27 +3,26 @@
 `tests/verifier_artifacts.py` writes the documents a recorded run leaves behind, and every check
 that audits a result reads them back. A fixture publishing fewer documents than its route does
 would quietly turn a reconciliation of `scripts/analysis/audit_sol.py` into a skip, so what the
-routes write is read from the routes themselves here: the artifacts
-`InferVerifier._collect_clean_benchmark` downloads for every run are scanned out of its own
-source, the two gate copies of a Harbor set are compared with the scoring-time reconciliation,
+routes write is read from the routes themselves here: the artifacts a collection step downloads
+for every run are named by the scan of `tests/collection_artifacts.py`, which reads them out of
+that step's own source, the two gate copies of a Harbor set are compared with the scoring-time
+reconciliation,
 and a standalone set is written by the evaluator's own `_write_outputs`, so the numeric filter of
 `reward.json` and the keys recorded beside the rewards are production's. Both sets are then
 audited, and their gate reconciliations must report corroboration rather than a skip.
 """
 from __future__ import annotations
 
-import ast
-import inspect
 import json
 import math
-import textwrap
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 
 from scripts.analysis import audit_sol
+from tests.collection_artifacts import required_artifacts
 from tests.test_audit_sol import LITE_TASK, complete_score_run, details, failures, statuses
 from tests.verifier_artifacts import (ASSET_RECEIPT, harbor_documents, write_harbor_trial,
                                       write_standalone_output)
-from verify.inference.infer_verifier import InferVerifier, _published_gate_matches
+from verify.inference.infer_verifier import _published_gate_matches
 
 ROOT = Path(__file__).resolve().parents[1]
 # The two reconciliations that need more than one published copy of a gate document to run.
@@ -36,39 +35,8 @@ def score_run(tmp_path: Path) -> tuple[dict, dict, dict, dict]:
     return scoring, rewards, summary, runtime
 
 
-def unconditional_artifacts() -> set[str]:
-    """Name the verifier artifacts the collection step downloads for every scored run.
-
-    Read from the source of `_collect_clean_benchmark` rather than listed here: a download inside
-    a `try` block is an optional artifact whose absence is only logged, and anything outside one
-    is an artifact the route always records, so a result fixture has to carry it. An artifact that
-    becomes required therefore fails the check below until the Harbor set publishes it too.
-
-    Only a direct `download_file` call carrying a literal remote path is visible to this scan, so
-    the route keeps to the convention `tests/README.md` records: an artifact every scored run
-    records is fetched that way, in that function. A required fetch delegated to a helper - the way
-    the failure branch archives the whole driver log - would leave this set, and the fixtures held
-    against it, silently smaller than the route. That is not left to the convention alone:
-    `tests/test_verifier_pod.py` drives one passing collection and refuses any download this scan
-    and the optional-artifact scan beside it do not account for.
-    """
-    tree = ast.parse(textwrap.dedent(inspect.getsource(InferVerifier._collect_clean_benchmark)))
-    optional = {node for guard in ast.walk(tree) if isinstance(guard, ast.Try)
-                for node in ast.walk(guard)}
-    names = set()
-    for node in ast.walk(tree):
-        if node in optional or not isinstance(node, ast.Call):
-            continue
-        if not (isinstance(node.func, ast.Attribute) and node.func.attr == 'download_file'):
-            continue
-        for argument in node.args[:1]:
-            if isinstance(argument, ast.Constant) and isinstance(argument.value, str):
-                names.add(PurePosixPath(argument.value).name)
-    return names
-
-
 def test_a_harbor_trial_records_every_artifact_the_route_downloads_for_every_run(tmp_path):
-    required = unconditional_artifacts()
+    required = required_artifacts()
     assert required, 'the collection step downloads no fixed artifact name; the scan is stale'
     recorded = set(harbor_documents(*score_run(tmp_path)))
     assert required <= recorded, f'the Harbor fixture records none of {sorted(required - recorded)}'

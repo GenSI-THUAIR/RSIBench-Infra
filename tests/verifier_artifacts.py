@@ -17,13 +17,20 @@ Both sets are built here, through the production writer wherever the route has o
 fixture asserts a shape neither route produces. A check that needs an incomplete or edited set
 names the copy it changes: `gate_result=None` records a result whose gate document was not kept,
 and `published=` records a benchmark summary differing from the copy embedded beside it.
+
+A gate kind that publishes evidence of its own is derived the same way. A video-only driver writes
+`video-evidence.json` from the case records it also puts in the gate, so `video_evidence` reads
+that manifest off the summary, and `video_cases` builds the records from the bytes `media_payload`
+stands in for - the digest a case declares is the one the collection step recomputes.
 `tests/test_verifier_artifacts.py` holds this module against those write points.
 
 This module declares no checks of its own; it is imported by the suites that audit a result.
 """
 from __future__ import annotations
 
+import hashlib
 import json
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -52,6 +59,38 @@ def gate_document(summary: object, gate_result: object = DERIVED) -> object:
     if gate_result is not DERIVED:
         return gate_result
     return summary.get('gate') if isinstance(summary, dict) else None
+
+
+def media_payload(case_id: str) -> bytes:
+    """Return the bytes a video driver generated for one case."""
+    return f'generated video for {case_id}\n'.encode()
+
+
+def video_cases(case_ids: Sequence[str]) -> list[dict[str, Any]]:
+    """Return the per-case records a video-only driver publishes for *case_ids*.
+
+    A record carries the digest of the file it stands for, which the collection step recomputes
+    over the bytes it downloaded, so the digest is taken over `media_payload` rather than written
+    here: a case whose digest named other bytes is a run the verifier rejects.
+    """
+    return [{'id': case_id, 'file': f'video-outputs/{case_id}.mp4',
+             'sha256': hashlib.sha256(media_payload(case_id)).hexdigest()}
+            for case_id in case_ids]
+
+
+def video_evidence(summary: object, evidence: object = DERIVED) -> object:
+    """Return the per-case manifest published beside one video-only benchmark summary.
+
+    `verify/video/video_eval.py` writes `video-evidence.json` from the same case records it puts
+    in the gate, and the collection step refuses a run whose gate and manifest list different
+    cases, so the derived copy is the gate's own case list. A gate carrying none - any other gate
+    kind, or a video run that never reached its cases - publishes no manifest either.
+    """
+    if evidence is not DERIVED:
+        return evidence
+    gate = gate_document(summary)
+    cases = gate.get('cases') if isinstance(gate, dict) else None
+    return None if cases is None else {'cases': cases}
 
 
 def harbor_documents(scoring: dict, rewards: dict, summary: object, runtime: dict | None, *,
