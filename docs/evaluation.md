@@ -127,9 +127,9 @@ stays the verdict.
 | `Ray isolation timed out before complete pod attestation` | `verify/delivery/patch_eval.py` | Ray membership never covered every pod and its GPUs inside the readiness budget, so the cluster could not be attested as this trial's own |
 | `Trusted bundle extraction/hash check failed:` | `verify/delivery/patch_eval.py` | The trusted evaluator bundle did not extract inside the job with matching SHA-256 digests. No workload starts until the scoring code is the code this repository shipped |
 | `Service port ownership check failed` | `verify/delivery/patch_eval.py` | The process listening on the service port is not this trial's launch tree, or ownership could not be verified. A foreign listener would be measured instead of the submission |
-| `service_failed rc=` | `verify/grading/service_liveness.py` | A rank's launch process exited while readiness or a driver was still running. The message names the rank, its pod, the exit code, and its log tail, and the watch records `service-failure/1` evidence beside the trial |
-| `status unconfirmed:` | `verify/grading/service_liveness.py` | The liveness probe answered with something other than a rank state. Unlike a confirmed exit this is unconfirmed, so a running driver keeps a bounded grace window to surface its own failure first |
-| `probe failed:` | `verify/grading/service_liveness.py` | The probe could not reach the pod on any attempt. That is infrastructure evidence rather than a candidate defect; repeat the trial |
+| `service_failed rc=` | `verify/grading/service_liveness.py` | A rank's launch process exited while readiness or a driver was still running. The message names the rank, the pod it was probed on, the exit code, and its log tail, and the watch records `service-failure/1` evidence beside the trial. A tail that could not be fetched is noted in its place and never replaces the exit code |
+| `status unconfirmed:` | `verify/grading/service_liveness.py` | The liveness probe answered with something other than a rank state. The quoted detail is whichever stream the probe wrote, else its exit code. Unlike a confirmed exit this is unconfirmed, so a running driver keeps a bounded grace window to surface its own failure first |
+| `probe failed:` | `verify/grading/service_liveness.py` | The probe could not reach the named pod on any attempt. That is infrastructure evidence rather than a candidate defect; repeat the trial |
 | `Ray status topology mismatch` | `verify/grading/service_liveness.py` | The per-rank Ray probe answered for a different number of ranks than the task declares. A multi-node service counts as deployed only once every rank is attested |
 | `service_identity check failed (` | `verify/inference/infer_verifier.py` | The service answered the declared `service_identity.endpoint_path` with values other than the expected ones, or did not answer it. The observed and expected maps are in `service-identity.json` |
 | `Benchmark job engine base commit mismatch:` | `verify/inference/infer_verifier.py` | The Benchmark job's engine checkout is not the pinned base commit. It hosts the trusted measurement, so it has to stay unpatched |
@@ -148,6 +148,7 @@ stays the verdict.
 | `<log tail unavailable` | `verify/delivery/patch_eval.py` | The exit code quoted beside this note is the verdict; only the log tail explaining it could not be fetched, because the pod was already gone or the exec channel timed out. Triage the exit code |
 | `<no log output>` | `verify/delivery/patch_eval.py` | The driver's log was fetched and was empty. A failing driver that printed nothing usually died before its first write; check the launch command in the trial's `runtime.json` |
 | `, no output` | `verify/delivery/patch_eval.py` | `rc=<n>, no output`: the failing remote command wrote to neither stream, so its exit code is quoted where its output would be |
+| `default pod` | `verify/delivery/patch_eval.py` | The rank named this way was probed on the job's only pod, which a single-node topology addresses without naming. No pod is called that; a multi-node message names the pod itself |
 
 ## Inside the Serve or Benchmark job
 

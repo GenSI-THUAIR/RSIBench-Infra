@@ -17,6 +17,8 @@ from collections.abc import Awaitable, Callable, Sequence
 from pathlib import Path
 from typing import TypeVar
 
+from verify.delivery.patch_eval import exec_detail, pod_label
+
 T = TypeVar("T")
 
 
@@ -56,7 +58,13 @@ async def check_ray_launches(environment, python: str, count: int) -> None:
 
 
 async def check_launches(environment, pods: Sequence[str | None], *, label: str) -> None:
-    """Check controller rc/PID state; a single probe failure never fabricates a service exit."""
+    """Check controller rc/PID state; a single probe failure never fabricates a service exit.
+
+    Both routes drive this check, so each rejection names the rank, the pod it was probed on
+    through the shared `pod_label` - a single-node topology probes the job's only pod without
+    naming it - and, for a probe that answered without printing, the exit code `exec_detail`
+    quotes where the output belongs.
+    """
     if not pods or len(set(pods)) != len(pods):
         raise ValueError(f"Invalid service topology: {pods}")
     for rank, pod in enumerate(pods):
@@ -71,10 +79,12 @@ async def check_launches(environment, pods: Sequence[str | None], *, label: str)
             async with asyncio.timeout(30):
                 probe = await environment.exec(command, cwd="/tmp", timeout_sec=30, pod_name=pod)
         except (OSError, RuntimeError, TimeoutError, subprocess.SubprocessError) as exc:
-            raise ServiceProbeError(f"{label} rank-{rank} ({pod}) probe failed: {exc}") from exc
+            raise ServiceProbeError(
+                f"{label} rank-{rank} ({pod_label(pod)}) probe failed: {exc}") from exc
         marker = (probe.stdout or "").strip()
         if probe.return_code != 0 or not (marker in {"RUNNING", "DEAD"} or re.fullmatch(r"-?\d+", marker)):
-            raise ServiceProbeError(f"{label} rank-{rank} ({pod}) status unconfirmed: {probe.stderr or marker}")
+            raise ServiceProbeError(
+                f"{label} rank-{rank} ({pod_label(pod)}) status unconfirmed: {exec_detail(probe)}")
         # Legacy launch contracts allow daemonized rc=0; endpoint ownership is verified separately.
         if marker in {"RUNNING", "0"}:
             continue
@@ -85,7 +95,8 @@ async def check_launches(environment, pods: Sequence[str | None], *, label: str)
             detail = tail.stdout or tail.stderr or detail
         except (OSError, RuntimeError, TimeoutError, subprocess.SubprocessError) as exc:
             detail = f"log retrieval failed: {exc}"
-        raise ServiceExitedError(f"{label} rank-{rank} ({pod}) service_failed rc={marker}: {detail}")
+        raise ServiceExitedError(
+            f"{label} rank-{rank} ({pod_label(pod)}) service_failed rc={marker}: {detail}")
 
 
 async def run_with_service_watch(

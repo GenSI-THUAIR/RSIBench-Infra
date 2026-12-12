@@ -690,6 +690,18 @@ def exec_detail(result: Any) -> str:
     return detail or f"rc={result.return_code}, no output"
 
 
+def pod_label(pod: str | None) -> str:
+    """Name the pod a per-pod command was sent to, so the message stays routable.
+
+    Every per-pod command carries the optional ``pod_name`` of `PatchEnvironment.exec`, and a
+    single-node topology leaves it unset so the platform runs the command on the job's only pod.
+    Interpolating that target directly would leave an operator with the literal word ``None``
+    where a pod name belongs. Both routes name their pods through this one helper, so a rank
+    reported by the shared liveness check reads the same as one reported by a verifier.
+    """
+    return pod or "default pod"
+
+
 def load_json_artifact(path: Path) -> Mapping[str, object]:
     """Load a JSON object artifact produced by a trusted script; fail loudly on non-object JSON."""
     value = json.loads(path.read_text())

@@ -78,6 +78,7 @@ from verify.delivery.patch_eval import (
     assert_port_owned,
     exec_detail,
     failure_log_tail,
+    pod_label,
     run_detached,
     start_patched_service,
     submission_artifact,
@@ -197,16 +198,6 @@ async def _serve_log_tail(serve_environment: MLPlatformEnvironment) -> str:
     """
     log = PurePosixPath(SERVE_LOG_PATH)
     return await failure_log_tail(serve_environment, log.stem, str(log.parent))
-
-
-def _pod_label(pod: str | None) -> str:
-    """Name the pod a per-pod command was sent to, so the message stays routable.
-
-    A single-node topology selects no pod: `_per_pod_targets` returns ``[None]`` and the platform
-    runs the command on the job's default pod. Interpolating that target directly would leave an
-    operator with the literal word ``None`` where a pod name belongs.
-    """
-    return pod or "default pod"
 
 
 @dataclass(frozen=True)
@@ -727,13 +718,13 @@ class InferVerifier(GrmGradedVerifier):
                 marker == "RUNNING" or marker.lstrip("-").isdigit()
             ):
                 raise RuntimeError(
-                    f"Unable to confirm per-pod rank-{rank} ({_pod_label(pod)}) launch state: "
+                    f"Unable to confirm per-pod rank-{rank} ({pod_label(pod)}) launch state: "
                     f"{exec_detail(probe)}"
                 )
             # Allow launch.sh to daemonize and exit 0, matching the default path.
             if marker != "RUNNING" and int(marker) != 0:
                 raise DeploymentFailed(
-                    f"Patched per-pod rank-{rank} ({_pod_label(pod)}) exited (rc={marker}); "
+                    f"Patched per-pod rank-{rank} ({pod_label(pod)}) exited (rc={marker}); "
                     f"no relaunch; see serve-rank-{rank}.tail.log / oci-layer-rank-{rank}.json"
                 )
 
@@ -1356,7 +1347,7 @@ class InferVerifier(GrmGradedVerifier):
                     (root / name).write_text(result.stdout or "")
                 except Exception as exc:  # noqa: BLE001 - best-effort per-file collection
                     self.logger.warning(
-                        "Failed to collect %s from %s: %s", name, _pod_label(pod), exc
+                        "Failed to collect %s from %s: %s", name, pod_label(pod), exc
                     )
 
     @override
