@@ -43,6 +43,14 @@ def unconditional_artifacts() -> set[str]:
     a `try` block is an optional artifact whose absence is only logged, and anything outside one
     is an artifact the route always records, so a result fixture has to carry it. An artifact that
     becomes required therefore fails the check below until the Harbor set publishes it too.
+
+    Only a direct `download_file` call carrying a literal remote path is visible to this scan, so
+    the route keeps to the convention `tests/README.md` records: an artifact every scored run
+    records is fetched that way, in that function. A required fetch delegated to a helper - the way
+    the failure branch archives the whole driver log - would leave this set, and the fixtures held
+    against it, silently smaller than the route. That is not left to the convention alone:
+    `tests/test_verifier_pod.py` drives one passing collection and refuses any download this scan
+    and the optional-artifact scan beside it do not account for.
     """
     tree = ast.parse(textwrap.dedent(inspect.getsource(InferVerifier._collect_clean_benchmark)))
     optional = {node for guard in ast.walk(tree) if isinstance(guard, ast.Try)

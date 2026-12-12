@@ -96,6 +96,14 @@ import below except PyAV.
 - Workload identity, model precision, calibrated thresholds, and baseline denominators are asserted,
   not relaxed. A check that needs a cheaper workload builds its own fixture instead of weakening a
   task contract.
+- An artifact every scored run records is downloaded by a direct `environment.download_file(...)`
+  call with a literal remote path, inside `InferVerifier._collect_clean_benchmark`. Both the result
+  fixture and the pod double are measured against the required-artifact scan
+  `tests/test_verifier_artifacts.py` reads out of that function, and that scan cannot see a fetch
+  delegated to a helper — as the failure branch archiving the whole driver log is. A required fetch
+  moved behind a helper would therefore shrink what those fixtures must publish instead of failing
+  them, so `tests/test_verifier_pod.py` drives one passing collection and refuses any download
+  neither that scan nor the optional-artifact scan beside it accounts for.
 - A check that must keep a TCP port to itself either holds the socket for as long as it needs the
   port, or reserves one outside the window `/proc/sys/net/ipv4/ip_local_port_range` names. A port
   read back from a `bind(0)` that was then closed is not reserved: on a busy host the kernel hands

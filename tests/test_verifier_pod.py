@@ -16,6 +16,13 @@ into a check of the double, so each property is read from production here.
 * a local upload source that does not exist has to be refused the way `upload_file` refuses one.
   That is the single direction where a `FileNotFoundError` belongs, and a check that confuses it
   with an absent remote artifact would pass against a verifier that mishandles either.
+
+The two artifact scans the fixtures read the route through are held here as well, because this is
+where a collection can be driven. `tests.test_verifier_artifacts.unconditional_artifacts` sees only
+a direct `download_file` call inside the collection step, so a required fetch delegated to a helper
+would shrink the set both this double and the Harbor result fixture are measured against without
+failing either. A passing collection is therefore driven against the double, and every artifact it
+asked for has to be named by that scan or by the optional one.
 """
 from __future__ import annotations
 
@@ -82,6 +89,12 @@ def collect(root: Path, pod: VerifierPod, logged: list[str]):
     return asyncio.run(
         InferVerifier._collect_clean_benchmark(verifier, 0, {}, PLAIN_CONFIG)
     )
+
+
+def requested(pod: VerifierPod) -> set[str]:
+    """Name every artifact a driven collection asked *pod* for, on either download contract."""
+    return {PurePosixPath(remote).name
+            for remote in (*pod.downloads, *pod.completed_downloads)}
 
 
 def served(pod: VerifierPod, remote: str, root: Path) -> bytes:
@@ -219,6 +232,27 @@ def test_each_absent_optional_artifact_is_logged_while_the_run_still_collects(tm
     assert pod.downloads == ['/logs/verifier/gate-result.json',
                              *[remote_path(name) for name in optional],
                              '/logs/verifier/benchmark-summary.json']
+
+
+def test_the_two_scans_account_for_every_artifact_a_passing_run_asks_for(tmp_path):
+    logged: list[str] = []
+    pod = VerifierPod()
+    pod.publish_benchmark(SUMMARY)
+
+    assert collect(tmp_path, pod, logged) == SUMMARY
+
+    # The required scan reads direct `download_file` calls out of the collection step, so a fetch
+    # delegated to a helper is invisible to it - and to the two fixture checks that measure a
+    # published set against it. Holding the run that actually happened against both scans is what
+    # keeps that gap closed: an artifact neither scan names is a download the fixtures were never
+    # asked to carry, whether it arrived as a new required fetch or as a required one moved behind
+    # a helper. Either way it belongs in the collection step as a direct download, or in the
+    # optional list whose absence is only logged.
+    unaccounted = requested(pod) - unconditional_artifacts() - set(optional_artifacts())
+    assert unaccounted == set(), f'neither scan names {sorted(unaccounted)}'
+    # And the required scan names nothing the run does not ask for, so a stale name cannot sit in
+    # the set a fixture is obliged to publish.
+    assert unconditional_artifacts() <= requested(pod)
 
 
 def test_a_withheld_mandatory_artifact_is_not_absorbed_as_an_optional_one(tmp_path):
