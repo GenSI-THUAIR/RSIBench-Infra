@@ -289,6 +289,10 @@ def test_a_rejection_is_credited_to_the_row_that_names_it_most_specifically(tmp_
         "service_failed rc=": (") service_failed rc=",),
     }
     assert found.unnamed == () and found.conflated() == {} and found.shadowed() == ()
+    # Each quote is a stem of the message it was credited with: the row covering two branches is
+    # the only one standing for the single text they share, so none of them names a piece built
+    # for a rejection documented by another row.
+    assert found.ambiguous() == {}
 
 
 def test_a_row_left_standing_for_two_spellings_is_reported_as_conflated(tmp_path):
@@ -317,6 +321,33 @@ def test_a_shared_module_is_read_only_through_the_rejections_one_route_reaches(t
         "service_failed rc=": (") service_failed rc=",),
     }
     assert found.unnamed == () and found.conflated() == {} and found.shadowed() == ()
+    assert found.ambiguous() == {}
+
+
+def test_a_row_quoting_a_piece_every_branch_builds_is_reported_as_ambiguous(tmp_path):
+    """What specificity alone cannot catch: cut the `probe failed:` quote down to the rank label
+    and the row is still the most specific claimant of the probe failure, because the longer rows
+    take the other two - so it is neither conflated nor shadowed, and the text it quotes is still
+    in the module. An operator holding either of those other messages reads the rank label in it
+    and is sent to a fix written for the probe, which is why the quote is read against the texts of
+    the rejections the row does not stand for."""
+    found = coverage(["rank-", "service_failed rc="],
+                     reachable_rejections(written(tmp_path, TWO_PROBES), ["check_launches"]))
+
+    assert found.conflated() == {} and found.shadowed() == () and found.unnamed == ()
+    assert found.ambiguous() == {"rank-": ("infer rank-",)}
+
+
+def test_a_row_covering_two_branches_over_a_joiner_is_reported_as_ambiguous(tmp_path):
+    """The same reading where the degenerate quote wins more than one rejection: a row quoting the
+    joiner between the rank and the pod is credited with both exited branches, which spell it the
+    same way, so conflation stays silent too. The piece is reported because the probe failure
+    documented by its own row builds it as well."""
+    found = coverage(["probe failed:", "Ray status probe failed:", "("],
+                     rejections(written(tmp_path, TWO_PROBES)))
+
+    assert found.named["("] == (" (",) and found.conflated() == {}
+    assert found.ambiguous() == {"(": (" (",)}
 
 
 def test_a_route_reaches_the_helpers_its_entry_points_call_and_no_others(tmp_path):

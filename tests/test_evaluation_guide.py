@@ -16,8 +16,10 @@ reaches - the same module serves the training route, which documents the rest in
 Both of those modules are read by specificity, because a row quotes only the fixed part of a
 message: `probe failed:` is a piece of `Ray status probe failed:`, which a different branch raises
 about a different probe. Each rejection is therefore credited to the row that names it most
-specifically, and the result is held both ways - no row may be left standing for two rejections
-that spell their message differently, and no row may be left standing for none.
+specifically, and the result is held three ways - no row may be left standing for two rejections
+that spell their message differently, no row may be left standing for none, and no row may quote a
+piece that rejections it does not stand for build as well, which would leave it holding its own by
+elimination and reachable from every other message of the module.
 
 One row is held against more than its own text. The note a silent process leaves cannot be
 explained by the log it did not write, so its row names what that process was handed instead: the
@@ -252,6 +254,23 @@ def test_every_row_of_a_completely_covered_module_explains_a_rejection_of_its_ow
             f"docs/evaluation.md rows {list(stale)} quote {module} but name no rejection a more "
             "specific row does not already name; drop the row, or quote the message of the "
             "rejection it was meant to explain"
+        )
+
+
+def test_every_row_of_a_completely_covered_module_quotes_a_piece_only_its_rejection_builds():
+    """What the two readings above cannot see, because both rest on the attribution rather than on
+    the quote: a row cut down to a piece every branch of the module builds - the rank label, the
+    joiner before the pod - keeps the rejection no longer row claimed, so it is neither conflated
+    nor shadowed, and the text is still raised by the module the row names. It explains nothing
+    though: an operator holding one of the other messages finds that same piece in it and is sent
+    to this fix. A quote has to be a stem of the message it stands for, which two branches raising
+    one text share and no third rejection builds."""
+    for module, found in completely_covered().items():
+        ambiguous = found.ambiguous()
+        assert not ambiguous, (
+            f"docs/evaluation.md rows {sorted(ambiguous)} quote pieces of {module} that rejections "
+            f"they do not stand for build as well ({ambiguous}); quote the stem of the message "
+            "each row explains, so a different failure cannot be read through this fix"
         )
 
 

@@ -14,6 +14,8 @@ patched service, and poll the detached drivers. The shared pair is read on the s
 reaches - the names its verifier imports, and whatever those call. A shared module read whole would
 owe this guide rows for failures only the inference route can produce, and would credit a row
 quoting the fixed part of a message with the longer message of a branch this route never runs.
+Each quote is also read against the texts of the whole module, so a row cut down to a piece every
+branch builds is reported rather than credited with whichever rejection no longer row claimed.
 """
 from __future__ import annotations
 
@@ -358,6 +360,24 @@ def test_every_row_of_a_completely_covered_module_explains_a_rejection_of_its_ow
             f"docs/training.md rows {list(stale)} quote {module} but name no rejection a more "
             "specific row does not already name; drop the row, or quote the message of the "
             "rejection it was meant to explain"
+        )
+
+
+def test_every_row_of_a_completely_covered_module_quotes_a_piece_only_its_rejection_builds():
+    """The reading neither check above can make, because both rest on the attribution rather than
+    on the quote: a row shortened to a piece every branch of the module builds - the rank label a
+    liveness message leads with, the joiner before the pod - still keeps whichever rejection no
+    longer row claimed, so it is neither conflated nor shadowed, and the piece is still raised by
+    the module the row names. It explains none of them in particular, though: an operator reading
+    one of the other messages finds that same piece in it and is sent to this fix. A quote has to
+    be a stem of the message it stands for, which two branches raising one text share and no third
+    rejection builds."""
+    for module, found in completely_covered().items():
+        ambiguous = found.ambiguous()
+        assert not ambiguous, (
+            f"docs/training.md rows {sorted(ambiguous)} quote pieces of {module} that rejections "
+            f"they do not stand for build as well ({ambiguous}); quote the stem of the message "
+            "each row explains, so a different failure cannot be read through this fix"
         )
 
 

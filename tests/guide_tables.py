@@ -13,6 +13,9 @@ fixed part of a message: a short quote also matches the longer message of a diff
 which would let the row covering it stand in for a rejection that has no row of its own. It is
 also read per route rather than per module, because a helper both routes share rejects more than
 either one can run: the rejections a guide owes rows for are the ones its own verifier reaches.
+Specificity decides which row a rejection belongs to, not whether the quote says anything, so the
+quote is held against the texts of the whole module as well: a piece several branches build names
+the rejection it was credited with only because longer rows claimed the rest.
 """
 from __future__ import annotations
 
@@ -196,20 +199,33 @@ class Coverage:
     """How the rows of one failure table divide the rejections of one module between them.
 
     A row is credited with the texts of every rejection it names more specifically than any other
-    row of the same table, which leaves two readings. A row credited with more than one spelling of
-    a message stands for failures that are written differently, so the fix it states can explain at
-    most one of them and the rest have no row of their own - the hole a short quote opens, because
-    `probe failed:` is a piece of `Ray status probe failed:`, a transport failure of another branch.
-    A row credited with nothing is one a more specific row already explains, unless it quotes a
-    note the module hands back rather than a rejection of its own.
+    row of the same table, which leaves three readings. A row credited with more than one spelling
+    of a message stands for failures that are written differently, so the fix it states can explain
+    at most one of them and the rest have no row of their own - the hole a short quote opens,
+    because `probe failed:` is a piece of `Ray status probe failed:`, a transport failure of another
+    branch. A row credited with nothing is one a more specific row already explains, unless it
+    quotes a note the module hands back rather than a rejection of its own.
+
+    The third reading holds the quote itself. A row credited with a piece that rejections it does
+    not stand for build as well names none of them in particular: it was left with its rejection by
+    elimination, because longer rows claimed the others, and an operator who meets one of those
+    other failures reads the piece in the message in front of them and a fix written for a
+    different branch. Shortening a quote that far - from the stem of one message down to the rank
+    label or the joiner every branch of the module shares - keeps it neither conflated nor
+    shadowed, which is why the quote is read against the texts of the whole module and not only
+    against the rejection it won.
 
     Two branches raising one text are a different matter: they spell the message the same way, so
     an operator reads one failure and one fix, and the single row covering both is credited with
-    that one spelling.
+    that one spelling, which no rejection outside the two builds.
     """
 
     named: dict[str, tuple[str, ...]]
     unnamed: tuple[Rejection, ...]
+    # Every rejection the reading was measured over, and which row each one was credited to, so a
+    # quote can be read back against the texts of the rejections it does not stand for.
+    read: tuple[Rejection, ...] = ()
+    credited: tuple[tuple[str, Rejection], ...] = ()
 
     def conflated(self) -> dict[str, tuple[str, ...]]:
         """Return the rows credited with more than one spelling of a message."""
@@ -219,6 +235,22 @@ class Coverage:
         """Return the rows credited with no rejection, in the order the table lists them."""
         return tuple(message for message, texts in self.named.items() if not texts)
 
+    def ambiguous(self) -> dict[str, tuple[str, ...]]:
+        """Return the rows credited with a piece other rejections of the module build too.
+
+        Each one maps to the pieces that row names which a rejection credited elsewhere also
+        builds. Rejections that spell a text the same way count as one for this reading, so the row
+        that legitimately covers two branches raising a single message is not reported.
+        """
+        found: dict[str, tuple[str, ...]] = {}
+        for message, texts in self.named.items():
+            own = [rejection for row, rejection in self.credited if row == message]
+            shared = tuple(dict.fromkeys(text for rejection in self.read if rejection not in own
+                                         for text in rejection.texts if text in texts))
+            if shared:
+                found[message] = shared
+        return found
+
 
 def coverage(messages: Iterable[str], found: Iterable[Rejection]) -> Coverage:
     """Credit every rejection to the row of one table that names it most specifically.
@@ -226,11 +258,17 @@ def coverage(messages: Iterable[str], found: Iterable[Rejection]) -> Coverage:
     A rejection that builds no text of its own is a re-raise of a message built elsewhere, so no
     row can quote it and it is credited to none. A rejection assembled entirely out of joiners has
     no fixed stem a row could quote either, and is reported as named by nobody.
+
+    The attribution is kept alongside the spellings, because a row is read against the rejections
+    it was not credited with as well: a quote short enough to be a piece of several of them names
+    its own by elimination rather than by the message an operator is holding.
     """
     quoted = list(dict.fromkeys(messages))
+    read = list(found)
     named: dict[str, list[str]] = {message: [] for message in quoted}
     unnamed: list[Rejection] = []
-    for rejection in found:
+    credited: list[tuple[str, Rejection]] = []
+    for rejection in read:
         if not any(rejection.texts):
             continue
         matched = {message: rejection.matched_texts(message) for message in quoted}
@@ -242,8 +280,9 @@ def coverage(messages: Iterable[str], found: Iterable[Rejection]) -> Coverage:
         # row a table happens to list first.
         best = max(claimed, key=lambda message: (len(message), message))
         named[best].extend(matched[best])
+        credited.append((best, rejection))
     return Coverage({message: tuple(dict.fromkeys(texts)) for message, texts in named.items()},
-                    tuple(unnamed))
+                    tuple(unnamed), tuple(read), tuple(credited))
 
 
 def unexplained(module: str, found: Coverage) -> tuple[str, ...]:
