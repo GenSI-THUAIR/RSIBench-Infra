@@ -10,7 +10,9 @@ own sections.
 
 Coverage is read by specificity rather than by bare containment, because a row quotes only the
 fixed part of a message: a short quote also matches the longer message of a different rejection,
-which would let the row covering it stand in for a rejection that has no row of its own.
+which would let the row covering it stand in for a rejection that has no row of its own. It is
+also read per route rather than per module, because a helper both routes share rejects more than
+either one can run: the rejections a guide owes rows for are the ones its own verifier reaches.
 """
 from __future__ import annotations
 
@@ -284,6 +286,31 @@ def reached(module: str, entry_points: Iterable[str]) -> dict[str, ast.AST]:
             if called in defined and called not in found:
                 pending.append(called)
     return found
+
+
+def imported_names(importer: str, module: str) -> set[str]:
+    """Return the names one module imports from another, which is how a route enters it.
+
+    A route reaches a shared helper through the verifier it runs, so the names that verifier
+    imports absolutely are the entry points its own guide owes coverage for. A name reached by a
+    relative import is not one of them: this reading identifies a module by the repository path a
+    guide row names, and a relative import does not say which module that is.
+    """
+    dotted = module.removesuffix(".py").replace("/", ".")
+    return {alias.name for node in ast.walk(parsed(importer))
+            if isinstance(node, ast.ImportFrom) and node.module == dotted and not node.level
+            for alias in node.names}
+
+
+def reachable_rejections(module: str, entry_points: Iterable[str]) -> list[Rejection]:
+    """Return the rejections of one module that one route's entry points can reach.
+
+    This is what `coverage` is measured over for a shared module: read per module instead, a guide
+    would owe rows for failures its route cannot produce, and a row quoting the fixed part of a
+    message would be credited with the longer message of a branch only the other route runs.
+    """
+    return [rejection for node in reached(module, entry_points).values()
+            for rejection in rejections_in(node)]
 
 
 def raised_texts(module: str) -> list[str]:

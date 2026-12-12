@@ -6,6 +6,13 @@ table are reworded in the code, a failure moves between being raised and being r
 guide following, and a new rejection reaches an operator with no row at all. Each is checked here
 against the real compiler, the real contracts, and the real modules, so the guide cannot describe a
 route the repository no longer has.
+
+Two modules are held in the last direction as well, because this table covers them completely: the
+RL performance contract, whose every rejection has a row, and the liveness check both routes drive,
+which is read on the subset this route reaches - the names its verifier imports, and whatever those
+call. A shared module read whole would owe this guide rows for failures only the inference route
+can produce, and would credit a row quoting the fixed part of a message with the longer message of
+a branch this route never runs.
 """
 from __future__ import annotations
 
@@ -23,16 +30,22 @@ from tests.guide_tables import (
     Coverage,
     Guide,
     coverage,
+    imported_names,
     raised_texts,
+    reachable_rejections,
     rejections,
     returned_texts,
     unexplained,
 )
+from verify.grading import service_liveness
 from verify.training.train_verifier import _build_rewards
 
 GUIDE = Guide("docs/training.md")
 VERIFIER = "verify/training/train_verifier.py"
 RL_CONTRACT = "verify/training/rl/rl_performance_contract.py"
+# The liveness check both routes drive. This guide owns the rows for the rejections this route's
+# verifier can reach in it; docs/evaluation.md owns the rest.
+LIVENESS = "verify/grading/service_liveness.py"
 TASKS = ("train-mimo-7b-sft-fp8", "train-qwen3-4b-longctxgrpo")
 YAML_FENCE = re.compile(r"^```yaml\n(.*?)^```", re.DOTALL | re.MULTILINE)
 BACKTICKED = re.compile(r"`([^`]+)`")
@@ -175,6 +188,49 @@ def rl_coverage() -> Coverage:
                      if module == RL_CONTRACT], rejections(RL_CONTRACT))
 
 
+def watched_service_exceptions() -> tuple[str, ...]:
+    """Return the exceptions the shared liveness check raises about the service it is watching.
+
+    They are the classes that module defines: each one is a failure of a run an operator triages
+    from the trial, and every other rejection it builds is an invariant about the call it was
+    handed, which no row of a route guide can act on. docs/evaluation.md holds that split itself -
+    it names both sides and fails on a third kind - because both routes drive this check.
+    """
+    return tuple(name for name, kind in vars(service_liveness).items()
+                 if isinstance(kind, type) and issubclass(kind, Exception)
+                 and kind.__module__ == service_liveness.__name__)
+
+
+def liveness_rows() -> list[str]:
+    """Return the messages the troubleshooting table credits the shared liveness check with."""
+    return [message for message, module in GUIDE.failure_rows("Troubleshooting")
+            if module == LIVENESS]
+
+
+def liveness_coverage() -> Coverage:
+    """Return how those rows divide the liveness rejections this route can reach.
+
+    This route enters the check through the two names its verifier imports: the per-pod probe of
+    every rank's launch state, and the watch it runs a driver under. The namespace probe that asks
+    all ranks at once is the inference route's, and docs/evaluation.md documents its rejections -
+    read per module instead, this table's `probe failed:` row would also be credited with the
+    transport failure of a probe no training branch ever starts, so the row written for that probe
+    could be deleted with nothing here to notice.
+    """
+    watched = watched_service_exceptions()
+    assert watched, f"{LIVENESS} must keep an exception of its own for a watched service"
+    entry_points = imported_names(VERIFIER, LIVENESS)
+    assert entry_points, f"{VERIFIER} must drive {LIVENESS} for this guide to own any of its rows"
+    return coverage(liveness_rows(),
+                    [rejection for rejection in reachable_rejections(LIVENESS, entry_points)
+                     if rejection.exception in watched])
+
+
+def completely_covered() -> dict[str, Coverage]:
+    """Return the attribution of each module whose table coverage this guide holds completely."""
+    return {RL_CONTRACT: rl_coverage(), LIVENESS: liveness_coverage()}
+
+
 def test_the_troubleshooting_table_names_every_rejection_of_the_rl_contract():
     """The other direction of the same binding: a row cannot outlive its message, and a message
     cannot stay undocumented either. Held for this one module because its table coverage is
@@ -189,26 +245,49 @@ def test_the_troubleshooting_table_names_every_rejection_of_the_rl_contract():
     )
 
 
-def test_no_rl_contract_row_stands_for_a_rejection_another_row_explains():
+def test_the_troubleshooting_table_names_every_liveness_rejection_this_route_can_reach():
+    """The same direction for the check both routes drive, scoped to what this route runs: every
+    service failure a training branch can be abandoned over is infrastructure evidence an operator
+    has to place, and a new one beside them would otherwise end a branch with nothing in this guide
+    to read it by. The branches this route never calls are the inference route's, and
+    docs/evaluation.md tabulates those."""
+    found = liveness_coverage()
+    assert found.named, f"docs/training.md must keep the rejections of {LIVENESS} in its table"
+    assert not found.unnamed, (
+        f"{LIVENESS} rejects a watched service with "
+        f"{[rejection.texts for rejection in found.unnamed]} where this route can reach it, but no "
+        "troubleshooting row of docs/training.md quotes it; document the rejection, or raise it "
+        f"from a branch {VERIFIER} does not reach"
+    )
+
+
+def test_no_row_of_a_completely_covered_module_stands_for_a_second_rejection():
     """The same attribution read row by row. A row quotes the fixed part of a message, so a short
     quote also reaches the longer message of another rejection; coverage held by bare containment
     would then let one row answer for two failures, and deleting the more specific row would leave
     its rejection explained by a fix written for something else. A row may stand for several
-    rejections only while they spell the message the same way, and a row standing for none is one
-    a more specific row already covers."""
-    found = rl_coverage()
-    conflated = found.conflated()
-    assert not conflated, (
-        f"docs/training.md rows {sorted(conflated)} each cover rejections of {RL_CONTRACT} that "
-        f"spell their message differently ({conflated}); quote a longer piece of each message so "
-        "every rejection has the row whose fix explains it"
-    )
-    stale = unexplained(RL_CONTRACT, found)
-    assert not stale, (
-        f"docs/training.md rows {list(stale)} quote {RL_CONTRACT} but name no rejection a more "
-        "specific row does not already name; drop the row, or quote the message of the rejection "
-        "it was meant to explain"
-    )
+    rejections only while they spell the message the same way."""
+    for module, found in completely_covered().items():
+        conflated = found.conflated()
+        assert not conflated, (
+            f"docs/training.md rows {sorted(conflated)} each cover rejections of {module} that "
+            f"spell their message differently ({conflated}); quote a longer piece of each message "
+            "so every rejection has the row whose fix explains it"
+        )
+
+
+def test_every_row_of_a_completely_covered_module_explains_a_rejection_of_its_own():
+    """The other reading that attribution leaves: a row no rejection is credited to is one a more
+    specific row already explains, so an operator meeting the failure reads two fixes and at least
+    one of them is stale - unless the row quotes a note the module hands a caller to raise. For the
+    shared check it is also how a row promising only what this route cannot reach is caught."""
+    for module, found in completely_covered().items():
+        stale = unexplained(module, found)
+        assert not stale, (
+            f"docs/training.md rows {list(stale)} quote {module} but name no rejection a more "
+            "specific row does not already name; drop the row, or quote the message of the "
+            "rejection it was meant to explain"
+        )
 
 
 def test_the_two_failure_tables_never_claim_the_same_text():

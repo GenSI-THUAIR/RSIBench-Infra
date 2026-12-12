@@ -287,6 +287,11 @@ Each message below is raised before or during a run by the module named next to 
 performance branch records instead of raising is in
 [Performance contract failures](#performance-contract-failures).
 
+Two of these modules also serve the inference route, and the rows below cover the branches a
+training run reaches in them. A failure of a branch only the inference verifier starts - the Ray
+namespace probe that asks every rank at once, for one - is tabulated in
+[evaluation.md](evaluation.md#troubleshooting) instead.
+
 | Message | Raised by | Cause and fix |
 | --- | --- | --- |
 | `Training requires an explicit environment provider import_path` | `schemas/training_run.py` | `environment.import_path` is missing or is not a `module:attribute` pair. There is no default provider for this route |

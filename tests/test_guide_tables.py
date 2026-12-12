@@ -22,7 +22,9 @@ import pytest
 
 from tests.guide_tables import (
     coverage,
+    imported_names,
     raised_texts,
+    reachable_rejections,
     rejections,
     returned_texts,
     unexplained,
@@ -300,6 +302,58 @@ def test_a_row_left_standing_for_two_spellings_is_reported_as_conflated(tmp_path
         "probe failed:": (") probe failed: ", "Ray status probe failed: "),
     }
     assert found.unnamed == ()
+
+
+def test_a_shared_module_is_read_only_through_the_rejections_one_route_reaches(tmp_path):
+    """The same two probes read per route rather than per module, which is how a guide documenting
+    only the per-pod probe keeps a table of two rows: its `probe failed:` row is credited with one
+    spelling, instead of standing in for the transport failure of a probe its route never starts
+    and being reported as conflated for a branch documented in the other route's guide."""
+    found = coverage(["probe failed:", "service_failed rc="],
+                     reachable_rejections(written(tmp_path, TWO_PROBES), ["check_launches"]))
+
+    assert found.named == {
+        "probe failed:": (") probe failed: ",),
+        "service_failed rc=": (") service_failed rc=",),
+    }
+    assert found.unnamed == () and found.conflated() == {} and found.shadowed() == ()
+
+
+def test_a_route_reaches_the_helpers_its_entry_points_call_and_no_others(tmp_path):
+    """What a route can produce is what the names it imports reach: the tail reader one probe
+    delegates to is read on that route, while the branch beside it stays the other route's."""
+    module = written(tmp_path, """
+        def tail_or_note(tail):
+            if tail is None:
+                raise ProbeError("log tail unavailable")
+            return tail
+
+        def check_launches(pod, tail):
+            raise ExitedError(f"({pod}) service_failed rc=1: {tail_or_note(tail)}")
+
+        def check_ray_launches(rows):
+            raise ProbeError("Ray status missing")
+    """)
+
+    assert {rejection.texts for rejection in reachable_rejections(module, ["check_launches"])} == {
+        ("log tail unavailable",),
+        ("(", ") service_failed rc=1: "),
+    }
+
+
+def test_only_the_names_a_verifier_imports_absolutely_are_read_as_entry_points(tmp_path):
+    """A route enters a shared module through the names its verifier imports from the repository
+    path a guide row names. A module imported whole hands over no entry point, and a relative
+    import does not say which module it reached, so neither one scopes a table's coverage."""
+    importer = written(tmp_path, """
+        from verify.grading.service_liveness import check_launches, run_with_service_watch
+        from verify.grading import service_liveness
+        from ..verify.grading.service_liveness import check_ray_launches
+    """)
+
+    assert imported_names(importer, "verify/grading/service_liveness.py") == {
+        "check_launches", "run_with_service_watch",
+    }
 
 
 def test_a_row_a_more_specific_row_already_covers_is_reported_as_stale(tmp_path):

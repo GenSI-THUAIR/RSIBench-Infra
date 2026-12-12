@@ -37,11 +37,11 @@ from tests.guide_tables import (
     Guide,
     Rejection,
     coverage,
+    imported_names,
     parsed,
     raised_texts,
-    reached,
+    reachable_rejections,
     rejections,
-    rejections_in,
     returned_texts,
     stated_name,
     unexplained,
@@ -197,15 +197,6 @@ def test_the_host_table_leaves_out_what_the_liveness_check_rejects_about_its_own
         )
 
 
-def delivery_entry_points() -> set[str]:
-    """Return the names the host verifier imports from the delivery helpers."""
-    imported = DELIVERY.removesuffix(".py").replace("/", ".")
-    tree = ast.parse((ROOT / VERIFIER).read_text())
-    return {alias.name for node in ast.walk(tree)
-            if isinstance(node, ast.ImportFrom) and node.module == imported
-            for alias in node.names}
-
-
 def delivery_rows() -> list[str]:
     """Return the messages the host table credits the delivery helpers with raising."""
     return [message for message, module in GUIDE.failure_rows(HOST) if module == DELIVERY]
@@ -213,8 +204,9 @@ def delivery_rows() -> list[str]:
 
 def host_delivery_rejections() -> list[Rejection]:
     """Return the rejections of the delivery helpers this route can actually reach."""
-    return [rejection for node in reached(DELIVERY, delivery_entry_points()).values()
-            for rejection in rejections_in(node)]
+    entry_points = imported_names(VERIFIER, DELIVERY)
+    assert entry_points, f"{VERIFIER} must drive {DELIVERY} for this guide to own its rows"
+    return reachable_rejections(DELIVERY, entry_points)
 
 
 def selected_exceptions() -> set[type]:
