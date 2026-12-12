@@ -6,6 +6,12 @@ back as a note for a caller to raise. A classifier that quietly treats an unfami
 would let a row pass for a text no operator can ever read - the defect those tables exist to catch -
 so every shape a module can hand a text back in is held against the bucket it belongs to here, on
 synthetic modules and on the real ones the guides name.
+
+A table that covers a module completely is read the other way round as well, so the raised side is
+read per `raise` statement rather than per literal: what a row has to cover is a rejection, and the
+exception each one builds is what separates a failure an operator reads from an invariant about the
+call the module was handed. Both properties of that reading are held here too - no statement may
+drop a text, and a message assembled around a measurement stays coverable by one of its pieces.
 """
 from __future__ import annotations
 
@@ -14,7 +20,7 @@ from textwrap import dedent
 
 import pytest
 
-from tests.guide_tables import raised_texts, returned_texts
+from tests.guide_tables import raised_texts, rejections, returned_texts
 
 FLOOR = "step count below the floor"
 NOTE = "no output"
@@ -159,6 +165,62 @@ def test_a_message_built_around_a_measurement_is_read_piece_by_piece(tmp_path):
             return [f"step count {len(rows)} below the floor {floor}"]
     """))
     assert "step count " in handed.recorded and " below the floor " in handed.recorded
+
+
+def test_each_raise_is_recorded_with_the_exception_it_builds(tmp_path):
+    """A module that watches something rejects two kinds of thing, and only one of them is a
+    failure of what it watched; the exception is the only place that difference is written down."""
+    found = rejections(written(tmp_path, """
+        class ProbeError(RuntimeError):
+            pass
+
+        def watch(pods, rank, grace):
+            if grace <= 0:
+                raise ValueError("grace must be positive")
+            try:
+                probe(pods[rank])
+            except OSError as exc:
+                raise ProbeError(f"rank-{rank} probe failed: {exc}") from exc
+            except ProbeError:
+                raise
+    """))
+
+    assert {(rejection.exception, rejection.texts) for rejection in found} == {
+        ("ValueError", ("grace must be positive",)),
+        ("ProbeError", ("rank-", " probe failed: ")),
+        (None, ()),  # The re-raise builds nothing: its text was built where it was constructed.
+    }
+
+
+def test_a_quoted_piece_of_a_message_covers_the_rejection_that_builds_it(tmp_path):
+    """A table quotes the fixed part of a message built around a rank, so a rejection is covered
+    by any one of its pieces - and stays uncovered by a quote belonging to another rejection."""
+    found = rejections(written(tmp_path, """
+        def watch(rank, marker) -> None:
+            if marker != "RUNNING":
+                raise ProbeError(f"rank-{rank} status unconfirmed: {marker}")
+    """))
+
+    assert len(found) == 1
+    assert found[0].quoted_by("status unconfirmed:")
+    assert not found[0].quoted_by("probe failed:")
+
+
+def test_a_raise_that_does_not_name_its_exception_still_contributes_its_text(tmp_path):
+    """Every row quoting a raised message is bound through `raised_texts`, so no shape may drop a
+    text: a rejection built from a looked-up class names no exception, and its message is read."""
+    module = written(tmp_path, """
+        ERRORS = {"probe": RuntimeError}
+
+        def watch(pod):
+            raise ERRORS["probe"]("probe could not be delivered")
+    """)
+
+    # The key of the lookup is a literal of the same statement, which is how a message built around
+    # `row['rank']` reads too: a quote has to match one piece, not the whole statement.
+    assert raised_texts(module) == ["probe could not be delivered", "probe"]
+    assert [rejection.exception for rejection in rejections(module)] == [None]
+    assert rejections(module)[0].quoted_by("probe could not be delivered")
 
 
 def test_a_nested_helper_is_classified_by_its_own_promise(tmp_path):

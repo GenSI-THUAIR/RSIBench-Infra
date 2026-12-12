@@ -3,8 +3,9 @@
 A guide that quotes a message an operator will read has to be held against the code that produces
 it, or the quote outlives every rewording of the message. Both route guides tabulate a failure the
 same way - a quoted message, the module behind it, and the fix - and the useful checks are the same
-two: the module still produces that text, and it produces it the way the table claims. Reading a
-table and classifying a module therefore live here, and each guide applies them to its own sections.
+three: the module still produces that text, it produces it the way the table claims, and, where a
+table covers a module completely, no rejection of that module is missing a row. Reading a table and
+classifying a module therefore live here, and each guide applies them to its own sections.
 """
 from __future__ import annotations
 
@@ -139,10 +140,42 @@ def returned_texts(module: str) -> Handed:
     return Handed(tuple(notes), tuple(recorded), tuple(unattributed))
 
 
+@dataclass(frozen=True)
+class Rejection:
+    """One `raise` statement of a module: the exception it builds, and the pieces of its message.
+
+    The exception named is how a module that rejects two different kinds of thing tells them apart:
+    the run it was asked to watch, which an operator reads a guide about, and a call its own caller
+    got wrong, which no row of a guide can help with. A re-raise of an exception already bound to a
+    name builds neither - its text was built where it was constructed - so it names no exception.
+    """
+
+    exception: str | None
+    texts: tuple[str, ...]
+
+    def quoted_by(self, message: str) -> bool:
+        """Say whether one quoted message of a guide names this rejection.
+
+        A message built around a measurement reaches the parser in pieces, so whether a row covers
+        a rejection is a question about the whole statement rather than about any one literal.
+        """
+        return any(message in text for text in self.texts)
+
+
+def rejections(module: str) -> list[Rejection]:
+    """Return one record per `raise` statement of one module, in the order the parser reads them."""
+    found: list[Rejection] = []
+    for node in ast.walk(parsed(module)):
+        if not isinstance(node, ast.Raise):
+            continue
+        built = stated_name(node.exc.func) if isinstance(node.exc, ast.Call) else None
+        found.append(Rejection(built, tuple(string_literals(node))))
+    return found
+
+
 def raised_texts(module: str) -> list[str]:
     """Return the literals a `raise` statement of one module builds its message from."""
-    return [text for node in ast.walk(parsed(module))
-            if isinstance(node, ast.Raise) for text in string_literals(node)]
+    return [text for rejection in rejections(module) for text in rejection.texts]
 
 
 @dataclass(frozen=True)

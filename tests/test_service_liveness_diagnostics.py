@@ -30,6 +30,13 @@ so a programmed failure - a probe that cannot be reached, a log tail that cannot
 the way the real transport does. A diagnostic may still only explain the verdict: an unfetchable
 log tail, and a reply carrying no tail, both keep the exit code that was already decided.
 
+The Ray-namespace branch attests a whole topology out of a single reply, so it carries six further
+rejections of its own: a probe that could not be run at all, a reply that is not exactly one status
+line, one that does not parse, one that is not a record per declared rank, one that does not cover
+every rank exactly once, and one that states a rank's process evidence in some other shape. Each is
+tabulated in `docs/evaluation.md`, and an operator who meets one has no pod to go to, only the
+reply that was refused, so each text is asserted whole here.
+
 Arguments: none. Example: python -m pytest tests/test_service_liveness_diagnostics.py -q
 Everything runs offline against doubles: no pod, service, or model is started.
 """
@@ -379,6 +386,109 @@ class RayStatusExitTest(unittest.IsolatedAsyncioTestCase):
         await check_ray_launches(self.environment, "python3", 2)
 
         self.assertEqual(len(self.environment.commands(RAY_PROBE)), 1)
+
+
+class RayStatusRejectionTest(unittest.IsolatedAsyncioTestCase):
+    """Every rank of a Ray deployment is attested out of one reply, so each way that reply can fail
+    to attest the topology is its own rejection - and every one of them is a row of
+    `docs/evaluation.md`, which is the only account an operator gets of a probe that answered with
+    something other than the state of every rank. None of them names a pod: this probe is run once,
+    from the head, and asks each rank's actor, so there is no pod the rejection could be routed to.
+    """
+
+    def setUp(self) -> None:
+        self.environment = VerifierPod()
+
+    async def rejected(self, answer: object, count: int = 1) -> str:
+        """Answer the probe with *answer* and return the text the check rejects the reply with."""
+        self.environment.respond(RAY_PROBE, answer)
+        with self.assertRaises(ServiceProbeError) as raised:
+            await check_ray_launches(self.environment, "python3", count)
+        return str(raised.exception)
+
+    async def test_a_probe_that_could_not_be_run_reports_the_transport_error(self) -> None:
+        """No rank was queried, so the rejection is about the probe rather than about a service."""
+        error = RuntimeError("exec channel closed")
+
+        self.assertEqual(
+            await self.rejected(raising(error)), f"Ray status probe failed: {error}"
+        )
+
+    async def test_a_probe_that_exited_nonzero_is_quoted_by_the_stream_that_spoke(self) -> None:
+        self.assertEqual(
+            await self.rejected(
+                ExecResult(return_code=1, stdout="", stderr="  ray client could not attach\n")
+            ),
+            "Ray status missing:   ray client could not attach\n",
+        )
+
+    async def test_a_probe_that_printed_no_status_line_is_reported_as_missing(self) -> None:
+        """A clean exit is not an attestation: the status line is the only thing that attests."""
+        for stdout in ("", "attaching to the cluster\n"):
+            with self.subTest(stdout=stdout):
+                self.environment = VerifierPod()
+                self.assertEqual(
+                    await self.rejected(ExecResult(return_code=0, stdout=stdout, stderr="")),
+                    f"Ray status missing: {stdout}",
+                )
+
+    async def test_two_status_lines_are_refused_rather_than_read(self) -> None:
+        """Two replies in one stream leave no way to say which one describes this topology."""
+        rows = json.dumps([ray_row(0, running=True, launch_rc=None)])
+
+        message = await self.rejected(ExecResult(
+            return_code=0,
+            stdout=f"HARBOR_RAY_STATUS={rows}\nHARBOR_RAY_STATUS={rows}\n",
+            stderr="",
+        ))
+
+        self.assertTrue(message.startswith("Ray status missing:"), message)
+
+    async def test_a_status_line_that_is_not_json_is_refused(self) -> None:
+        message = await self.rejected(
+            ExecResult(return_code=0, stdout="HARBOR_RAY_STATUS={rank: 0\n", stderr="")
+        )
+
+        self.assertEqual(message, "Malformed Ray status")
+
+    async def test_a_reply_that_is_not_a_record_per_rank_is_a_topology_mismatch(self) -> None:
+        """The reply has to be one record per declared rank before any rank's state is read."""
+        healthy = ray_row(0, running=True, launch_rc=None)
+        for rows in ([], [healthy], [healthy, "rank-1 is up"], healthy):
+            with self.subTest(rows=rows):
+                self.environment = VerifierPod()
+                answer = ExecResult(
+                    return_code=0, stdout=f"HARBOR_RAY_STATUS={json.dumps(rows)}\n", stderr=""
+                )
+
+                self.assertEqual(
+                    await self.rejected(answer, count=2), "Ray status topology mismatch"
+                )
+
+    async def test_records_that_do_not_cover_every_rank_once_are_refused(self) -> None:
+        """A duplicated or absent rank leaves one rank's state unread, which is how a dead worker
+        would pass as attested; the count alone cannot catch that."""
+        for ranks in ((0, 0), (1, 0), (0, 2)):
+            with self.subTest(ranks=ranks):
+                self.environment = VerifierPod()
+                rows = [ray_row(rank, running=True, launch_rc=None) for rank in ranks]
+
+                self.assertEqual(
+                    await self.rejected(ray_status(*rows), count=2), "Ray status rank mismatch"
+                )
+
+    async def test_a_record_that_does_not_type_its_process_evidence_is_refused(self) -> None:
+        """The exit verdict is read from these two fields, so a reply that states them in some
+        other shape is unconfirmed rather than healthy - `'0'` is not an exit code of zero."""
+        for fields in ({"running": "yes"}, {"running": None}, {"launch_rc": "0"},
+                       {"launch_rc": 0.0}, {"launch_rc": True}):
+            with self.subTest(fields=fields):
+                self.environment = VerifierPod()
+                row = ray_row(0, **{"running": True, "launch_rc": None, **fields})
+
+                self.assertEqual(
+                    await self.rejected(ray_status(row)), "Ray status invalid process evidence"
+                )
 
 
 class TailNoteHomeTest(unittest.TestCase):

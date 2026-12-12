@@ -2,17 +2,20 @@
 
 An operator reads these tables instead of the sources, so the way they rot is specific: a message
 is reworded or its branch is deleted and the quote survives, a row credits a module the route never
-runs, or a message raised inside the Serve or the Benchmark job is tabulated as if the host raised
-it - which would send someone looking for a traceback the host never produces. Each row is
-therefore held against the real module: the text has to still be built by a `raise` of that module
-(or be returned by it for a caller to raise), the host table may only name modules the host
-verifier runs, and the job table may only name modules the trusted payload bundle ships.
+runs, a message raised inside the Serve or the Benchmark job is tabulated as if the host raised
+it - which would send someone looking for a traceback the host never produces - or a rejection
+reaches an operator with no row at all. Each row is therefore held against the real module: the
+text has to still be built by a `raise` of that module (or be returned by it for a caller to
+raise), the host table may only name modules the host verifier runs, and the job table may only
+name modules the trusted payload bundle ships. The liveness check both routes drive is held in the
+other direction too, because its table coverage is complete: every rejection it reports about a
+watched service has a row, and what it rejects about its own call has none.
 """
 from __future__ import annotations
 
 import ast
 
-from tests.guide_tables import BACKTICKED, ROOT, Guide, raised_texts, returned_texts
+from tests.guide_tables import BACKTICKED, ROOT, Guide, raised_texts, rejections, returned_texts
 from verify.resources import PAYLOADS
 
 GUIDE = Guide("docs/evaluation.md")
@@ -21,6 +24,13 @@ HOST = "Troubleshooting"
 JOB = "Inside the Serve or Benchmark job"
 # The two host messages that quote a job-side failure, so the job table has a way to the operator.
 CARRIERS = ("Patched Serve job failed to start controller:", "Clean Benchmark job failed (rc=")
+LIVENESS = "verify/grading/service_liveness.py"
+# The exceptions the liveness check raises about the service it was asked to watch. Both are
+# recorded as `service-failure/1` evidence beside the trial and reach an operator as its text.
+WATCHED_SERVICE = ("ServiceExitedError", "ServiceProbeError")
+# What the same module rejects about the call it was handed: a topology its caller built wrong, and
+# a grace window that is not a window. Neither describes a run, so neither belongs in the table.
+CALLER_INVARIANTS = ("Invalid service topology: ", "probe_failure_grace_sec must be positive")
 
 
 def verifier_imports() -> set[str]:
@@ -60,6 +70,60 @@ def test_every_quoted_host_message_is_raised_by_the_module_the_guide_names():
         assert any(message in text for text in [*raised_texts(module), *handed.notes]), (
             f"docs/evaluation.md quotes {message!r} as a message of {module}, but the module "
             "neither raises it nor returns it for a caller to raise"
+        )
+
+
+def liveness_rows() -> list[str]:
+    """Return the messages the host table credits the shared liveness check with raising."""
+    return [message for message, module in GUIDE.failure_rows(HOST) if module == LIVENESS]
+
+
+def test_the_liveness_rejections_are_split_by_the_exception_each_one_builds():
+    """The two checks below rest on this split, so the module may not grow a third kind of
+    rejection without saying which side it falls on: an operator-facing failure of the service
+    being watched, or an invariant about the call this module was handed."""
+    named = {rejection.exception for rejection in rejections(LIVENESS)} - {None}
+    assert named == {*WATCHED_SERVICE, "ValueError"}, (
+        f"{LIVENESS} raises {sorted(named)}; classify a new exception as a failure of the watched "
+        "service, which docs/evaluation.md has to tabulate, or as an invariant of its own call"
+    )
+    invariants = {rejection.texts for rejection in rejections(LIVENESS)
+                  if rejection.exception == "ValueError"}
+    assert invariants == {(text,) for text in CALLER_INVARIANTS}, (
+        f"{LIVENESS} rejects its own call with {sorted(invariants)}; a new one is only a caller "
+        "invariant while no operator can act on it, so state it here or raise it as a failure"
+    )
+
+
+def test_the_host_table_names_every_liveness_rejection_about_a_watched_service():
+    """The other direction of the binding, held for the one check both routes drive: a row cannot
+    outlive its message, and a message cannot stay undocumented either. Every rejection this check
+    reports about a service is infrastructure evidence an operator has to place, and a new one
+    beside them would otherwise reach a job directory with nothing in the guide to read it by."""
+    quoted = liveness_rows()
+    assert quoted, f"docs/evaluation.md must keep the rejections of {LIVENESS} in its table"
+    for rejection in rejections(LIVENESS):
+        if rejection.exception not in WATCHED_SERVICE:
+            continue
+        assert any(rejection.quoted_by(message) for message in quoted), (
+            f"{LIVENESS} rejects a watched service with {rejection.texts}, but no troubleshooting "
+            "row of docs/evaluation.md quotes it; document the rejection, or raise it from a "
+            "module the guide covers only in part"
+        )
+
+
+def test_the_host_table_leaves_out_what_the_liveness_check_rejects_about_its_own_call():
+    """A row for a caller invariant would send an operator to triage a trial over a defect in the
+    verifier's own code, and no artifact of that trial would explain it."""
+    quoted = liveness_rows()
+    for rejection in rejections(LIVENESS):
+        if rejection.exception in WATCHED_SERVICE or not rejection.texts:
+            continue
+        claimed = [message for message in quoted if rejection.quoted_by(message)]
+        assert not claimed, (
+            f"docs/evaluation.md quotes {claimed} for {rejection.texts}, which {LIVENESS} raises "
+            "against its caller rather than about a watched service; a trial cannot be triaged "
+            "from it, so the row belongs in a directory guide instead"
         )
 
 
