@@ -11,7 +11,12 @@ the command that failed, only to say why - and those reads are what these checks
   absent tail instead of raising in place of the launch code or the port-ownership verdict, and that
   verdict keeps its own class so the deployment branch still routes it;
 * a failed remote exec is described by whichever stream spoke, else by its exit code, so a silent
-  shell never leaves an operator with the literal word `None` where the failure reason belongs.
+  shell never leaves an operator with the literal word `None` where the failure reason belongs;
+* the two best-effort collection paths - the fixed-window evidence files, and the per-pod log tails
+  and OCI evidence gathered while the Serve job is stopped - each emit one routable warning naming
+  the artifact, the pod it was read from, and why the read failed. Neither may stop the artifacts
+  behind it, replace the verdict they illustrate, or absorb a cancelled phase. A pod that carries
+  no name is the job's default pod, not `None`.
 
 The tail protocol itself is covered in `test_patch_eval.py`; here each verifier call site is driven.
 The pod they are driven against is `tests/verifier_pod.py`, so a programmed failure - a tail that
@@ -38,6 +43,7 @@ from verify.delivery.patch_eval import ForeignPortOwner, ServiceNotListening
 from verify.inference import infer_verifier
 from verify.inference.infer_verifier import (
     SERVE_LOG_PATH,
+    WINDOW_EVIDENCE_FILES,
     DeploymentFailed,
     InferVerifier,
     _serve_log_tail,
@@ -329,7 +335,7 @@ class SilentExecVerdictTest(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(
             str(await self.probe_per_pod_launch()),
-            "Unable to confirm per-pod rank-0 (None) launch state: rc=2, no output",
+            "Unable to confirm per-pod rank-0 (default pod) launch state: rc=2, no output",
         )
 
     async def test_a_per_pod_launch_probe_that_printed_is_named_by_the_stream(self) -> None:
@@ -338,6 +344,163 @@ class SilentExecVerdictTest(unittest.IsolatedAsyncioTestCase):
         )
 
         self.assertIn("pod not found", str(await self.probe_per_pod_launch()))
+
+
+class WindowEvidenceCollectionTest(unittest.IsolatedAsyncioTestCase):
+    """Window evidence is collected after the verdict is held, so a failed read may only warn."""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self._tmp.name) / "verifier"
+        self.addCleanup(self._tmp.cleanup)
+        self.environment = VerifierPod()
+
+    async def collect(self) -> list[str]:
+        """Collect the fixed-window evidence files and return the warnings that were emitted."""
+        with self.assertLogs(__name__, "WARNING") as captured:
+            await InferVerifier._download_window_evidence(host(self.environment, self.root))
+        return [record.getMessage() for record in captured.records]
+
+    async def test_a_silent_probe_is_named_by_its_exit_code_for_every_artifact(self) -> None:
+        """Regression: the probe's bare streams were interpolated, so a silent `test -f` - an
+        unreachable pod, a shell killed with the job - warned `Failed to collect ...: None`."""
+        self.environment.respond("test -f", ExecResult(return_code=2, stdout=None, stderr=None))
+
+        warnings = await self.collect()
+
+        self.assertEqual(
+            warnings,
+            [
+                f"Failed to collect window artifact {name}: rc=2, no output"
+                for name in WINDOW_EVIDENCE_FILES
+            ],
+        )
+        self.assertEqual(self.environment.downloads, [])
+
+    async def test_a_probe_that_printed_is_named_by_the_stream_that_spoke(self) -> None:
+        self.environment.respond(
+            "test -f", ExecResult(return_code=2, stdout="", stderr="  permission denied\n")
+        )
+
+        warnings = await self.collect()
+
+        self.assertEqual(len(warnings), len(WINDOW_EVIDENCE_FILES))
+        for warning in warnings:
+            self.assertTrue(warning.endswith(": permission denied"), warning)
+
+    async def test_one_unpublished_artifact_does_not_hold_back_the_others(self) -> None:
+        """Every file exists for the probe; the one the driver never wrote fails on download."""
+        missing = WINDOW_EVIDENCE_FILES[0]
+        for name in WINDOW_EVIDENCE_FILES[1:]:
+            self.environment.publish(name, b"window evidence")
+
+        warnings = await self.collect()
+
+        self.assertEqual(len(warnings), 1)
+        self.assertIn(f"Failed to collect window artifact {missing}:", warnings[0])
+        self.assertIn("No such file or directory", warnings[0])
+        self.assertFalse((self.root / missing).exists())
+        for name in WINDOW_EVIDENCE_FILES[1:]:
+            self.assertEqual((self.root / name).read_bytes(), b"window evidence")
+
+    async def test_cancellation_during_collection_is_not_absorbed(self) -> None:
+        """Collection runs under a phase budget: a cancelled step ends, it does not keep probing."""
+        self.environment.respond("test -f", raising(asyncio.CancelledError()))
+
+        with self.assertRaises(asyncio.CancelledError):
+            await InferVerifier._download_window_evidence(host(self.environment, self.root))
+
+        self.assertEqual(len(self.environment.commands("test -f")), 1)
+
+
+class PerPodLogCollectionTest(unittest.IsolatedAsyncioTestCase):
+    """Per-pod tails and OCI evidence are gathered while the Serve job stops: nothing may block it."""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self._tmp.name) / "verifier"
+        self.addCleanup(self._tmp.cleanup)
+        self.environment = VerifierPod()
+
+    async def collect(self, node_count: int = 1) -> list[str]:
+        """Collect from *node_count* pods and return the warnings that were emitted."""
+        with self.assertLogs(__name__, "WARNING") as captured:
+            await self.gather(node_count)
+        return [record.getMessage() for record in captured.records]
+
+    async def gather(self, node_count: int = 1) -> None:
+        await InferVerifier._download_per_pod_serve_logs(
+            host(self.environment, self.root),
+            self.environment,
+            SimpleNamespace(serve_node_count=node_count),
+        )
+
+    def name_pods(self, *pods: str) -> None:
+        """Answer the role listing the per-pod topology is read from, as the platform answers it."""
+        self.environment.role_pod_names = lambda: list(pods)
+
+    async def test_every_rank_contributes_its_tail_and_oci_evidence_from_its_own_pod(self) -> None:
+        self.name_pods("serve-head", "serve-worker-1")
+        self.environment.respond("tail -c 65536", ExecResult(return_code=0, stdout="engine ready"))
+        self.environment.respond("cat /workspace/deploy/oci-layer", ExecResult(
+            return_code=0, stdout='{"layer_sha256": "%s"}' % ("c" * 64)
+        ))
+
+        with self.assertNoLogs(__name__, "WARNING"):
+            await self.gather(2)
+
+        for rank, pod in enumerate(("serve-head", "serve-worker-1")):
+            self.assertEqual((self.root / f"serve-rank-{rank}.tail.log").read_text(), "engine ready")
+            self.assertIn("layer_sha256", (self.root / f"oci-layer-rank-{rank}.json").read_text())
+            for call in self.environment.commands(f"rank-{rank}"):
+                self.assertEqual((call.cwd, call.timeout_sec, call.pod_name), ("/tmp", 30, pod))
+
+    async def test_a_silent_collection_is_named_by_its_exit_code_and_its_default_pod(self) -> None:
+        """Regression: the failed exec's bare streams reached the warning, and the single-pod
+        topology carries no pod name, so a silent tail logged `Failed to collect ... (None): None`."""
+        self.environment.respond("tail -c 65536", ExecResult(return_code=2, stdout=None, stderr=None))
+
+        warnings = await self.collect()
+
+        self.assertEqual(
+            warnings,
+            ["Failed to collect serve-rank-0.tail.log from default pod: rc=2, no output"],
+        )
+        # The tail failed; the OCI evidence behind it is still collected.
+        self.assertEqual((self.root / "oci-layer-rank-0.json").read_text(), "")
+
+    async def test_a_collection_that_printed_is_named_by_the_stream_and_its_pod(self) -> None:
+        self.name_pods("serve-head", "serve-worker-1")
+        self.environment.respond(
+            "oci-layer-rank-1", ExecResult(return_code=1, stdout="", stderr="cat: no such file\n")
+        )
+
+        warnings = await self.collect(2)
+
+        self.assertEqual(
+            warnings,
+            ["Failed to collect oci-layer-rank-1.json from serve-worker-1: cat: no such file"],
+        )
+
+    async def test_an_unreadable_topology_is_reported_once_and_probes_no_pod(self) -> None:
+        def refuse() -> list[str]:
+            raise RuntimeError("job gone")
+
+        self.environment.role_pod_names = refuse
+
+        warnings = await self.collect(2)
+
+        self.assertEqual(warnings, ["Failed to prepare per-pod log collection: job gone"])
+        self.assertEqual(self.environment.calls, [])
+
+    async def test_cancellation_during_collection_is_not_absorbed(self) -> None:
+        """Teardown runs under the verifier deadline: a cancelled stop ends, it does not warn on."""
+        self.environment.respond("tail -c 65536", raising(asyncio.CancelledError()))
+
+        with self.assertRaises(asyncio.CancelledError):
+            await self.gather()
+
+        self.assertEqual(len(self.environment.calls), 1)
 
 
 if __name__ == "__main__":
