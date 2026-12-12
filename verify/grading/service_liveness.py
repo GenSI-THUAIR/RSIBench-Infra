@@ -17,7 +17,7 @@ from collections.abc import Awaitable, Callable, Sequence
 from pathlib import Path
 from typing import TypeVar
 
-from verify.delivery.patch_eval import exec_detail, failure_log_tail, pod_label
+from verify.delivery.patch_eval import exec_detail, failure_log_tail, log_note, pod_label
 
 T = TypeVar("T")
 
@@ -37,7 +37,14 @@ class ServiceProbeError(RuntimeError):
 
 
 async def check_ray_launches(environment, python: str, count: int) -> None:
-    """Query every rank through the launcher's Ray namespace/actor names instead of only rank 0."""
+    """Query every rank through the launcher's Ray namespace/actor names instead of only rank 0.
+
+    Unlike `check_launches`, the log tail that explains an exited rank is not read off a pod here:
+    the rank's own Ray actor read it and returned it inside the status, so there is no fetch that
+    could fail. It can still be empty - the actor reports a log it could not find, or found empty,
+    as an empty string - so it is rendered through the shared `log_note` and reads as the same
+    note an operator meets on either route instead of leaving the message ending at its colon.
+    """
     try:
         async with asyncio.timeout(45):
             result = await environment.exec(
@@ -60,7 +67,9 @@ async def check_ray_launches(environment, python: str, count: int) -> None:
         if type(row.get('running')) is not bool or (rc is not None and type(rc) is not int):
             raise ServiceProbeError('Ray status invalid process evidence')
         if rc not in (None, 0) or (rc is None and not row['running']):
-            raise ServiceExitedError(f"Ray rank-{row['rank']} ({row.get('host')}) service_failed rc={rc}: {row.get('tail', '')}")
+            raise ServiceExitedError(
+                f"Ray rank-{row['rank']} ({row.get('host')}) "
+                f"service_failed rc={rc}: {log_note(row.get('tail'))}")
 
 
 async def check_launches(environment, pods: Sequence[str | None], *, label: str) -> None:

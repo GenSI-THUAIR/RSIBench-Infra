@@ -695,7 +695,7 @@ async def failure_log_tail(
     answering - and reads the tail only to explain it. Letting the fetch raise would discard that
     verdict and report the transport error in its place, so every failure of the fetch itself
     becomes a readable note instead: `<log tail unavailable: ...>` for a read that could not run,
-    `<no log output>` for one that answered with nothing. Every caller - the two verifiers and the
+    and the `log_note` of an answer that carried nothing. Every caller - the two verifiers and the
     liveness check both routes drive - reports an absent log through these two notes, so one reads
     the same wherever it appears.
 
@@ -710,7 +710,7 @@ async def failure_log_tail(
             "Log tail unavailable for %s on %s: %s", tag, pod_label(pod_name), exc
         )
         return f"<log tail unavailable: {type(exc).__name__}: {exc}>"
-    return tail.strip() or "<no log output>"
+    return log_note(tail)
 
 
 async def archive_detached_log(
@@ -753,6 +753,23 @@ def exec_detail(result: Any) -> str:
     """
     detail = (result.stderr or result.stdout or "").strip()
     return detail or f"rc={result.return_code}, no output"
+
+
+def log_note(text: object) -> str:
+    """Render the log text behind a verdict, or say the log carried nothing.
+
+    A log tail reaches an operator two ways, and both can come up empty: `failure_log_tail` reads
+    one off a pod, and the Ray status of a rank carries one the trusted actor read for itself. A
+    process that died before its first write leaves nothing either way, and interpolating that
+    directly ends the message at the colon where its explanation belongs - which reads as if the
+    verdict forgot to say anything, not as evidence. Both call sites render through this one
+    helper, so ``<no log output>`` means the same thing wherever an operator meets it.
+
+    *text* is typed loosely because one caller passes a value decoded from a JSON payload: a
+    caller here already holds its verdict, so a payload carrying something other than text where
+    a tail belongs reads as no output rather than raising in place of that verdict.
+    """
+    return (text if isinstance(text, str) else "").strip() or "<no log output>"
 
 
 def pod_label(pod: str | None) -> str:

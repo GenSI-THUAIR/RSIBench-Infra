@@ -71,6 +71,7 @@ from verify.delivery.patch_eval import (
     exec_detail,
     failure_log_tail,
     load_json_artifact,
+    log_note,
     raise_if_environment_stopped,
     resolve_runtime_adapter,
     run_detached,
@@ -1192,6 +1193,26 @@ def _raising(error: BaseException):
     return answer
 
 
+class LogNoteTest(unittest.TestCase):
+    """One spelling for a log that carried nothing, wherever the text behind a verdict came from."""
+
+    def test_a_log_that_carried_nothing_says_so(self) -> None:
+        """An empty tail interpolated bare ends the verdict at the colon before its explanation."""
+        for text in ("", "   ", "\n", " \t\n "):
+            with self.subTest(text=text):
+                self.assertEqual(log_note(text), "<no log output>")
+
+    def test_the_text_a_log_carried_is_handed_back_stripped(self) -> None:
+        self.assertEqual(log_note("  CUDA out of memory\n"), "CUDA out of memory")
+        self.assertEqual(log_note("line one\nline two"), "line one\nline two")
+
+    def test_a_value_that_is_not_text_reads_as_no_output(self) -> None:
+        """The Ray status is decoded from JSON, and a caller here already holds its exit code."""
+        for value in (None, 0, 17, True, [], {}, ["worker failed"]):
+            with self.subTest(value=value):
+                self.assertEqual(log_note(value), "<no log output>")
+
+
 class FailureLogTailTest(unittest.IsolatedAsyncioTestCase):
     """A caller that already holds a driver verdict must keep it, whatever the tail fetch does."""
 
@@ -1273,6 +1294,11 @@ class FailureLogTailTest(unittest.IsolatedAsyncioTestCase):
                 )
                 self.assertEqual(
                     await failure_log_tail(environment, "gate-driver"), "<no log output>"
+                )
+                # The note is rendered, not spelled here: a second spelling is how the host's own
+                # fetch and a rank's returned tail start reading differently.
+                self.assertEqual(
+                    await failure_log_tail(environment, "gate-driver"), log_note(stdout)
                 )
 
     async def test_a_fetch_that_cannot_run_becomes_a_note_and_never_raises(self) -> None:
