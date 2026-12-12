@@ -18,39 +18,131 @@ BACKTICKED = re.compile(r"`([^`]+)`")
 RULE_CELL = re.compile(r"^:?-+:?$")
 
 
+# The annotations a function uses to promise a container of failure texts to its caller.
+STRING_CONTAINERS = frozenset({
+    "list", "tuple", "set", "frozenset", "Sequence", "Collection", "Iterable", "Iterator",
+    "Generator", "AsyncIterable", "AsyncIterator",
+})
+
+
 def string_literals(node: ast.AST) -> list[str]:
     """Return every string literal under one node, including the pieces of an f-string."""
     return [child.value for child in ast.walk(node)
             if isinstance(child, ast.Constant) and isinstance(child.value, str)]
 
 
-def raised_texts(module: str) -> list[str]:
-    """Return the literals a `raise` statement of one module builds its message from."""
-    tree = ast.parse((ROOT / module).read_text())
-    return [text for node in ast.walk(tree)
-            if isinstance(node, ast.Raise) for text in string_literals(node)]
+def parsed(module: str) -> ast.Module:
+    """Parse one module, named by its repository path or, for a test fixture, by absolute path."""
+    path = Path(module)
+    return ast.parse((path if path.is_absolute() else ROOT / path).read_text())
 
 
-def returned_texts(module: str) -> tuple[list[str], list[str]]:
-    """Return the literals one module hands back to a caller instead of raising them.
+def stated_name(node: ast.AST) -> str | None:
+    """Return the name one annotation node states, bare, dotted, or the literal `None`."""
+    if isinstance(node, ast.Name):
+        return node.id
+    if isinstance(node, ast.Attribute):
+        return node.attr
+    if isinstance(node, ast.Constant) and node.value is None:
+        return "None"
+    return None
 
-    The two shapes are told apart because a guide tabulates them separately. A bare return is a
-    note a caller interpolates into its own raised message, so it still reaches the operator as an
-    exception. A literal appended to a failure list, or returned inside one, is a recorded breach:
-    it reaches the operator through a key of a complete score record instead.
+
+def promises_strings(annotation: ast.AST | None) -> bool:
+    """Say whether a signature promises a container of strings, which is how a breach is collected.
+
+    A container anywhere in the annotation counts, because a contract check usually hands its
+    failures back beside a measurement - `tuple[list[str], int | None]` - and the failures are
+    the list; a mapping keyed by strings is not one, because its keys name data, not failures.
     """
-    tree = ast.parse((ROOT / module).read_text())
+    for node in ast.walk(annotation) if annotation is not None else ():
+        if not isinstance(node, ast.Subscript) or stated_name(node.value) not in STRING_CONTAINERS:
+            continue
+        stated = node.slice.elts if isinstance(node.slice, ast.Tuple) else [node.slice]
+        if any(stated_name(item) == "str" for item in stated):
+            return True
+    return False
+
+
+def promises_note(annotation: ast.AST | None) -> bool:
+    """Say whether a signature promises a string, which is the only way a note reaches its caller."""
+    stated: set[str | None] = set()
+    pending = [annotation] if annotation is not None else []
+    while pending:
+        node = pending.pop()
+        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.BitOr):
+            pending.extend([node.left, node.right])
+        elif isinstance(node, ast.Subscript) and stated_name(node.value) == "Optional":
+            pending.append(node.slice)
+        else:
+            stated.add(stated_name(node))
+    return stated <= {"str", "None"} and "str" in stated
+
+
+def handed_value(node: ast.AST, promise: ast.AST | None) -> ast.AST | None:
+    """Return the expression one statement hands to a caller, or None if it hands nothing."""
+    if isinstance(node, (ast.Return, ast.Yield, ast.YieldFrom, ast.AugAssign)):
+        return node.value
+    if isinstance(node, (ast.Assign, ast.AnnAssign)) and promises_strings(promise):
+        # A text bound to a local inside a function that promises a container of failures leaves
+        # that function in it, so the promise classifies it exactly as a text handed back directly.
+        return node.value
+    return None
+
+
+@dataclass(frozen=True)
+class Handed:
+    """The texts one module hands back to a caller, grouped by how each reaches an operator."""
+
+    notes: tuple[str, ...] = ()
+    recorded: tuple[str, ...] = ()
+    unattributed: tuple[str, ...] = ()
+
+
+def returned_texts(module: str) -> Handed:
+    """Classify the literals one module hands back to a caller instead of raising them.
+
+    A guide tabulates the shapes separately, so they are told apart by what a function promises
+    rather than by the shape of one statement. A text is **recorded** when it enters a failure
+    list: appended, extended, added with `+=`, handed back inside a list, or handed back by a
+    function whose signature promises a container of strings - which also covers a text bound to
+    a local first. It reaches the operator through a key of a complete score record. A text is a
+    **note** only when the function handing it back promises a string, which a caller interpolates
+    into its own raised message, so it still reaches the operator as an exception. Every other text
+    a function hands back is **unattributed**: the keys of a returned payload and a module that
+    collects its failures in some third shape both land there, and a guide row that quotes one is
+    reported as unplaced instead of passing as a note because no other rule claimed it.
+    """
     notes: list[str] = []
     recorded: list[str] = []
-    for node in ast.walk(tree):
-        if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
-                and node.func.attr in ("append", "extend")):
-            recorded.extend(string_literals(node))
-        elif isinstance(node, ast.Return) and node.value is not None:
-            target = recorded if any(isinstance(child, (ast.List, ast.ListComp))
-                                     for child in ast.walk(node.value)) else notes
-            target.extend(string_literals(node.value))
-    return notes, recorded
+    unattributed: list[str] = []
+
+    def classify(node: ast.AST, promise: ast.AST | None) -> None:
+        own = node.returns if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) else promise
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, ast.Raise):
+                continue  # `raised_texts` reads these; a raise is never handed back.
+            if (isinstance(child, ast.Call) and isinstance(child.func, ast.Attribute)
+                    and child.func.attr in ("append", "extend")):
+                recorded.extend(string_literals(child))
+                continue
+            handed = handed_value(child, own)
+            if handed is None:
+                classify(child, own)
+                continue
+            collected = any(isinstance(item, (ast.List, ast.ListComp)) for item in ast.walk(handed))
+            bucket = (recorded if collected or promises_strings(own)
+                      else notes if promises_note(own) else unattributed)
+            bucket.extend(string_literals(handed))
+
+    classify(parsed(module), None)
+    return Handed(tuple(notes), tuple(recorded), tuple(unattributed))
+
+
+def raised_texts(module: str) -> list[str]:
+    """Return the literals a `raise` statement of one module builds its message from."""
+    return [text for node in ast.walk(parsed(module))
+            if isinstance(node, ast.Raise) for text in string_literals(node)]
 
 
 @dataclass(frozen=True)

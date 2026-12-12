@@ -101,14 +101,19 @@ def test_the_troubleshooting_table_only_claims_messages_that_really_abort_a_run(
     """A recorded breach in this table would send an operator looking for an exception that never
     comes: it leaves a scored result behind instead, so it belongs to the other table."""
     for message, module in GUIDE.failure_rows("Troubleshooting"):
-        notes, recorded = returned_texts(module)
-        assert not any(message in text for text in recorded), (
+        handed = returned_texts(module)
+        assert not any(message in text for text in handed.recorded), (
             f"docs/training.md lists {message!r} as raised, but {module} records it as a "
             "contract failure; move the row to Performance contract failures"
         )
+        assert not any(message in text for text in handed.unattributed), (
+            f"docs/training.md lists {message!r} as raised, but {module} hands that text back in "
+            "a shape tests/guide_tables.py cannot place; raise it, or hand it back from a function "
+            "that promises a string so the row says how an operator reads it"
+        )
         # A module may also hand a note back for a caller to interpolate into its own message,
         # which is how the absent log tail reaches an operator.
-        assert any(message in text for text in [*raised_texts(module), *notes]), (
+        assert any(message in text for text in [*raised_texts(module), *handed.notes]), (
             f"docs/training.md quotes {message!r} as a message of {module}, but the module "
             "neither raises it nor returns it for a caller to raise"
         )
@@ -125,8 +130,13 @@ def test_every_recorded_failure_is_returned_by_the_module_the_guide_names():
     verifier = (ROOT / VERIFIER).read_text()
     for message, module in GUIDE.failure_rows("Performance contract failures"):
         assert (ROOT / module).is_file(), f"docs/training.md names an untracked module: {module}"
-        notes, recorded = returned_texts(module)
-        assert any(message in text for text in recorded), (
+        handed = returned_texts(module)
+        assert not any(message in text for text in handed.unattributed), (
+            f"docs/training.md quotes {message!r} as a failure {module} records, but the module "
+            "hands that text back in a shape tests/guide_tables.py cannot place as a collected "
+            "failure; collect it into the list of failures the contract returns"
+        )
+        assert any(message in text for text in handed.recorded), (
             f"docs/training.md quotes {message!r} as a failure {module} records, but the module "
             "no longer returns that text in a failure list"
         )

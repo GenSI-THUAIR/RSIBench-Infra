@@ -45,16 +45,21 @@ def test_every_quoted_host_message_is_raised_by_the_module_the_guide_names():
         "the troubleshooting table must cover the named host rejections of every run stage"
     for message, module in GUIDE.failure_rows(HOST):
         assert (ROOT / module).is_file(), f"docs/evaluation.md names an untracked module: {module}"
-        notes, recorded = returned_texts(module)
-        # A module may hand a note back for a caller to interpolate into its own raised message,
-        # which is how an absent log tail and a silent command reach an operator.
-        assert any(message in text for text in [*raised_texts(module), *notes]), (
-            f"docs/evaluation.md quotes {message!r} as a message of {module}, but the module "
-            "neither raises it nor returns it for a caller to raise"
-        )
-        assert not any(message in text for text in recorded), (
+        handed = returned_texts(module)
+        assert not any(message in text for text in handed.recorded), (
             f"docs/evaluation.md lists {message!r} as raised, but {module} collects it into a "
             "failure list; the inference route scores no such list, so the row would be unreachable"
+        )
+        assert not any(message in text for text in handed.unattributed), (
+            f"docs/evaluation.md lists {message!r} as raised, but {module} hands that text back in "
+            "a shape tests/guide_tables.py cannot place; raise it, or hand it back from a function "
+            "that promises a string so the row says how an operator reads it"
+        )
+        # A module may hand a note back for a caller to interpolate into its own raised message,
+        # which is how an absent log tail and a silent command reach an operator.
+        assert any(message in text for text in [*raised_texts(module), *handed.notes]), (
+            f"docs/evaluation.md quotes {message!r} as a message of {module}, but the module "
+            "neither raises it nor returns it for a caller to raise"
         )
 
 
