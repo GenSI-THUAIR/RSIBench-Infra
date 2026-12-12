@@ -106,15 +106,47 @@ _StrictLoader.add_implicit_resolver(
 )
 
 
+def yaml_error_detail(exc: yaml.YAMLError) -> str:
+    """Render a parser error on one line: what the parser refused, where, and what it was reading.
+
+    PyYAML renders a marked error over five lines with a caret under the offending column, which
+    reads well on its own but not where one rejection must stay one line, such as the per-line
+    problem report of ``scripts/release/check_repo_health.py``. The problem, its position, and the
+    construct the parser was in are folded into the shape the strict loader uses for its own
+    rejections, which keeps the line number an author needs in order to fix the file.
+    """
+    if not isinstance(exc, yaml.MarkedYAMLError):
+        return " ".join(str(exc).split())
+    detail = exc.problem or "the document could not be parsed"
+    if exc.problem_mark is not None:
+        detail += f" (line {exc.problem_mark.line + 1}, column {exc.problem_mark.column + 1})"
+    if exc.context:
+        detail += f", {exc.context}"
+        if exc.context_mark is not None:
+            detail += f" from line {exc.context_mark.line + 1}"
+    return detail
+
+
 def load_yaml(path: str | Path) -> dict[str, Any]:
     path = Path(path)
+    return load_yaml_text(path.read_text(encoding="utf-8"), str(path))
+
+
+def load_yaml_text(text: str, label: str) -> dict[str, Any]:
+    """Load strict YAML from text already read, naming ``label`` as its source in each rejection.
+
+    A caller that holds the text parses it here instead of handing a path back to ``load_yaml``:
+    the repository health check reads the bytes itself to report an unreadable or non-UTF-8 file in
+    the wording its other groups use, so a file is read once and the two readers cannot disagree
+    about its content.
+    """
     try:
-        data = yaml.load(path.read_text(encoding="utf-8"), Loader=_StrictLoader)
+        data = yaml.load(text, Loader=_StrictLoader)
     except yaml.YAMLError as exc:
-        raise StrictYamlError(f"{path}: invalid YAML: {exc}") from exc
+        raise StrictYamlError(f"{label}: invalid YAML: {yaml_error_detail(exc)}") from exc
     if not isinstance(data, dict):
         raise StrictYamlError(
-            f"{path}: top level must be a mapping, got {type(data).__name__}."
+            f"{label}: top level must be a mapping, got {type(data).__name__}."
         )
     return _resolve_refs(data)
 

@@ -22,7 +22,9 @@ Check groups:
   language Every tracked text file keeps the English-only rule of CONTRIBUTING.md: no CJK or
            fullwidth characters outside the exemptions documented in NON_ENGLISH_EXEMPTIONS or a
            line carrying a `non-english-ok: <reason>` marker. Exemptions that no longer cover any
-           file are reported too, so the allowlist shrinks as translations land.
+           file are reported too, so the allowlist shrinks as translations land. Binary files are
+           skipped, while a tracked path the working tree cannot read is named here: this is the
+           only group that reads every tracked file, whatever else refers to it.
 
 Arguments:
   --only  Run a single check group (links, paths, tasks, configs, canary, language); default runs all.
@@ -51,7 +53,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from harbor_envs.modal.asset_verify import validate_manifest
-from schemas.build import StrictYamlError, is_training_scoring, load_yaml
+from schemas.build import StrictYamlError, is_training_scoring, load_yaml_text
 
 CANARY = "9e4c7f1a-3b8d-4e20-9a61-5c0f8d2b4e73"
 CANARY_DOCUMENTS = (
@@ -209,12 +211,24 @@ def read_tracked_text(repo: "Repo", name: str, label: str) -> tuple[str, list[st
         return "", [f"{name}: {label} is not valid UTF-8 text: {exc.reason}"]
 
 
-def read_yaml(repo: "Repo", name: str) -> tuple[dict, list[str]]:
-    """Return the mapping of one tracked YAML file, or the problem explaining why it does not load."""
+def read_yaml(repo: "Repo", name: str, label: str) -> tuple[dict, list[str]]:
+    """Return the mapping of one tracked YAML file, or the problem naming why it does not load.
+
+    The three causes stay apart because they need three different fixes: a file deleted with `rm`
+    instead of `git rm`, one saved in another encoding, and one whose YAML is malformed. The first
+    two are worded the way every other group words them, and the malformed one carries the cause
+    the strict loader names, which is where its line number lives.
+    """
+    text, unreadable = read_tracked_text(repo, name, label)
+    if unreadable:
+        return {}, unreadable
     try:
-        return load_yaml(repo.root / name), []
-    except (StrictYamlError, OSError):
-        return {}, [f"{name}: file does not load as a strict YAML mapping"]
+        return load_yaml_text(text, name), []
+    except StrictYamlError as exc:
+        # The loader names the source it was handed, which is this file; the problem line already
+        # starts with that path, so the cause is reported without repeating it.
+        cause = str(exc).removeprefix(f"{name}: ")
+        return {}, [f"{name}: {label} does not load as a strict YAML mapping: {cause}"]
 
 
 def read_json(repo: "Repo", name: str, label: str) -> tuple[dict, list[str]]:
@@ -393,7 +407,7 @@ def check_task(repo: Repo, task_id: str) -> list[str]:
     problems.extend(check_shell_script(repo, f"{task}/solution/solve.sh", "oracle solution"))
     if not repo.has_file(f"{task}/task.yaml"):
         return problems + [f"{task}/task.yaml: authoritative task contract is missing or untracked"]
-    config, unreadable = read_yaml(repo, f"{task}/task.yaml")
+    config, unreadable = read_yaml(repo, f"{task}/task.yaml", "authoritative task contract")
     if unreadable:
         return problems + unreadable
     if field(config, "task.name") != f"rsibench/{task_id}":
@@ -551,7 +565,7 @@ def check_run_configs(repo: Repo) -> list[str]:
         return ["configs/: no tracked Harbor run configuration found"]
     problems = []
     for name in names:
-        config, unreadable = read_yaml(repo, name)
+        config, unreadable = read_yaml(repo, name, "Harbor run configuration")
         if unreadable:
             problems.extend(unreadable)
             continue
@@ -622,18 +636,23 @@ def non_english_exemption(name: str, exemptions: dict[str, str]) -> str | None:
     return next((pattern for pattern in exemptions if path_matches(pattern, name)), None)
 
 
-def tracked_text_lines(repo: Repo, name: str) -> list[str] | None:
-    """Return the decoded lines of a tracked file, or None when it is binary or unreadable."""
-    try:
-        raw = repo.read_bytes(name)
-    except OSError:
-        return None
+def tracked_text_lines(repo: Repo, name: str) -> tuple[list[str] | None, list[str]]:
+    """Return the decoded lines of a tracked file, None when it is binary, and any problem found.
+
+    Binary and unreadable are kept apart. This is the only group that reads every tracked path, so
+    an image or an archive is a necessary skip rather than a problem; an index entry the working
+    tree cannot read is the problem the other five groups already name, and for a file no document,
+    contract, or run configuration refers to, no other group would name it at all.
+    """
+    raw, unreadable = read_tracked_bytes(repo, name, "tracked file")
+    if unreadable:
+        return None, unreadable
     if b"\0" in raw:
-        return None
+        return None, []
     try:
-        return raw.decode().splitlines()
+        return raw.decode("utf-8").splitlines(), []
     except UnicodeDecodeError:
-        return None
+        return None, []
 
 
 def check_language(repo: Repo, exemptions: dict[str, str] | None = None) -> list[str]:
@@ -642,7 +661,8 @@ def check_language(repo: Repo, exemptions: dict[str, str] | None = None) -> list
     problems: list[str] = []
     covered: set[str] = set()
     for name in sorted(repo.tracked):
-        lines = tracked_text_lines(repo, name)
+        lines, unreadable = tracked_text_lines(repo, name)
+        problems.extend(unreadable)
         if lines is None:
             continue
         numbers = [number for number, line in enumerate(lines, start=1)

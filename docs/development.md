@@ -75,6 +75,9 @@ file is reported as a problem too, so the list shrinks as translations land. A s
 a non-English literal — such as the frozen delivery-block header asserted by
 `tests/test_solve_oci_packing.py` — carries an inline `non-english-ok: <reason>` comment instead of a new
 exemption. Latin-1 punctuation, accented names, and symbols such as `×` or `≈` stay allowed everywhere.
+This is the only group that reads every tracked path, so it keeps two kinds of unreadable file apart:
+an image or an archive is a necessary skip, while an index entry the working tree cannot read is named
+here — for a file no document, contract, or run configuration refers to, no other group would name it.
 
 Problems are printed as `<path>[:<line>]: <description>` and the exit code is 1 when any group
 reports one, so the check runs in CI next to the release scan. A checkout the audit cannot read at
@@ -85,9 +88,14 @@ keeps an operator mistake distinct from a readable repository that has problems.
 Every other unusable input is one more problem rather than a crash: a tracked file the working tree
 cannot read, a file that is not valid UTF-8 text, and a `task.yaml` node that is not the mapping or
 list the contract expects are each named once, and the remaining documents and tasks are still
-checked, so one bad file never hides the rest. Tracked text is decoded as UTF-8 by contract — here
-and in `schemas.build` — so neither verdict depends on the operator's locale. The check complements
-rather than replaces `python -m schemas.build --check tasks/*/` (which compiles contracts) and
+checked, so one bad file never hides the rest. A `task.yaml` or `configs/harbor-*.yaml` that does not
+load is reported with the cause rather than the bare fact, because the three causes need three
+different fixes: a file deleted with `rm` instead of `git rm`, one saved in another encoding, and one
+whose YAML the strict loader refuses. The last carries the rejection `schemas.build` names, folded
+onto the one line the report allows, so the line number an author needs to fix the file survives.
+Tracked text is decoded as UTF-8 by contract — here and in `schemas.build` — so neither verdict
+depends on the operator's locale. The check complements rather than replaces
+`python -m schemas.build --check tasks/*/` (which compiles contracts) and
 `python scripts/release/export_source.py` (which scans for credentials and private paths).
 
 ## Source release

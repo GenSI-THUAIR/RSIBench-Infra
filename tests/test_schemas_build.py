@@ -180,6 +180,59 @@ def test_unparsable_yaml_is_reported_as_a_strict_error(tmp_path):
         load_text("task: [unterminated\n", tmp_path)
 
 
+@pytest.mark.parametrize("text, detail", [
+    ("task:\n  name: demo\n   extra: 1\n", "mapping values are not allowed here (line 3, column 9)"),
+    ("task: [unterminated\n",
+     "expected ',' or ']', but got '<stream end>' (line 2, column 1), "
+     "while parsing a flow sequence from line 1"),
+])
+def test_a_parser_error_names_its_position_on_one_line(tmp_path, text, detail):
+    """A rejection stays one line, so a per-line problem report can carry it unchanged."""
+    with pytest.raises(StrictYamlError) as error:
+        load_text(text, tmp_path)
+    message = str(error.value)
+    assert message.endswith(f": invalid YAML: {detail}")
+    assert "\n" not in message
+
+
+def test_a_parser_error_without_a_mark_is_folded_onto_one_line():
+    """A YAMLError the parser raises without a position is folded rather than left wrapped."""
+    assert build.yaml_error_detail(yaml.YAMLError("could not determine\na constructor")) == (
+        "could not determine a constructor")
+
+
+def test_a_character_yaml_refuses_to_read_is_reported_with_its_offset(tmp_path):
+    """The reader rejects before any mark exists, which is the unmarked branch in production use.
+
+    A control character is valid UTF-8, so a file carrying one decodes and reaches the parser. The
+    reader names a byte offset rather than a line, and names the stream rather than the file because
+    the text was handed over already read; the report prefixes the path itself.
+    """
+    with pytest.raises(StrictYamlError) as error:
+        load_text("task: \x01\n", tmp_path)
+    assert str(error.value).endswith(
+        ': invalid YAML: unacceptable character #x0001: special characters are not allowed in '
+        '"<unicode string>", position 6')
+
+
+def test_loading_text_names_the_source_it_was_handed(tmp_path):
+    """The health check parses bytes it already read, so the label replaces the path in rejections."""
+    directory = yaml_task(tmp_path / "labelled", "- one\n- two\n")
+    text = (directory / "task.yaml").read_text()
+    with pytest.raises(StrictYamlError) as by_path:
+        load_yaml(directory / "task.yaml")
+    with pytest.raises(StrictYamlError) as by_text:
+        build.load_yaml_text(text, "tasks/demo/task.yaml")
+    assert str(by_path.value) == f"{directory / 'task.yaml'}: top level must be a mapping, got list."
+    assert str(by_text.value) == "tasks/demo/task.yaml: top level must be a mapping, got list."
+    # A rejection the strict loader raises while composing carries its own line instead of a label,
+    # which is why the health check prefixes the file itself rather than relying on this one.
+    with pytest.raises(StrictYamlError, match=r"^Duplicate key 'name' \(line 3\)\.$"):
+        build.load_yaml_text("task:\n  name: a\n  name: b\n", "tasks/demo/task.yaml")
+    assert build.load_yaml_text("task:\n  name: a\n", "tasks/demo/task.yaml") == (
+        load_yaml(yaml_task(tmp_path / "accepted", "task:\n  name: a\n") / "task.yaml"))
+
+
 def test_a_reference_resolves_a_dotted_path_and_a_list_index(tmp_path):
     data = load_text(
         "environment:\n"

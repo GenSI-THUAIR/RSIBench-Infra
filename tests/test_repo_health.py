@@ -398,12 +398,22 @@ def test_check_task_reports_untracked_contract_without_reading_it(tmp_path):
         f"tasks/{TASK_ID}/task.yaml: authoritative task contract is missing or untracked"]
 
 
-@pytest.mark.parametrize("content", ["task: [unterminated", "- a sequence, not a mapping"])
-def test_check_tasks_reports_a_contract_that_does_not_parse(tmp_path, content):
+@pytest.mark.parametrize("content, cause", [
+    ("task: [unterminated\n", "invalid YAML: expected ',' or ']', but got '<stream end>' "
+                              "(line 2, column 1), while parsing a flow sequence from line 1"),
+    ("- a sequence, not a mapping\n", "top level must be a mapping, got list."),
+    ("task:\n  name: a\n  name: b\n", "Duplicate key 'name' (line 3)."),
+    ("task: &shared\n  name: a\n", "YAML anchor '&shared' is forbidden (line 1)."),
+])
+def test_check_tasks_reports_a_contract_that_does_not_parse(tmp_path, content, cause):
+    """Why the contract does not load is named: an author cannot fix 'it does not load'."""
     files = task_files()
     files[f"tasks/{TASK_ID}/task.yaml"] = (content, REGULAR_MODE)
-    assert task_problems(tmp_path, files=files) == [
-        f"tasks/{TASK_ID}/task.yaml: file does not load as a strict YAML mapping"]
+    problems = task_problems(tmp_path, files=files)
+    assert problems == [f"tasks/{TASK_ID}/task.yaml: authoritative task contract does not load as "
+                        f"a strict YAML mapping: {cause}"]
+    # One problem stays one line, which is what the report and its consumers in CI read.
+    assert "\n" not in problems[0]
 
 
 @pytest.mark.parametrize("mutate, problem", [
@@ -516,6 +526,24 @@ def test_check_links_names_a_document_that_is_not_utf8_text(tmp_path):
     problems = check_links(repo)
     assert len(problems) == 1 and problems[0].startswith(
         "README.md: tracked document is not valid UTF-8 text: ")
+
+
+def test_check_tasks_names_a_contract_absent_from_the_working_tree(tmp_path):
+    """A contract deleted with `rm` instead of `git rm` reads differently from a malformed one."""
+    repo = fake_repo(tmp_path, task_files())
+    (tmp_path / f"tasks/{TASK_ID}/task.yaml").unlink()
+    assert check_tasks(repo) == [
+        f"tasks/{TASK_ID}/task.yaml: authoritative task contract is unreadable in the working "
+        "tree: No such file or directory"]
+
+
+def test_check_tasks_names_a_contract_that_is_not_utf8_text(tmp_path):
+    """A contract saved in another encoding is one problem, not a UnicodeDecodeError traceback."""
+    repo = fake_repo(tmp_path, task_files())
+    (tmp_path / f"tasks/{TASK_ID}/task.yaml").write_bytes(b"task:\n  name: rsibench/\xff\n")
+    problems = check_tasks(repo)
+    assert problems == [f"tasks/{TASK_ID}/task.yaml: authoritative task contract is not valid "
+                        "UTF-8 text: invalid start byte"]
 
 
 def test_check_tasks_names_an_oracle_solution_absent_from_the_working_tree(tmp_path):
@@ -658,7 +686,21 @@ def test_check_run_configs_reports_a_configuration_that_does_not_parse(tmp_path)
     repo = config_repo(tmp_path, run_config())
     (tmp_path / "configs/harbor-modal.yaml").write_text("tasks: [unterminated\n")
     assert check_run_configs(repo) == [
-        "configs/harbor-modal.yaml: file does not load as a strict YAML mapping"]
+        "configs/harbor-modal.yaml: Harbor run configuration does not load as a strict YAML "
+        "mapping: invalid YAML: expected ',' or ']', but got '<stream end>' (line 2, column 1), "
+        "while parsing a flow sequence from line 1"]
+
+
+@pytest.mark.parametrize("damage, cause", [
+    (lambda path: path.unlink(), "is unreadable in the working tree: No such file or directory"),
+    (lambda path: path.write_bytes(b"jobs_dir: \xff\n"),
+     "is not valid UTF-8 text: invalid start byte"),
+])
+def test_check_run_configs_names_a_configuration_the_working_tree_cannot_read(tmp_path, damage, cause):
+    """Both read-level causes are worded the way the other groups word them, before any YAML parse."""
+    repo = config_repo(tmp_path, run_config())
+    damage(tmp_path / "configs/harbor-modal.yaml")
+    assert check_run_configs(repo) == [f"configs/harbor-modal.yaml: Harbor run configuration {cause}"]
 
 
 # --- English-only language check ---------------------------------------------------------------
@@ -709,6 +751,7 @@ def test_check_language_reports_an_exemption_that_covers_nothing(tmp_path):
 
 
 def test_check_language_skips_binary_and_undecodable_blobs(tmp_path):
+    """Binary content is a necessary skip: this group is the only one that reads every path."""
     repo = language_repo(tmp_path, FROZEN)
     for name, payload in (("tests/fixtures/demo.tar.gz", b"\x1f\x8b\x08\x00" + IDEOGRAPH.encode()),
                           ("tests/fixtures/demo.bin", IDEOGRAPH.encode()[:2])):
@@ -716,9 +759,25 @@ def test_check_language_skips_binary_and_undecodable_blobs(tmp_path):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(payload)
         repo.tracked[name] = REGULAR_MODE
-        assert tracked_text_lines(repo, name) is None
-    assert tracked_text_lines(repo, "tests/missing.py") is None
+        assert tracked_text_lines(repo, name) == (None, [])
+    assert tracked_text_lines(repo, "tasks/infer-demo-1b/solution/solve.sh") == (
+        [f"# {IDEOGRAPH}"], [])
     assert check_language(repo, EXEMPTIONS) == []
+
+
+def test_check_language_names_a_tracked_file_absent_from_the_working_tree(tmp_path):
+    """An unreadable path is not binary: nothing else names a file no document refers to."""
+    repo = language_repo(tmp_path, FROZEN | {"assets/demo-pricing.json": "{}\n",
+                                             "docs/running.md": f"# Title\n\n{IDEOGRAPH}\n"})
+    (tmp_path / "assets/demo-pricing.json").unlink()
+    unreadable = ("assets/demo-pricing.json: tracked file is unreadable in the working tree: "
+                  "No such file or directory")
+    assert tracked_text_lines(repo, "assets/demo-pricing.json") == (None, [unreadable])
+    # The file is named once and the remaining files are still read, exemptions included.
+    assert check_language(repo, EXEMPTIONS) == [
+        unreadable,
+        "docs/running.md:3: non-English text outside the documented exemptions; translate it or "
+        "mark the line with 'non-english-ok: <reason>'"]
 
 
 @pytest.mark.parametrize("pattern, name, matches", [
