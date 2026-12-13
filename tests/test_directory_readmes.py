@@ -1,6 +1,7 @@
 """Offline checks that each directory guide stays in sync with the files and contracts it documents."""
 from __future__ import annotations
 
+import ast
 from collections import Counter
 from functools import lru_cache
 from pathlib import Path
@@ -30,6 +31,12 @@ TEST_FIXTURE = re.compile(r'tests/fixtures/[\w./-]+')
 EVIDENCE_ENTRY = re.compile(r'[\w-]+\.json(?:\.gz)?|models/[\w.-]+/config\.json'
                             r'|systems/[\w.-]+\.ya?ml')
 REPRICE_SCRIPT = re.compile(r'scripts/analysis/reprice_\w+\.py')
+# A reading the tests guide names, spelled as the call it is: `tests/guide_tables.py:nesting()`,
+# `Guide.phase_nesting()`, or `phases()`. An argument makes the token something else - a production
+# call the prose explains, or a socket operation - so only an empty pair of parentheses is read.
+GUIDE_READING = re.compile(r'(?:(tests/\w+\.py):)?((?:\w+\.)?\w+)\(\)')
+# The module holding the readings both route guides are driven through, for a name quoted bare.
+SHARED_READER = 'tests/guide_tables.py'
 # Rows of the end-to-end walkthrough: `| 1. Install the toolchain | entry point | owner |`.
 STAGE_ROW = re.compile(r'^\|\s*(\d+)\.\s')
 # Rows of the per-task layout table: `| `entry` | owner | contents |`.
@@ -73,6 +80,27 @@ def tracked_under(prefix: str) -> set[str]:
     """Return the tracked files below a directory, named relative to it and without its own guide."""
     return {name[len(prefix) + 1:] for name in tracked().tracked
             if name.startswith(f'{prefix}/') and name != f'{prefix}/README.md'}
+
+
+@lru_cache(maxsize=None)
+def defined_names(module: str) -> frozenset[str]:
+    """Return what one module defines at its top level, a method as `Class.name`.
+
+    A missing module yields nothing rather than raising, so a guide pointing at a file that is gone
+    is reported beside the readings it names instead of ending the check with a traceback.
+    """
+    path = ROOT / module
+    if not path.is_file():
+        return frozenset()
+    found = set()
+    for node in ast.parse(path.read_text()).body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            found.add(node.name)
+        elif isinstance(node, ast.ClassDef):
+            found.add(node.name)
+            found.update(f'{node.name}.{child.name}' for child in node.body
+                         if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)))
+    return frozenset(found)
 
 
 def task_directory_entries() -> set[str]:
@@ -223,6 +251,25 @@ def test_tests_guide_indexes_every_module_in_exactly_one_area():
     assert set(counts) == modules
     repeated = {name: count for name, count in counts.items() if count > 1}
     assert not repeated, f'the tests guide must list every module in one area only: {repeated}'
+
+
+def test_tests_guide_names_readings_its_helpers_still_define():
+    """The discipline section of the tests guide is where a new reading of a guide is handed to the
+    next contributor, so a reading it names has to be one the shared reader still defines: renamed
+    or withdrawn, the sentence pointing at it would otherwise send that contributor looking for a
+    helper that is gone, and a second reading beside it is the cheaper thing to write.
+
+    Only the readings spelled as a call are held this way. A bare identifier cannot be told apart
+    from a contract field or a receipt key, and the section quotes plenty of both.
+    """
+    named = sorted({(match.group(1) or SHARED_READER, match.group(2))
+                    for token in BACKTICKED.findall(prose(section(guide('tests'),
+                                                                  'Contract boundaries')))
+                    if (match := GUIDE_READING.fullmatch(token))})
+    assert named, 'the contract boundaries must name the readings a guide binding is driven through'
+    stale = [f'{module}:{name}' for module, name in named
+             if name not in defined_names(module)]
+    assert not stale, f'the tests guide names readings its helpers do not define: {stale}'
 
 
 def test_tests_guide_documents_every_committed_fixture():
