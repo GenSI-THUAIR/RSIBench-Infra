@@ -92,6 +92,15 @@ NAMED_PHASE = re.compile(r"`([^`]+)` phase\b")
 # the line itself. Such a token claims only that the module builds that piece, which is all an
 # operator needs to grep for it, so it is read apart from a token spelling a whole message out.
 MARKED_PIECE = re.compile(r"prefix(?:ed)?\s+`([^`]+)`|`([^`]+)`\s+line\b")
+# A figure a table states while explaining how a budget is arrived at: a run of digits standing on
+# its own. A digit glued into a name is part of that name rather than a count - the rank of `Rank-0`,
+# the width of `FP8` - and a count written as a word is left unread, because a sentence counting
+# something other than seconds would otherwise be read as part of a deadline.
+FIGURE = re.compile(r"(?<![\w.-])\d+(?![\w-])")
+# The calls that combine numbers handed to them instead of deciding one of their own. A budget built
+# with one of these is read through its arguments, because the figures a guide explains a derivation
+# with are the ones written at the call site and not inside the builtin.
+COMBINING_CALLS = frozenset({"abs", "ceil", "float", "floor", "int", "max", "min", "round", "sum"})
 
 
 # The annotations a function uses to promise a container of failure texts to its caller.
@@ -964,6 +973,126 @@ def nesting(module: str, entry: str, enclosing: tuple[str, ...] = ()) -> Nesting
                    {name: frozenset(chains) for name, chains in passed.items()})
 
 
+def own_nodes(scope: ast.AST) -> Iterable[ast.AST]:
+    """Walk the nodes of one scope, stopping at a nested function so its names stay its own.
+
+    A name bound inside a function defined in another is not one the outer function reads, so a walk
+    that descended into it would resolve a value through a binding the outer scope never sees.
+    """
+    for child in ast.iter_child_nodes(scope):
+        if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+            continue
+        yield child
+        yield from own_nodes(child)
+
+
+def bound_values(scope: ast.AST) -> dict[str, tuple[ast.AST, ...]]:
+    """Return every expression one scope binds to a plain name, by the name it binds it to.
+
+    Only an assignment to a single name is read. A tuple unpacking, an augmented assignment, and a
+    loop or `with` target bind a value no figure can be followed out of anyway, and a name bound
+    twice keeps both expressions, because a value a branch decides is arrived at either way.
+    """
+    found: dict[str, list[ast.AST]] = {}
+    for node in own_nodes(scope):
+        if isinstance(node, ast.Assign):
+            for target in node.targets:
+                if isinstance(target, ast.Name):
+                    found.setdefault(target.id, []).append(node.value)
+        elif (isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name)
+                and node.value is not None):
+            found.setdefault(node.target.id, []).append(node.value)
+    return {name: tuple(values) for name, values in found.items()}
+
+
+def enclosing_scopes(tree: ast.AST, node: ast.AST) -> tuple[ast.AST, ...]:
+    """Return the functions one node sits in, innermost first, ending at the module itself.
+
+    Containment orders them: a function defined inside another is a part of it and so holds fewer
+    nodes, which lets a name be resolved against the innermost scope binding it, as the interpreter
+    resolves it.
+    """
+    scopes = [child for child in ast.walk(tree)
+              if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef))
+              and any(found is node for found in ast.walk(child))]
+    scopes.sort(key=lambda scope: sum(1 for _ in ast.walk(scope)))
+    return (*scopes, tree)
+
+
+def budget_figures(module: str) -> dict[str, frozenset[int]]:
+    """Return the figures each phase of one module arrives at its budget with, by the label it opens.
+
+    A table states a budget as the token the call passes and explains beside it how that number is
+    arrived at - a floor, a multiplier, a ceiling - none of which is the token, so `phase_budget()`
+    leaves every one of them out. They are read here instead, by following the budget expression the
+    way the interpreter reaches a number: a name through what the scope opening the phase, or the
+    module, binds to it; a call the module defines through what it returns; a call that combines
+    numbers through what it is handed. Anything else contributes no figure - a contract field, an
+    estimate a platform answers with, a comprehension over the contract - which is what lets a row
+    state in words the part of a derivation no number of the module fixes.
+
+    A value this reading cannot follow contributes nothing rather than being refused, so a derivation
+    moved behind a call into another module turns the row stating its figures red instead of passing
+    unread. The reverse is the limit of the reading: a figure introduced somewhere it cannot follow
+    is one no row is held to state. A phase opened under a label its caller passes is left out for
+    the reason `opened_phases()` leaves it out, and two calls opening one label are read together,
+    since a run reaching either is bounded by the figures of both.
+    """
+    tree = parsed(module)
+    defined = every_function(module)
+
+    def through(node: ast.AST, scopes: tuple[ast.AST, ...], seen: frozenset[str]) -> frozenset[int]:
+        if isinstance(node, ast.Constant):
+            value = node.value
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
+                return frozenset()
+            return frozenset({int(value)})
+        if isinstance(node, ast.UnaryOp):
+            return through(node.operand, scopes, seen)
+        if isinstance(node, (ast.Await, ast.Starred)):
+            return through(node.value, scopes, seen)
+        if isinstance(node, ast.BinOp):
+            return through(node.left, scopes, seen) | through(node.right, scopes, seen)
+        if isinstance(node, ast.IfExp):
+            return through(node.body, scopes, seen) | through(node.orelse, scopes, seen)
+        if isinstance(node, (ast.List, ast.Tuple, ast.Set)):
+            return frozenset().union(*[through(element, scopes, seen) for element in node.elts])
+        if isinstance(node, ast.Name):
+            if node.id in seen:
+                return frozenset()
+            for depth, scope in enumerate(scopes):
+                bound = bound_values(scope).get(node.id)
+                if bound:
+                    return frozenset().union(*[through(value, scopes[depth:], seen | {node.id})
+                                               for value in bound])
+            return frozenset()
+        if isinstance(node, ast.Call):
+            name = stated_name(node.func)
+            if name in defined and name not in seen:
+                body = defined[name]
+                return frozenset().union(*[through(found.value, (body, tree), seen | {name})
+                                           for found in own_nodes(body)
+                                           if isinstance(found, ast.Return)
+                                           and found.value is not None])
+            if name in COMBINING_CALLS:
+                return frozenset().union(*[through(argument, scopes, seen)
+                                           for argument in node.args])
+        return frozenset()
+
+    found: dict[str, frozenset[int]] = {}
+    for node in ast.walk(tree):
+        if not (isinstance(node, ast.Call) and stated_name(node.func) == "phase"
+                and len(node.args) > 1):
+            continue
+        label = phase_label(node.args[1], owning_scope(tree, node))
+        if label is None:
+            continue
+        arrived = (through(node.args[2], enclosing_scopes(tree, node), frozenset())
+                   if len(node.args) > 2 else frozenset())
+        found[label] = found.get(label, frozenset()) | arrived
+    return found
+
+
 def stated_budget(cell: str) -> frozenset[int | str]:
     """Return the budget tokens one table cell states, read the way a call site's budget is read.
 
@@ -1077,6 +1206,33 @@ class Guide:
                 assert label not in found, (
                     f"{self.path}: '{title}' gives {label} two rows of its own")
                 found[label] = stated_budget(row[1])
+        assert found, f"{self.path} must keep a phase table under '{title}'"
+        return found
+
+    def phase_figures(self, title: str) -> dict[str, frozenset[int]]:
+        """Return the figures each row of the phase table of one section states, by phase label.
+
+        A row states a budget in one column and explains in the next how that number is arrived at,
+        so the figures of the whole row are read together: which column holds a floor or a ceiling
+        is a matter of how the row reads, while every one of them is a number an operator compares
+        against the budget a receipt reports. A quoted token that is nothing but digits is read as
+        well, so a row quoting its budget rather than writing it out still states it; every other
+        quoted token names a field, a path, or a label, whose digits are part of that name.
+        """
+        found: dict[str, frozenset[int]] = {}
+        for table in self.tables(title):
+            header, *body = table
+            if header[0] != "Phase":
+                continue
+            for row in body:
+                label = self.quoted(row[0])
+                assert label not in found, (
+                    f"{self.path}: '{title}' gives {label} two rows of its own")
+                stated = {int(figure) for cell in row[1:]
+                          for figure in FIGURE.findall(BACKTICKED.sub(" ", cell))}
+                stated.update(int(token) for cell in row[1:] for token in self.quotes(cell)
+                              if token.isdigit())
+                found[label] = frozenset(stated)
         assert found, f"{self.path} must keep a phase table under '{title}'"
         return found
 

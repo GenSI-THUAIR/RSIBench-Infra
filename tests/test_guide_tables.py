@@ -48,6 +48,7 @@ import pytest
 from tests.guide_tables import (
     Guide,
     Note,
+    budget_figures,
     calls_to,
     command_entry_points,
     coverage,
@@ -1124,6 +1125,128 @@ def test_a_piece_the_sentence_marks_is_read_and_a_token_beside_it_is_not(tmp_pat
         ("probe failed:", "probe.py", "HARBOR_RAY_STATUS="),
         ("probe failed:", "probe.py", "Ray rank-"),
     ]
+
+
+def test_a_budget_is_read_for_the_figures_the_module_arrives_at_it_with(tmp_path):
+    """A route sizes a poll budget from the workload a contract declares, so the number a table can
+    be held to is not the local the call passes but the floor and the headroom around it: both are
+    followed through the names the module binds, while the workload itself fixes no figure. A field
+    a call reads a budget off states none either, which is what lets such a row explain nothing."""
+    module = written(tmp_path, """
+        HEADROOM_SEC = 1800
+
+        async def run(self, config, raw_cfg, paths):
+            declared = [int(raw_cfg.get(key, {}).get("bench_timeout_sec", 0)) for key in KEYS]
+            bench_budget = max([*declared, 5400])
+            poll_budget = bench_budget + HEADROOM_SEC
+            async with phase(paths / "phases", "clean-driver", poll_budget):
+                await drive()
+            async with phase(paths / "phases", "serve-readiness", config.health_timeout_sec):
+                await ready()
+    """)
+
+    assert budget_figures(module) == {
+        "clean-driver": frozenset({5400, 1800}),
+        "serve-readiness": frozenset(),
+    }
+
+
+def test_a_budget_a_module_computes_in_a_function_of_its_own_is_read_through_what_it_returns(tmp_path):
+    """A budget raised from what a platform estimates a transfer at is computed where the estimate
+    is available, so the figures bounding it - the floor, the multiplier, the ceiling - are read
+    through the returns of that function and through the calls that combine numbers inside it. The
+    estimate is not one of them: a call the module does not define decides a number of its own, and
+    reading into it would hold a table to a figure no source of this route states."""
+    module = written(tmp_path, """
+        FLOOR_SEC = 600
+        CEILING_SEC = 7200
+        MULTIPLIER = 3
+
+        async def _artifact_budget(environment, raw_cfg):
+            if raw_cfg.get("mode") != "video-only":
+                return FLOOR_SEC
+            estimated = await environment.completed_files_budget(_evidence(raw_cfg))
+            return max(FLOOR_SEC, min(CEILING_SEC, math.ceil(estimated * MULTIPLIER)))
+
+        async def run(self, raw_cfg, paths):
+            artifact_budget = await _artifact_budget(self.environment, raw_cfg)
+            async with phase(paths / "phases", "clean-artifact", artifact_budget):
+                await collect()
+    """)
+
+    assert budget_figures(module) == {"clean-artifact": frozenset({600, 7200, 3})}
+
+
+def test_a_figure_bound_inside_another_function_is_not_read_as_one_a_budget_reaches(tmp_path):
+    """Two functions commonly bind the same name, so a figure is read where the scope opening the
+    phase or the module binds it: a walk that took either binding would explain a deadline with a
+    number the call site never reaches."""
+    module = written(tmp_path, """
+        async def collect(paths):
+            headroom = 900
+            async with phase(paths / "phases", "artifact", headroom):
+                await download()
+
+        async def run(paths):
+            headroom = 180
+            async with phase(paths / "phases", "teardown", headroom, cleanup=True):
+                await stop()
+    """)
+
+    assert budget_figures(module) == {"artifact": frozenset({900}), "teardown": frozenset({180})}
+
+
+def test_the_figures_of_two_calls_opening_one_label_are_read_together(tmp_path):
+    """A route that relaunches a service opens a second phase under the same label, and a run
+    reaching either is bounded by the figures of both, so one row states them together. A phase
+    opened under a label its caller passes is left out for the reason it is left out of the labels:
+    no reading of this module can say what the receipt carries."""
+    module = written(tmp_path, """
+        async def run_trusted(paths, name, timeout_sec):
+            async with phase(paths / "phases", name, timeout_sec + 180):
+                await drive()
+
+        async def run(paths):
+            async with phase(paths / "phases", "serve-readiness", 60):
+                await ready()
+            async with phase(paths / "phases", "serve-readiness", 90):
+                await relaunch()
+    """)
+
+    assert budget_figures(module) == {"serve-readiness": frozenset({60, 90})}
+
+
+def test_a_phase_table_is_read_for_the_figures_each_row_states(tmp_path):
+    """A row states its budget in one column and explains it in the next, so both are read: which
+    column a floor or a ceiling reads better in is not something a reading should decide. A figure
+    glued into a name is part of that name - a rank of a log, the width of a format - and a quoted
+    token that is nothing but digits is a budget written as a quote rather than as a count."""
+    guide = tmp_path / "guide.md"
+    guide.write_text(
+        "# Run\n\n## Phases\n\n| Phase | Budget | What happens |\n| --- | --- | --- |\n"
+        "| `clean-driver` | `poll_budget` | The largest declared budget, never below 5400 seconds, "
+        "plus 1800 seconds of polling headroom |\n"
+        "| `clean-artifact` | `600` | Rank-0 logs are downloaded under FP8 |\n"
+        "| `serve-readiness` | `health_timeout_sec` | The host polls the health endpoint |\n")
+
+    assert Guide(str(guide)).phase_figures("Phases") == {
+        "clean-driver": frozenset({5400, 1800}),
+        "clean-artifact": frozenset({600}),
+        "serve-readiness": frozenset(),
+    }
+
+
+def test_a_phase_given_two_rows_is_refused_by_the_figures_reading_too(tmp_path):
+    """One of the two rows would answer for the phase while the other explained a deadline nothing
+    enforces, which is why the budget reading refuses it as well."""
+    guide = tmp_path / "guide.md"
+    guide.write_text(
+        "# Run\n\n## Phases\n\n| Phase | Budget | What happens |\n| --- | --- | --- |\n"
+        "| `clean-artifact` | 600 seconds | Artifacts are downloaded |\n"
+        "| `clean-artifact` | 7200 seconds | Artifacts are downloaded |\n")
+
+    with pytest.raises(AssertionError, match="two rows of its own"):
+        Guide(str(guide)).phase_figures("Phases")
 
 
 def test_a_failure_table_with_no_column_for_the_fix_is_refused(tmp_path):

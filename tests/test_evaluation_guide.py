@@ -57,6 +57,7 @@ from tests.guide_tables import (
     ROOT,
     Coverage,
     Guide,
+    budget_figures,
     calls_to,
     coverage,
     imported_names,
@@ -585,3 +586,32 @@ def test_the_phase_table_states_which_phase_each_one_is_nested_in():
     unstated = [row[0] for row in rooted if "cleanup phase" not in " ".join(row[1:])]
     assert not unstated, \
         f"a row naming no enclosing phase must state that it is a cleanup phase: {unstated}"
+
+
+def test_the_phase_table_states_the_figures_each_budget_is_arrived_at():
+    """Two of these budgets are not a number the row can simply quote: one is sized from the
+    workload the contract declares and the other from what the platform estimates a transfer at, so
+    the row states the floor, the multiplier, and the ceiling that bound them. Those are the figures
+    an operator compares against the budget a receipt reports, and nothing else states them - the
+    second column names only the local the call passes - so a floor raised in the code leaves the
+    row explaining a number no run is bounded by, and a figure dropped from the row leaves one an
+    operator cannot find."""
+    arrived = budget_figures(VERIFIER)
+    stated = GUIDE.phase_figures(PHASES)
+    # The labels themselves are held by the reading above; comparing the sets here keeps a missing
+    # row from being read as a row that states no figure.
+    assert set(stated) == set(arrived), (
+        "the phase table disagrees with the phases a scored run opens: "
+        f"undocumented={sorted(set(arrived) - set(stated))}, "
+        f"stale={sorted(set(stated) - set(arrived))}")
+    drifted = {label: (figures, arrived[label]) for label, figures in stated.items()
+               if figures != arrived[label]}
+    assert not drifted, (
+        "the phase table explains a budget with a figure the route does not arrive at it with "
+        f"(stated, arrived at): {drifted}")
+    # A reading that found no figure at all would pass against any table, and these two budgets are
+    # the reason the column exists: both are computed, and neither is a number any row could quote.
+    computed = {label for label, figures in arrived.items() if len(figures) > 1}
+    assert len(computed) >= 2, (
+        "a scored run no longer derives a phase budget from more than one figure, so this reading "
+        f"holds the column that explains such a derivation to nothing: {sorted(computed)}")

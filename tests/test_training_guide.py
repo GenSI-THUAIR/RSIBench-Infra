@@ -59,6 +59,7 @@ from tests.guide_tables import (
     ROOT,
     Coverage,
     Guide,
+    budget_figures,
     calls_to,
     command_entry_points,
     coverage,
@@ -1053,6 +1054,31 @@ def test_the_phase_table_states_which_phase_each_one_is_nested_in():
     unstated = [row[0] for row in rooted if "cleanup phase" not in " ".join(row[1:])]
     assert not unstated, \
         f"a row naming no enclosing phase must state that it is a cleanup phase: {unstated}"
+
+
+def test_the_phase_table_states_the_figures_each_budget_is_arrived_at():
+    """Where a row explains its budget, it repeats the number beside the token the call passes - the
+    600 seconds an artifact download has are stated twice, once as the budget and once as the
+    ceiling a shorter driver deadline cuts down. The second column is held to the call site already,
+    so an explanation repeating a number the code no longer passes is exactly what would go stale
+    unread: an operator would read one figure in the budget column and another in the sentence
+    beside it."""
+    arrived = budget_figures(VERIFIER)
+    stated = GUIDE.phase_figures(LAUNCH)
+    # The labels themselves are held by the reading above; comparing the sets here keeps a missing
+    # row from being read as a row that states no figure.
+    assert set(stated) == set(arrived), (
+        "the phase table disagrees with the phases a branch opens: "
+        f"{sorted(set(stated) ^ set(arrived))}")
+    drifted = {label: (sorted(figures), sorted(arrived[label]))
+               for label, figures in stated.items() if figures != arrived[label]}
+    assert not drifted, (
+        "the phase table explains a budget with a figure a branch does not arrive at it with "
+        f"(stated, arrived at): {drifted}")
+    # A reading that found no figure at all would pass against any table, and the rows that state
+    # one are the two phases a branch bounds itself rather than inheriting a deadline.
+    assert sum(len(figures) for figures in stated.values()) >= 2, \
+        "a phase table stating no figure at all would hold this reading to nothing"
 
 
 def test_reward_key_table_names_every_published_reward_key():
