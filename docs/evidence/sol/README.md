@@ -69,6 +69,14 @@ passed to AISimulate for the optional independent operator check.
   capture it names, and drives the recost itself — over the committed captures, and over a synthetic
   evidence directory with a stand-in build for the command path — so the arithmetic and the refusals
   behind a published row stay checkable without the external AISimulate build.
+- The same holds for `llada.json`, which records the SHA-256 of
+  `scripts/analysis/reprice_llada_routing_sol.py` beside the workload and hardware-model digests it
+  read. That calculator prices every phase outside its retained operator budgets from a formula
+  written into it, so `tests/test_llada_routing_sol.py` reads the receipt back against the files of
+  this checkout, holds each of those formulas to the model geometry it is written over, and drives
+  both the command and the extractor — over stand-in captures on hardware models whose rates are
+  powers of two, and over a stand-in audit directory — so a phase cost and the refusals guarding it
+  stay checkable term by term.
 - Only the five Lite tasks have SOL evidence here. The eight extended H20 tasks have no preset, so
   `scripts/analysis/audit_sol.py` reports their `sol_score` as unavailable; see
   [the audit guide](../../sol-audit.md).
