@@ -61,7 +61,6 @@ from tests.delivery_rejections import (
 from tests.guide_tables import (
     ROOT,
     Coverage,
-    Built,
     Case,
     Guide,
     artifact_names,
@@ -81,7 +80,6 @@ from tests.guide_tables import (
     rejections,
     returned_texts,
     shapes,
-    stem,
     string_literals,
     unexplained,
 )
@@ -896,16 +894,6 @@ def driving_cases(module: str) -> tuple[Case, ...]:
     return tuple(case for tests in DRIVEN_BY[module] for case in named_cases(tests))
 
 
-def documenting_row(found: Coverage, built: Built) -> str:
-    """Return the row of this table that stands for one failure, so a gap is reported by row.
-
-    A failure no row was credited with is reported by its stem instead; the readings above are what
-    hold every one of these to a row, so there is nothing for this one to say about it twice.
-    """
-    return next((message for message, rejection in found.credited if rejection == built),
-                stem(built))
-
-
 @pytest.mark.parametrize("module", tuple(DRIVEN_BY), ids=[Path(name).stem for name in DRIVEN_BY])
 def test_every_failure_this_table_documents_is_driven_by_a_case_that_names_it(module):
     """The third direction of the binding: a row an operator is sent to has to be reachable.
@@ -923,13 +911,13 @@ def test_every_failure_this_table_documents_is_driven_by_a_case_that_names_it(mo
     attributed_rows = row_attribution(module)
     found = driven(attributed_rows.read, driving_cases(module))
     assert found.read, f"{module} builds no failure for the cases in {DRIVEN_BY[module]} to drive"
-    undriven = [documenting_row(attributed_rows, built) for built in found.undriven()]
+    undriven = [attributed_rows.documenting(built) for built in found.undriven()]
     assert not undriven, (
         f"docs/training.md sends an operator to {undriven}, but no case in {DRIVEN_BY[module]} "
         f"reaches that failure of {module}; drive it from a case named after it, or drop the row "
         "together with the failure"
     )
-    positional = [documenting_row(attributed_rows, built) for built in found.positional()]
+    positional = [attributed_rows.documenting(built) for built in found.positional()]
     assert not positional, (
         f"docs/training.md sends an operator to {positional}, which is driven only from a table "
         f"row pytest numbers by position, so no review of {module} can cite the case; declare "

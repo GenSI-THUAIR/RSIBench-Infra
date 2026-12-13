@@ -21,6 +21,11 @@ that spell their message differently, no row may be left standing for none, and 
 piece that rejections it does not stand for build as well, which would leave it holding its own by
 elimination and reachable from every other message of the module.
 
+Those two are held to still being reachable as well, because none of the readings above says that
+anything still arrives at a sentence the table promises: every failure of theirs has to be driven by
+a case of this suite named after it, so a guard tightened upstream or a probe answered a step
+sooner is reported by the row an operator would have been sent to.
+
 What a row quotes in its first column is a piece, so what it writes in its fix is held too: a row
 spelling the whole message out there is held to the shape the statement builds, and one marking a
 piece of some other text - the prefix a rank's tail arrives under - to the module still writing that
@@ -50,7 +55,10 @@ class enters it: a budget bounded by a deadline a row no longer names reads as t
 from __future__ import annotations
 
 import ast
+from pathlib import Path
 import re
+
+import pytest
 
 from tests.delivery_rejections import (
     DELIVERY,
@@ -61,13 +69,16 @@ from tests.delivery_rejections import (
 from tests.guide_tables import (
     BACKTICKED,
     ROOT,
+    Case,
     Coverage,
     Guide,
     artifact_names,
     budget_figures,
     calls_to,
     coverage,
+    driven,
     imported_names,
+    named_cases,
     nesting,
     parsed,
     phases,
@@ -142,6 +153,18 @@ SILENT_PROCESS_RECEIPTS = {
 # per-rank name is matched against the f-string a module spells it with.
 RECEIPT = re.compile(r"^[\w.-]+(?:<n>[\w.-]*)?\.(?:json|log|tar\.gz)$")
 RANK = re.compile(re.escape("<n>"))
+# Where each completely covered module's failures are driven from. Only these two are read in that
+# direction, because only their coverage is complete: a row of a module this guide documents in part
+# may well be driven from a case of the training route's suites, and holding it here would report a
+# gap that guide already owns. The delivery helpers are listed across every suite that drives one of
+# the rejections this route can reach, since the helpers are entered from the host verifier, from the
+# Ray isolation boundary, and from the detached driver alike.
+DRIVEN_BY = {
+    LIVENESS: ("tests/test_service_liveness_diagnostics.py",),
+    DELIVERY: ("tests/test_patch_eval.py", "tests/test_ray_isolation_boundaries.py",
+               "tests/test_ray_isolation_contract.py", "tests/test_serve_port_probe.py",
+               "tests/test_infer_failure_diagnostics.py", "tests/test_train_detached_driver.py"),
+}
 
 
 def verifier_imports() -> set[str]:
@@ -328,6 +351,46 @@ def test_every_row_of_a_completely_covered_module_quotes_a_piece_only_its_reject
             f"they do not stand for build as well ({ambiguous}); quote the stem of the message "
             "each row explains, so a different failure cannot be read through this fix"
         )
+
+
+def driving_cases(module: str) -> tuple[Case, ...]:
+    """Return every case that holds a refusal of one module to a sentence, by its pytest id."""
+    return tuple(case for tests in DRIVEN_BY[module] for case in named_cases(tests))
+
+
+@pytest.mark.parametrize("module", tuple(DRIVEN_BY), ids=[Path(name).stem for name in DRIVEN_BY])
+def test_every_failure_this_guide_documents_whole_is_driven_by_a_case_that_names_it(module):
+    """The third direction of the binding, for the two modules this guide covers completely.
+
+    The readings above hold each row to a statement that still builds its message and each statement
+    to a row, which leaves a failure free to stop being raised at all - a guard tightened upstream,
+    a probe answered a step sooner, a branch that returns early now - while the table goes on
+    promising a sentence nothing arrives at. A case that drives the failure closes that, and this
+    holds the case to its name as well: a case pytest numbers by position cannot be cited by a
+    reviewer or by whoever reworks the module next, so a failure driven only from one is reported
+    here as driven by nothing nameable. The last reading guards the sentence itself - one short
+    enough to sit inside two of these failures keeps passing while the one it was written for is
+    reworded into the other, so it names neither.
+    """
+    attributed_rows = completely_covered()[module]
+    found = driven(attributed_rows.read, driving_cases(module))
+    assert found.read, f"{module} builds no failure for the cases in {DRIVEN_BY[module]} to drive"
+    undriven = [attributed_rows.documenting(built) for built in found.undriven()]
+    assert not undriven, (
+        f"docs/evaluation.md sends an operator to {undriven}, but no case in {DRIVEN_BY[module]} "
+        f"reaches that failure of {module}; drive it from a case named after it, or drop the row "
+        "together with the failure"
+    )
+    positional = [attributed_rows.documenting(built) for built in found.positional()]
+    assert not positional, (
+        f"docs/evaluation.md sends an operator to {positional}, which is driven only from a table "
+        f"row pytest numbers by position, so no review of {module} can cite the case; declare "
+        "`ids=` naming the defect each row plants"
+    )
+    assert not found.unspecific(), (
+        f"cases in {DRIVEN_BY[module]} holding a sentence that names more than one failure of "
+        f"{module}: {found.unspecific()}"
+    )
 
 
 def test_the_host_table_leaves_out_the_delivery_rejections_this_route_cannot_produce():

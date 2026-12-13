@@ -104,9 +104,11 @@ the name pytest runs it under, which is the id a table of defects declares for t
 sentence or the function itself where no table parameterizes it. The name is the point. A failure
 driven only from a row numbered by position cannot be cited by a row, by a review of the module, or
 by whoever reworks it next, so a sentence carried under no name counts as none, and is reported as
-such rather than as undriven. What a case holds is read at the `pytest.raises` driving it and in
-what it asserts about the message it caught, and nowhere else: a fixture key or a planted value
-that happens to read as a piece of a message would stand in for a sentence no case ever asserted.
+such rather than as undriven. What a case holds is read at the expectation driving it, in what it
+asserts about the message it caught, and - where the suite catches a family of refusals in one
+place - off the helper that hands the refusal back, in both dialects this suite is written in. It
+is read nowhere else: a fixture key or a planted value that happens to read as a piece of a message
+would stand in for a sentence no case ever asserted.
 """
 from __future__ import annotations
 
@@ -178,10 +180,19 @@ A_NAME = re.compile(r"\w")
 JOINERS = ("-", "_", ".")
 
 
-# How a case of a test suite holds the message of the refusal it drove: the keyword the refusal is
-# matched at, and the attribute the message of a caught exception is read off.
+# How a case of a test suite holds the message of the refusal it drove. The suite is written in two
+# dialects and both are read: `pytest.raises` names the pattern it matches at a keyword, while
+# `assertRaisesRegex` hands the same pattern over as its second argument, and a plain `assertRaises`
+# carries no pattern at all - a case using it asserts the message afterwards, off the attribute the
+# context manager bound the exception to.
 MATCHED_AT = "match"
-CAUGHT = "value"
+MATCHED_POSITIONALLY = "assertRaisesRegex"
+CATCHES = frozenset({"raises", "assertRaises", MATCHED_POSITIONALLY})
+CAUGHT = frozenset({"value", "exception"})
+# The assertions that compare a caught message with the sentence a case holds. Only these two are
+# read: `assertNotIn` states a sentence the message must *not* carry, and an assertion about a
+# prefix or about the truth of something holds no sentence a refusal could be credited to.
+ASSERTED_BY = frozenset({"assertEqual", "assertIn"})
 # What a `match=` pattern spends on the shape of a message rather than on its text. A run of literal
 # text ends at each of these, because what follows is matched by position or by repetition and is
 # not text the message has to carry.
@@ -449,6 +460,16 @@ class Coverage:
                 found[message] = shared
         return found
 
+    def documenting(self, built: Built) -> str:
+        """Return the row credited with one rejection, so a gap elsewhere is reported by row.
+
+        A rejection no row was credited with is named by its own stem instead; the readings above
+        are what hold every rejection to a row, so a reading resting on this one has nothing to say
+        about that twice.
+        """
+        return next((message for message, rejection in self.credited if rejection == built),
+                    stem(built))
+
 
 def coverage(messages: Iterable[str], found: Iterable[Built]) -> Coverage:
     """Credit every text a module builds to the row of one table that names it most specifically.
@@ -645,52 +666,152 @@ class Case(Built):
 def named_cases(module: str) -> tuple[Case, ...]:
     """Return the cases of one test module that hold a refusal to a sentence, by their pytest id.
 
-    A case holds a sentence at the `pytest.raises` driving the refusal, or in an assertion about the
-    message of the exception it caught; both are read, because a case that also asserts what else
-    the failure left behind catches the exception first and compares its message afterwards. Nothing
-    else is read: a fixture key or a planted value that happens to read as a piece of the message
-    would otherwise stand in for a sentence no case ever asserted.
+    A case holds a sentence at the expectation driving the refusal - the `match=` of a
+    `pytest.raises`, or the pattern `assertRaisesRegex` takes beside the class it expects - or in an
+    assertion about the message of the exception it caught; all of them are read, because a case
+    that also asserts what else the failure left behind catches the exception first and compares its
+    message afterwards. A refusal caught through a helper of the case's own class reads the same
+    way: the helper hands the exception back and the sentence is written in the case, which is the
+    side that has a name. Nothing else is read: a fixture key or a planted value that happens to
+    read as a piece of the message would otherwise stand in for a sentence no case ever asserted.
     """
     tree = parsed(module)
+    helpers = catching_helpers(tree)
     held: dict[str | None, list[str]] = {}
 
     def add(name: str | None, sentence: str) -> None:
         if sentence:
             held.setdefault(name, []).append(sentence)
 
-    def read(node: ast.AST, case: ast.AST | None) -> None:
+    def expected(case: ast.AST | None, owner: str | None, node: ast.AST) -> None:
+        """Read the pattern one expectation matches on, through the table parameterizing it."""
+        parameterized = (parameterized_sentences(tree, case, node.id)
+                         if isinstance(node, ast.Name) and case is not None else None)
+        if parameterized is None:
+            add(owner, matched_sentence(tree, node))
+            return
+        for declared, sentence in parameterized:
+            add(f"{owner}[{declared}]" if owner and declared else None, sentence)
+
+    def asserted(owner: str | None, sides: Iterable[ast.AST], caught: Caught) -> None:
+        """Read what one assertion about a caught message compares it with, where it reads one."""
+        sides = list(sides)
+        if not any(caught.read(side) for side in sides):
+            return
+        for side in sides:
+            if not isinstance(side, ast.Call) and not caught.read(side):
+                add(owner, asserted_sentence(tree, side))
+
+    def read(node: ast.AST, case: ast.AST | None, caught: Caught) -> None:
         """Read one node for a sentence, under the case whose body it is written in.
 
         The case is the outermost function around it: a sentence written in a helper nested there
         is still asserted by the case pytest runs, and the table parameterizing it is declared on
         that same function. The case is carried down rather than resolved per node, because
-        resolving it means walking the whole suite again for every node of it.
+        resolving it means walking the whole suite again for every node of it, and what the case
+        bound to a refusal it caught is carried with it for the same reason.
         """
         if case is None and isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            case = node
+            case, caught = node, caught_in(node, helpers)
         owner = case.name if case is not None and case.name.startswith(A_CASE) else None
-        if isinstance(node, ast.Call) and getattr(node.func, "attr", None) == "raises":
-            for keyword in node.keywords:
-                if keyword.arg != MATCHED_AT:
-                    continue
-                parameterized = (parameterized_sentences(tree, case, keyword.value.id)
-                                 if isinstance(keyword.value, ast.Name) and case is not None
-                                 else None)
-                if parameterized is None:
-                    add(owner, matched_sentence(tree, keyword.value))
-                    continue
-                for declared, sentence in parameterized:
-                    add(f"{owner}[{declared}]" if owner and declared else None, sentence)
-        if isinstance(node, ast.Compare) and reads_caught_message(node):
-            for side in (node.left, *node.comparators):
-                if not isinstance(side, ast.Call):
-                    add(owner, asserted_sentence(tree, side))
+        if isinstance(node, ast.Call):
+            called = getattr(node.func, "attr", None)
+            if called == "raises":
+                for keyword in node.keywords:
+                    if keyword.arg == MATCHED_AT:
+                        expected(case, owner, keyword.value)
+            if called == MATCHED_POSITIONALLY and len(node.args) > 1:
+                expected(case, owner, node.args[1])
+            if called in ASSERTED_BY:
+                asserted(owner, node.args, caught)
+        if isinstance(node, ast.Compare):
+            asserted(owner, (node.left, *node.comparators), caught)
         for child in ast.iter_child_nodes(node):
-            read(child, case)
+            read(child, case, caught)
 
-    read(tree, None)
+    read(tree, None, Caught(frozenset(), frozenset(), helpers))
     return tuple(Case(texts=tuple(dict.fromkeys(sentences)), name=name)
                  for name, sentences in held.items())
+
+
+@dataclass(frozen=True)
+class Caught:
+    """What one case of a suite reads the message of a refusal it caught off.
+
+    Three spellings reach the same message, and the first two are scoped to the case that wrote
+    them: the exception a catching block bound there, a name the case bound to that message or to a
+    helper handing one back, and a call to such a helper, which is the same wherever it is written.
+    Scoping the first two is what keeps the reading to a caught refusal - `.value` is an attribute
+    of all sorts of things, and a name planted under the same spelling elsewhere in the suite is
+    some other value entirely.
+    """
+
+    holders: frozenset[str]
+    handed: frozenset[str]
+    helpers: frozenset[str]
+
+    def read(self, node: ast.AST) -> bool:
+        """Say whether one expression reads the message of a refusal this case caught."""
+        node = node.value if isinstance(node, ast.Await) else node
+        if isinstance(node, ast.Name):
+            return node.id in self.handed
+        if isinstance(node, ast.Attribute):
+            return (node.attr in CAUGHT and isinstance(node.value, ast.Name)
+                    and node.value.id in self.holders)
+        if isinstance(node, ast.Call):
+            if stated_name(node.func) == "str":
+                return any(self.read(argument) for argument in node.args)
+            return getattr(node.func, "attr", None) in self.helpers
+        return False
+
+
+def caught_in(case: ast.AST, helpers: frozenset[str]) -> Caught:
+    """Return what one case reads a caught message off, read over its whole body.
+
+    A catching block is written in the case or in a function nested in it, and either way the case
+    is the one pytest runs, so both are read; the names it binds to the message are resolved
+    afterwards, because a helper handing one back is named without any block of the case at all.
+    """
+    holders = frozenset(item.optional_vars.id for node in ast.walk(case)
+                        if isinstance(node, (ast.With, ast.AsyncWith))
+                        for item in node.items
+                        if isinstance(item.context_expr, ast.Call)
+                        and getattr(item.context_expr.func, "attr", None) in CATCHES
+                        and isinstance(item.optional_vars, ast.Name))
+    found = Caught(holders, frozenset(), helpers)
+    return Caught(holders, frozenset(target.id for node in ast.walk(case)
+                                     if isinstance(node, ast.Assign) and found.read(node.value)
+                                     for target in node.targets
+                                     if isinstance(target, ast.Name)), helpers)
+
+
+def hands_back_a_refusal(node: ast.AST, helpers: frozenset[str]) -> bool:
+    """Say whether one function returns a refusal it caught, or the message of one."""
+    caught = caught_in(node, helpers)
+    return any(isinstance(statement, ast.Return) and statement.value is not None
+               and caught.read(statement.value) for statement in ast.walk(node))
+
+
+def catching_helpers(module: ast.Module) -> frozenset[str]:
+    """Return the helpers of one suite that catch a refusal and hand it, or its message, back.
+
+    A test class may drive a family of refusals through one helper of its own and assert each
+    message in the case that called it, which is where the name is. The helper is identified by what
+    it hands back - the exception a catching block bound, or the text of it - so a helper returning
+    anything else cannot let a planted value stand in for a sentence no case asserted. One handing
+    back what another helper caught is read as one too, which is why the reading is repeated until
+    it stops growing: a suite is free to catch the refusal in one place and shape it in another. A
+    case is never read as one: a case asserts its own sentence, and nothing calls it.
+    """
+    helpers: frozenset[str] = frozenset()
+    while True:
+        found = frozenset(node.name for node in ast.walk(module)
+                          if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+                          and not node.name.startswith(A_CASE)
+                          and hands_back_a_refusal(node, helpers))
+        if found <= helpers:
+            return helpers
+        helpers |= found
 
 
 def parameterized_sentences(tree: ast.Module, case: ast.AST,
@@ -731,14 +852,6 @@ def declared_id(row: Iterable[ast.AST]) -> str | None:
     """
     spelled = [text for cell in row for text in string_literals(cell)]
     return spelled[0] if len(spelled) == 1 else None
-
-
-def reads_caught_message(node: ast.Compare) -> bool:
-    """Say whether one comparison reads the message of an exception a case caught."""
-    return any(isinstance(side, ast.Call) and stated_name(side.func) == "str"
-               and any(isinstance(child, ast.Attribute) and child.attr == CAUGHT
-                       for child in ast.walk(side))
-               for side in (node.left, *node.comparators))
 
 
 @dataclass(frozen=True)

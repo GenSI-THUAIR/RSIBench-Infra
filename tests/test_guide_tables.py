@@ -1589,6 +1589,100 @@ def test_a_sentence_asserted_about_a_caught_message_is_read_as_one_its_case_hold
                           name="test_an_exited_driver_is_refused"),)
 
 
+def test_a_case_of_the_other_dialect_holds_the_pattern_it_hands_over_by_position(tmp_path):
+    """Part of this suite is written against `unittest`, where the same expectation takes its
+    pattern as a second argument instead of at a keyword. A reading that knew only the keyword
+    would report every refusal those modules drive as reached by nobody."""
+    found = named_cases(suite(tmp_path, """
+        class WatchTest(unittest.TestCase):
+            def test_a_grace_of_zero_is_refused(self):
+                with self.assertRaisesRegex(ValueError, "grace must be positive"):
+                    watch([], 0, 0)
+    """))
+    assert found == (Case(texts=("grace must be positive",),
+                          name="test_a_grace_of_zero_is_refused"),)
+
+
+def test_a_sentence_asserted_about_an_exception_a_case_bound_is_read_as_one_it_holds(tmp_path):
+    """The same dialect's way of holding a sentence when the expectation carries no pattern: the
+    case binds the exception the context manager caught and asserts about its message afterwards."""
+    found = named_cases(suite(tmp_path, """
+        class WatchTest(unittest.TestCase):
+            def test_a_rank_outside_the_topology_is_refused(self):
+                with self.assertRaises(ValueError) as raised:
+                    watch([], 1, 9)
+                self.assertIn("is outside the topology", str(raised.exception))
+    """))
+    assert found == (Case(texts=("is outside the topology",),
+                          name="test_a_rank_outside_the_topology_is_refused"),)
+
+
+def test_a_sentence_asserted_about_anything_but_a_caught_refusal_is_left_unread(tmp_path):
+    """`.value` is an attribute of all sorts of things a case measures, so the reading is scoped to
+    the names an expectation bound: a case comparing a recorded reading with a sentence would
+    otherwise be credited with driving whichever refusal spells that sentence."""
+    assert named_cases(suite(tmp_path, """
+        class WatchTest(unittest.TestCase):
+            def test_a_record_carries_the_measurement_it_was_built_from(self):
+                record = measure()
+                self.assertEqual(record.value, "grace must be positive")
+    """)) == ()
+
+
+def test_a_sentence_a_case_states_a_message_must_not_carry_is_read_as_held_by_nobody(tmp_path):
+    """Such a case asserts the absence of the sentence, so crediting it would report the refusal it
+    names as driven by a case that passes precisely while nothing reaches it."""
+    assert named_cases(suite(tmp_path, """
+        class WatchTest(unittest.TestCase):
+            def test_a_grace_of_zero_is_refused_for_the_window_alone(self):
+                with self.assertRaises(ValueError) as raised:
+                    watch([], 0, 0)
+                self.assertNotIn("is outside the topology", str(raised.exception))
+    """)) == ()
+
+
+def test_a_refusal_a_case_catches_through_a_helper_is_held_under_the_name_of_the_case(tmp_path):
+    """A suite driving many refusals through one call catches them in a helper and hands back the
+    exception, or its message, for each case to assert about - and is free to catch in one helper
+    and shape the message in another. The case is still what a row cites and what anyone reworking
+    the module runs, so the sentence is held under its name either way."""
+    found = named_cases(suite(tmp_path, """
+        class WatchTest(unittest.TestCase):
+            def refused(self, grace, rank):
+                with self.assertRaises(ValueError) as raised:
+                    watch([], grace, rank)
+                return raised.exception
+
+            def rejected(self, grace, rank):
+                return str(self.refused(grace, rank))
+
+            def test_a_grace_of_zero_is_refused(self):
+                error = self.refused(0, 0)
+                self.assertIn("grace must be positive", str(error))
+
+            def test_a_rank_outside_the_topology_is_refused(self):
+                self.assertIn("is outside the topology", self.rejected(1, 9))
+    """))
+    assert {case.name: case.texts for case in found} == {
+        "test_a_grace_of_zero_is_refused": ("grace must be positive",),
+        "test_a_rank_outside_the_topology_is_refused": ("is outside the topology",),
+    }
+
+
+def test_a_helper_handing_back_anything_else_credits_its_caller_with_no_sentence(tmp_path):
+    """Only a helper that catches a refusal reads this way. One that hands back what the call under
+    test returned is measured by its caller, not driven by it, so a sentence asserted about that
+    result says nothing about which refusal was reached."""
+    assert named_cases(suite(tmp_path, """
+        class WatchTest(unittest.TestCase):
+            def watched(self, grace, rank):
+                return watch([], grace, rank)
+
+            def test_a_watched_run_reports_the_window_it_was_given(self):
+                self.assertIn("grace must be positive", self.watched(1, 0))
+    """)) == ()
+
+
 def test_a_pattern_is_read_as_its_longest_run_of_text_and_an_escape_is_text(tmp_path):
     """What a pattern spends on shape is matched by position or repetition rather than carried by
     the message, so a run of literal text ends there; an escaped metacharacter is text again,

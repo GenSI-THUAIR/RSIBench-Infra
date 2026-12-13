@@ -628,7 +628,8 @@ class StartPatchedServiceTest(unittest.IsolatedAsyncioTestCase):
     async def test_fewer_pods_than_declared_nodes_is_rejected(self) -> None:
         write_config(self.config, serve_node_count=3)
         environment = ServiceEnvironment(pods=("pod-a", "pod-b"))
-        with self.assertRaisesRegex(RuntimeError, "fewer than serve_node_count=3"):
+        with self.assertRaisesRegex(RuntimeError,
+                                    "Job only has 2 pods, fewer than serve_node_count=3"):
             await self.start(environment)
         self.assertEqual(environment.uploads, [])
 
@@ -769,6 +770,15 @@ class RuntimeAdapterEvidenceTest(unittest.IsolatedAsyncioTestCase):
         environment.respond("HARBOR_RUNTIME_ADAPTER",
                             ExecResult(return_code=1, stderr="No such file or directory"))
         with self.assertRaisesRegex(RuntimeError, "No such file"):
+            await self.start(environment)
+
+    async def test_an_evidence_read_that_wrote_to_neither_stream_is_reported(self) -> None:
+        """The failure an operator reads is whichever stream the read wrote, so the fixed text is
+        reachable only when it wrote nothing at all - which is what the guide promises about it, and
+        what a read reporting its own exit code into no stream leaves the host holding."""
+        environment = ServiceEnvironment()
+        environment.respond("HARBOR_RUNTIME_ADAPTER", ExecResult(return_code=1))
+        with self.assertRaisesRegex(RuntimeError, "adapter evidence read failed"):
             await self.start(environment)
 
     async def test_a_missing_evidence_frame_is_rejected(self) -> None:
