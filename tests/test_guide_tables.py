@@ -25,6 +25,13 @@ reading are held here as well, since each is a chain no row could state - a phas
 different chains, one opened outside a `with` statement, one named by a caller - and so are the two
 spellings a row states its own nesting in.
 
+What a row writes beside its quote is read too, because the piece it quotes goes on matching
+whatever the rest of the text becomes. A row spelling the whole message out there is held to the
+shape of the statement that builds it, so a guide may stand a placeholder or a concrete value where
+the module interpolates one but not reword the text around it, and a row marking a piece of some
+other text is held only to the module still writing that piece. Which of the two a token is comes
+from the sentence, and the refusals of both are held here as well.
+
 A table that covers a module completely is read the other way round as well, so the raised side is
 read per `raise` statement rather than per literal: what a row has to cover is a rejection, and the
 exception each one builds is what separates a failure an operator reads from an invariant about the
@@ -54,6 +61,7 @@ from tests.guide_tables import (
     receipt,
     rejections,
     returned_texts,
+    shapes,
     unexplained,
 )
 
@@ -1048,3 +1056,83 @@ def test_a_row_stating_two_enclosing_phases_is_refused(tmp_path):
 
     with pytest.raises(AssertionError, match="two enclosing phases"):
         Guide(str(guide)).phase_nesting("Launch")
+
+
+def test_a_text_a_module_interpolates_is_read_as_the_pieces_around_its_gaps(tmp_path):
+    """A guide spelling a message out in full claims something about the whole text rather than
+    about any one literal of it, so the statement is read as a shape: what the module spells, and
+    where it leaves a value. A text the module collects is read the same way as one it raises,
+    because a guide spells either out and which of the two it is has a reading of its own."""
+    module = written(tmp_path, """
+        def report(index, seconds, limit):
+            label = f"timed_steps[{index}]"
+            return [f"{label}: elapsed_sec={seconds} exceeds {limit}"]
+    """)
+
+    assert sorted(shape.fixed() for shape in shapes(module)) == [
+        (": elapsed_sec=", " exceeds "),
+        ("timed_steps[", "]"),
+    ]
+    whole = next(shape for shape in shapes(module) if "elapsed_sec=" in "".join(shape.fixed()))
+    assert whole.spells("<label>: elapsed_sec=<seconds> exceeds <limit>")
+    assert whole.spells("timed_steps[3]: elapsed_sec=2400 exceeds 1800")
+
+
+def test_a_spelling_that_differs_from_the_text_the_module_spells_is_refused(tmp_path):
+    """A gap is where a value goes, so a guide may put a placeholder there or the concrete value an
+    operator will be holding; the text around it is the module's and may not be reworded, and a
+    spelling that drops part of it is a line an operator would grep for in vain."""
+    module = written(tmp_path, """
+        def probe(pod, detail):
+            raise RuntimeError(f"Ray isolation failed on {pod}: {detail}")
+    """)
+
+    shape, = shapes(module)
+    assert shape.spells("Ray isolation failed on <pod>: <detail>")
+    assert shape.spells("Ray isolation failed on worker-0: connection reset")
+    assert not shape.spells("Ray isolation failed for <pod>: <detail>")
+    assert not shape.spells("Ray isolation failed on <pod>")
+
+
+def test_only_a_token_longer_than_the_message_it_contains_is_read_as_a_spelling(tmp_path):
+    """Every other token of a fix names a field, a path, or a constant, about which this reading
+    says nothing, and a token repeating the row's own quote adds no claim to hold."""
+    guide = tmp_path / "guide.md"
+    guide.write_text(
+        "# Run\n\n## Troubleshooting\n\n| Message | Raised by | Cause and fix |\n"
+        "| --- | --- | --- |\n"
+        "| `failed on` | `probe.py` | `Ray isolation <operation> failed on <pod>`: the probe ran "
+        "but left no `HARBOR_RAY_ISOLATION=` on stdout, so `failed on` is all the log carries |\n")
+
+    assert Guide(str(guide)).spelled_messages("Troubleshooting") == [
+        ("failed on", "probe.py", "Ray isolation <operation> failed on <pod>")]
+
+
+def test_a_piece_the_sentence_marks_is_read_and_a_token_beside_it_is_not(tmp_path):
+    """A marked piece is held only to being written at all, which is what an operator greps for, so
+    it has to be marked as one: reading every token of a fix that way would hold the name of a
+    receipt the row sends an operator to against the literals of the module instead."""
+    guide = tmp_path / "guide.md"
+    guide.write_text(
+        "# Run\n\n## Troubleshooting\n\n| Message | Raised by | Cause and fix |\n"
+        "| --- | --- | --- |\n"
+        "| `probe failed:` | `probe.py` | The probe left no `HARBOR_RAY_STATUS=` line on stdout, "
+        "and a tail a rank's own actor returned arrives prefixed `Ray rank-`. Read "
+        "`status.json` beside the trial |\n")
+
+    assert Guide(str(guide)).marked_pieces("Troubleshooting") == [
+        ("probe failed:", "probe.py", "HARBOR_RAY_STATUS="),
+        ("probe failed:", "probe.py", "Ray rank-"),
+    ]
+
+
+def test_a_failure_table_with_no_column_for_the_fix_is_refused(tmp_path):
+    """Both readings above are of what a row explains, so a table with nowhere to explain anything
+    is reported rather than read as a table with nothing to say."""
+    guide = tmp_path / "guide.md"
+    guide.write_text(
+        "# Run\n\n## Troubleshooting\n\n| Message | Raised by |\n| --- | --- |\n"
+        "| `probe failed:` | `probe.py` |\n")
+
+    with pytest.raises(AssertionError, match="the module behind it"):
+        Guide(str(guide)).spelled_messages("Troubleshooting")

@@ -32,6 +32,10 @@ disagreements it finds between two descriptions of one sample are verdicts on th
 this table documents in part.
 Each quote is also read against the texts of the whole module, so a row cut down to a piece every
 branch builds is reported rather than credited with whichever rejection no longer row claimed.
+What a row writes in its fix is held the same way, because the piece it quotes goes on matching
+whatever the rest of the text becomes: a row spelling the whole failure out there is held to the
+shape the statement builds, and one marking a piece of some other text to the module still writing
+that piece.
 """
 from __future__ import annotations
 
@@ -61,11 +65,14 @@ from tests.guide_tables import (
     dispatched_names,
     imported_names,
     nesting,
+    parsed,
     phases,
     raised_texts,
     reachable_rejections,
     rejections,
     returned_texts,
+    shapes,
+    string_literals,
     unexplained,
 )
 from verify.grading import service_liveness
@@ -935,6 +942,46 @@ def test_the_two_failure_tables_never_claim_the_same_text():
     recorded = {message for message, _ in GUIDE.failure_rows("Performance contract failures")}
     assert not raised & recorded, \
         f"docs/training.md tabulates the same text as raised and as recorded: {raised & recorded}"
+
+
+def test_every_spelled_out_message_keeps_the_shape_the_module_builds():
+    """A row quotes only as much of a failure as will stay stable and then spells the whole thing
+    out in the fix beside it, which is the form an operator matches a line of `gate-result.json` or
+    of a traceback against. The quote in the first column goes on matching while the rest of the
+    text is reworded around it, so the spelling is held to the statement that builds it: the fixed
+    text has to still be the module's, and a placeholder is read only where the module interpolates
+    a value. Being more concrete there is fine - a message rendering a module constant is more use
+    to an operator spelled out - but differing from the text itself leaves a failure nobody can
+    find the key or the line of."""
+    spelled = [*GUIDE.spelled_messages("Troubleshooting"),
+               *GUIDE.spelled_messages("Performance contract failures")]
+    assert len(spelled) >= 16, \
+        "docs/training.md must keep spelling out the failures whose rows quote only a piece"
+    for message, module, token in spelled:
+        built = [shape for shape in shapes(module)
+                 if shape.spells(token) and any(message in piece for piece in shape.fixed())]
+        assert built, (
+            f"docs/training.md spells the {message!r} row's text as {token!r}, but {module} builds "
+            f"no text of that shape; spell it the way the statement does, or quote a piece of it "
+            "rather than the whole"
+        )
+
+
+def test_every_marked_piece_of_a_text_is_still_written_by_the_module_named():
+    """Some rows explain a failure by a piece of another text instead - the one line a probe is
+    expected to leave on stdout - because that piece is what an operator greps a job directory for.
+    The sentence marks it as a piece rather than tabulating it, so nothing of this guide goes red
+    when the module stops writing it, and the operator is left looking for a marker the code no
+    longer emits."""
+    marked = [*GUIDE.marked_pieces("Troubleshooting"),
+              *GUIDE.marked_pieces("Performance contract failures")]
+    assert len(marked) >= 2, \
+        "docs/training.md must keep naming the markers an operator greps a job directory for"
+    for message, module, piece in marked:
+        assert any(piece in text for text in string_literals(parsed(module))), (
+            f"docs/training.md sends an operator reading {message!r} looking for {piece!r}, "
+            f"but {module} no longer writes it"
+        )
 
 
 def test_the_phase_table_names_every_phase_a_branch_opens_with_the_budget_it_is_given():

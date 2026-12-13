@@ -40,6 +40,17 @@ a field name or a status to the phases a route opens. The phases of several modu
 label for that reading, since a sentence of a guide the whole tree shares may name a phase of any
 route.
 
+A row quotes in its first column only as much of a message as will stay stable, and then writes the
+whole thing out in the sentence beside it with a placeholder where the message interpolates a value.
+That spelling is what an operator matches a log line against, and the quote in the first column goes
+on matching while the rest of the message is reworded around it, so it is held against the module
+too: the texts that module builds are read as shapes - the pieces it spells out, with a gap wherever
+it interpolates - and one of them has to spell the whole token out. A guide may be more concrete
+than a shape where the message interpolates a value, since that is the value an operator will have
+in hand, but may not differ from it where the message is fixed. A sentence that marks a piece of a
+text instead - the prefix a line carries, the line itself - states only that the module builds that
+piece, and is held to exactly that.
+
 Coverage is read by specificity rather than by bare containment, because a row quotes only the
 fixed part of a message: a short quote also matches the longer message of a different rejection,
 which would let the row covering it stand in for a rejection that has no row of its own. It is
@@ -77,6 +88,10 @@ NESTED_IN = re.compile(r"(?:nested in|the enclosing) (?:the )?`?([^`\s]+)`?(?: p
 # being called. Only a token the sentence itself calls a phase is read, because every other quoted
 # token of such a section names a field, a status, or a file.
 NAMED_PHASE = re.compile(r"`([^`]+)` phase\b")
+# How a sentence marks a piece of a text rather than the whole of one: the prefix a line carries, or
+# the line itself. Such a token claims only that the module builds that piece, which is all an
+# operator needs to grep for it, so it is read apart from a token spelling a whole message out.
+MARKED_PIECE = re.compile(r"prefix(?:ed)?\s+`([^`]+)`|`([^`]+)`\s+line\b")
 
 
 # The annotations a function uses to promise a container of failure texts to its caller.
@@ -483,6 +498,46 @@ def reachable_rejections(module: str, entry_points: Iterable[str]) -> list[Rejec
 def raised_texts(module: str) -> list[str]:
     """Return the literals a `raise` statement of one module builds its message from."""
     return [text for rejection in rejections(module) for text in rejection.texts]
+
+
+@dataclass(frozen=True)
+class Shape:
+    """One text a module interpolates a value into: the pieces it spells out, with `None` for a gap.
+
+    A guide spelling a message out in full is making a claim about the whole text and not about any
+    one literal of it, so the statement that builds it is read as a shape. What a guide may not
+    differ from is the text the module spells; what stands in a gap is a value, which a guide is
+    free to write as a placeholder or as the concrete one an operator will be holding.
+    """
+
+    pieces: tuple[str | None, ...]
+
+    def fixed(self) -> tuple[str, ...]:
+        """Return the pieces the module spells out, which are what a guide is held to."""
+        return tuple(piece for piece in self.pieces if piece is not None)
+
+    def spells(self, text: str) -> bool:
+        """Say whether one text is this shape with something standing in each of its gaps."""
+        pattern = "".join(r"\s*.*?\s*" if piece is None else re.escape(piece.strip())
+                          for piece in self.pieces)
+        return re.fullmatch(pattern, text, re.DOTALL) is not None
+
+
+def shapes(module: str) -> list[Shape]:
+    """Return the shape of every text one module interpolates a value into.
+
+    Read over the whole module rather than over its `raise` statements, because a guide spells out
+    a failure the module records as readily as one it raises, and which of the two it is already has
+    a reading of its own: this one only asks whether the module still spells the text that way.
+    """
+    found: list[Shape] = []
+    for node in ast.walk(parsed(module)):
+        if not isinstance(node, ast.JoinedStr):
+            continue
+        found.append(Shape(tuple(
+            part.value if isinstance(part, ast.Constant) and isinstance(part.value, str) else None
+            for part in node.values)))
+    return found
 
 
 @dataclass(frozen=True)
@@ -1068,3 +1123,37 @@ class Guide:
         """Return the quoted message and module of every row of one failure table."""
         _, *body = self.tables(title)[0]
         return [(self.quoted(row[0]), self.quoted(row[1])) for row in body]
+
+    def explained_rows(self, title: str) -> list[tuple[str, str, str]]:
+        """Return the message, the module, and the explanation of every row of one failure table."""
+        header, *body = self.tables(title)[0]
+        assert len(header) == 3, (
+            f"{self.path}: '{title}' must tabulate a failure, the module behind it, and the fix")
+        return [(self.quoted(row[0]), self.quoted(row[1]), row[2]) for row in body]
+
+    def spelled_messages(self, title: str) -> list[tuple[str, str, str]]:
+        """Return every message one failure table spells out in full, with the module it names.
+
+        A row quotes only as much of a message as will stay stable and then writes the whole thing
+        out in the sentence beside it, which is the spelling an operator matches a log line against.
+        A token of that sentence containing the row's own quoted message and longer than it is read
+        as that spelling; every other token names a field, a path, or a constant, about which this
+        reading says nothing. A section whose rows all quote their message whole has none, so the
+        reading is empty rather than refused and a guide is held over its failure tables together.
+        """
+        return [(message, module, token)
+                for message, module, cell in self.explained_rows(title)
+                for token in self.quotes(cell) if message in token and token != message]
+
+    def marked_pieces(self, title: str) -> list[tuple[str, str, str]]:
+        """Return every piece of a text one failure table marks, with the module it names.
+
+        Where a row explains a failure by a piece of some other text - the prefix the line carries,
+        the line an operator greps for - the claim is only that the module still builds that piece,
+        so it is read apart from a token spelling a whole message out and held to the literals of
+        the module. Marking it in the sentence is what tells such a token from a field or a path
+        quoted beside it; a table marking none is read as empty, for the reason above.
+        """
+        return [(message, module, first or rest)
+                for message, module, cell in self.explained_rows(title)
+                for first, rest in MARKED_PIECE.findall(cell)]

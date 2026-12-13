@@ -21,6 +21,12 @@ that spell their message differently, no row may be left standing for none, and 
 piece that rejections it does not stand for build as well, which would leave it holding its own by
 elimination and reachable from every other message of the module.
 
+What a row quotes in its first column is a piece, so what it writes in its fix is held too: a row
+spelling the whole message out there is held to the shape the statement builds, and one marking a
+piece of some other text - the prefix a rank's tail arrives under - to the module still writing that
+piece. Both are where a reworded message rots unseen, since the piece in the first column goes on
+matching whatever the rest of it becomes.
+
 One row is held against more than its own text. The note a silent process leaves cannot be
 explained by the log it did not write, so its row names what that process was handed instead: the
 receipts it sends an operator to are bound to the modules that write them, and the two processes it
@@ -60,8 +66,10 @@ from tests.guide_tables import (
     raised_texts,
     rejections,
     returned_texts,
+    shapes,
     stated_budget,
     stated_name,
+    string_literals,
     unexplained,
 )
 from verify.delivery import serve_controller
@@ -455,6 +463,43 @@ def test_the_two_tables_never_claim_the_same_text():
     job = {message for message, _ in GUIDE.failure_rows(JOB)}
     assert not host & job, \
         f"docs/evaluation.md tabulates the same text on both sides: {host & job}"
+
+
+def test_every_spelled_out_message_keeps_the_shape_the_module_builds():
+    """A row quotes only as much of a message as will stay stable and then spells the whole thing
+    out in the fix beside it, which is the form an operator matches a log line against. The quote in
+    the first column goes on matching while the rest of the message is reworded around it, so the
+    spelling is held to the statement that builds it: the fixed text has to still be the module's,
+    and a placeholder is read only where the module interpolates a value. Being more concrete there
+    is fine - a message rendering a module constant is more use to an operator spelled out - but
+    differing from the text itself leaves an operator grepping for a line nothing writes."""
+    spelled = [*GUIDE.spelled_messages(HOST), *GUIDE.spelled_messages(JOB)]
+    assert len(spelled) >= 8, \
+        "docs/evaluation.md must keep spelling out the messages whose rows quote only a piece"
+    for message, module, token in spelled:
+        built = [shape for shape in shapes(module)
+                 if shape.spells(token) and any(message in piece for piece in shape.fixed())]
+        assert built, (
+            f"docs/evaluation.md spells the {message!r} row's message as {token!r}, but {module} "
+            f"builds no text of that shape; spell it the way the statement does, or quote a piece "
+            "of the message rather than the whole of it"
+        )
+
+
+def test_every_marked_piece_of_a_text_is_still_written_by_the_module_named():
+    """Some rows explain a failure by a piece of another text instead - the prefix a rank's tail
+    arrives under, the one line a probe is expected to leave on stdout - because that piece is what
+    an operator greps a job directory for. The sentence marks it as a piece rather than tabulating
+    it, so nothing of this guide goes red when the module stops writing it, and the operator is left
+    looking for a marker the code no longer emits."""
+    marked = [*GUIDE.marked_pieces(HOST), *GUIDE.marked_pieces(JOB)]
+    assert len(marked) >= 5, \
+        "docs/evaluation.md must keep naming the markers an operator greps a job directory for"
+    for message, module, piece in marked:
+        assert any(piece in text for text in string_literals(parsed(module))), (
+            f"docs/evaluation.md sends an operator reading {message!r} looking for {piece!r}, "
+            f"but {module} no longer writes it"
+        )
 
 
 def test_the_phase_table_names_every_phase_a_scored_run_opens_with_the_budget_it_is_given():
