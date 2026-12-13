@@ -211,7 +211,7 @@ Each directory below carries a guide describing what it owns and where its contr
 | [`tests/`](tests/README.md) | Protocol, execution, scoring, and release checks |
 
 Audit a checkout offline — documentation links, quoted paths, task contracts, run configurations,
-and the contamination canary — without cloud credentials or a GPU:
+the checks the CI workflow runs, and the contamination canary — without cloud credentials or a GPU:
 
 ```bash
 python scripts/release/check_repo_health.py

@@ -67,6 +67,7 @@ python scripts/release/check_repo_health.py --only links
 | `callables` | Every function or method this repository's own modules define is still named by a reference the checkout makes — a call, an attribute, or an import — so a helper nothing reaches is reported instead of outliving its last caller. |
 | `tasks` | Every task keeps the public contract: compiled artifacts present, digest-pinned public image, 40-character model revision, manifest digests matching `runtimes/`, mounts under `/mnt/rsibench`, a positive baseline denominator, and an executable oracle solution that packs the layer artifact. |
 | `configs` | Every `configs/harbor-*.yaml` points at tracked task directories, tracked environment and verifier modules, and a relative jobs directory. |
+| `workflows` | Every check the contributor checklist publishes is run by a workflow that triggers on a pull request, and every check a workflow runs is published by that checklist. The paths a workflow runs stay tracked, a grep of a canary document quotes the canary itself, and the pinned interpreter stays inside the `requires-python` range of `pyproject.toml`. |
 | `canary` | The contamination canary stays in `README.md`, `PROVENANCE.md`, the instruction template, and every compiled instruction. |
 | `language` | Every tracked text file keeps the English-only rule: no CJK or fullwidth characters outside the exemptions listed in the script, and no exemption that has stopped covering a file. |
 
@@ -136,6 +137,28 @@ a function makes to itself answers it, recursion being indistinguishable here fr
 outside; and a string literal is not read at all, or the wording of a log message would answer for
 the helper it names. What the group reports is therefore a callable this repository names nowhere,
 not every callable whose last real caller has gone.
+
+The `workflows` group covers the one file whose rot is silent in both directions. A gate that stops
+running a check stays green, so nothing reports the check it dropped; a gate that gains one fails a
+contributor on a command the documentation never told them to run. The two sides are therefore read
+as commands and compared both ways: the fenced block under
+[Local Validation Checklist](../CONTRIBUTING.md#local-validation-checklist) against the shell bodies
+of every step of every job under `.github/workflows/`. Only commands entering this repository are
+read — a module entry point or a tracked script — so the installer, the shell, and the runner prefix
+a workflow wraps the same command in stay out of the comparison, and a command is normalized to
+single spaces and cut at the first shell operator before the two sides meet. The arguments are part
+of the command: a gate that runs a narrower selection than the checklist publishes is reported
+rather than accepted, which is what makes the pair of readings a contract instead of a spell check.
+This group is what reported the checklist that could not be run from a fresh clone at all — the
+compiled task artifacts are untracked by design, the gate compiled them, and the published checklist
+went straight to `--check`, which reports every one of them as missing until a compile has run.
+Three narrower readings travel with it, each about a workflow rather than about the pair: a path a
+step runs is resolved the way the `paths` group resolves a quoted one, a `grep` of a canary document
+has to quote the canary itself rather than a prefix of it, and a pinned interpreter has to fall
+inside the `requires-python` range — including the quoting, because YAML reads an unquoted `3.10` as
+the number `3.1` and installs an interpreter the workflow never asked for. A workflow running none
+of these checks is not reported for its own sake; what is reported is a repository where no workflow
+runs the published checks on a pull request at all.
 
 The `language` group enforces the English-only rule of [CONTRIBUTING.md](../CONTRIBUTING.md#task-contract-rules)
 without touching the published protocol. `check_repo_health.NON_ENGLISH_EXEMPTIONS` maps a path glob

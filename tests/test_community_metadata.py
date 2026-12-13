@@ -7,7 +7,7 @@ import re
 import pytest
 import yaml
 
-from scripts.release.check_repo_health import relative_link_targets
+from scripts.release.check_repo_health import checklist_commands, relative_link_targets
 from scripts.release.export_source import findings
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -157,10 +157,21 @@ def test_issue_template_config_routes_security_and_leaderboard_traffic():
 
 
 def test_pull_request_template_carries_the_local_validation_checklist():
+    """The template restates the checklist, so it is held to it command for command and in order.
+
+    A contributor reads the template rather than CONTRIBUTING.md while opening the pull request, so
+    a command one side gains is a command the other side silently stops asking for. The `workflows`
+    group of the health check holds the same checklist to the CI workflow.
+    """
     text = PR_TEMPLATE.read_text()
-    for command in ('python -m schemas.build --check tasks/*/', 'python -m pytest tests -q',
-                    'python scripts/release/export_source.py'):
-        assert command in text, command
+    published, found = checklist_commands((ROOT / 'CONTRIBUTING.md').read_text())
+    restated, present = checklist_commands(text, heading='## Local validation')
+    assert found and present, 'both documents must keep the section the checklist lives under'
+    assert list(restated) == list(published) and published
+    for command in ('python -m schemas.build tasks/*/', 'python -m schemas.build --check tasks/*/',
+                    'python -m pytest tests -q', 'python scripts/release/export_source.py',
+                    'python scripts/release/check_repo_health.py'):
+        assert command in published, command
     assert text.count('- [ ]') >= 8
     assert 'task.yaml' in text and 'instruction.md' in text
     assert '9e4c7f1a-3b8d-4e20-9a61-5c0f8d2b4e73' not in text, 'the canary belongs in published docs only'

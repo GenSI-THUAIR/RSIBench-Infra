@@ -21,11 +21,18 @@ Before opening a pull request, run the offline verification suite from the repos
 ```bash
 uv sync --frozen --extra modal
 source .venv/bin/activate
+python -m schemas.build tasks/*/
 python -m schemas.build --check tasks/*/
 python -m pytest tests -q
 python scripts/release/export_source.py
 python scripts/release/check_repo_health.py
 ```
+
+`task.toml`, `instruction.md`, and `tests/verifier-config.json` are compiled from `task.yaml` and
+stay untracked, so the first command is what a fresh clone needs before anything can compare them:
+`--check` and the health check both report every compiled artifact as missing until it has run. The
+[CI workflow](.github/workflows/ci.yml) runs this same list on every pull request, and the
+`workflows` group of the health check reports a gate and a checklist that stop agreeing.
 
 [tests/README.md](tests/README.md) maps the suite to its areas and explains how to run one module or
 one topic, which fixtures are committed, and which cases skip when an optional dependency is absent.
@@ -35,8 +42,9 @@ relative documentation link, anchor, and quoted repository path, holds every ver
 protocol name documentation quotes to the module that declares it, every contract field path it
 quotes to the module that still reads it, and every module constant it quotes to the module that
 still binds it, holds every function and method this repository's own modules define to a reference
-the checkout still makes, and re-reads each task contract for pinned digests, public mount prefixes, a
-positive baseline denominator, and an intact contamination canary. See
+the checkout still makes, holds the checks a workflow runs to the checklist above and back, and
+re-reads each task contract for pinned digests, public mount prefixes, a positive baseline
+denominator, and an intact contamination canary. See
 [docs/development.md](docs/development.md#repository-health-check) for the check groups.
 
 ## Task Contract Rules

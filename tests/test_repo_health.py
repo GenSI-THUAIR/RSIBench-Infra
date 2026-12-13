@@ -38,6 +38,7 @@ from scripts.release.check_repo_health import (
     check_run_configs,
     check_task,
     check_tasks,
+    check_workflows,
     defined_callables,
     documented_constants,
     documented_fields,
@@ -51,10 +52,13 @@ from scripts.release.check_repo_health import (
     path_matches,
     referenced_names,
     relative_link_targets,
+    repository_command,
     resolve_link,
     run_checks,
     tracked_modules,
     tracked_text_lines,
+    version_satisfies,
+    workflow_triggers,
 )
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -1379,6 +1383,196 @@ def test_check_run_configs_names_a_configuration_the_working_tree_cannot_read(tm
     repo = config_repo(tmp_path, run_config())
     damage(tmp_path / "configs/harbor-modal.yaml")
     assert check_run_configs(repo) == [f"configs/harbor-modal.yaml: Harbor run configuration {cause}"]
+
+
+# --- The gate and the checklist it is held to ---------------------------------------------------
+
+WORKFLOW_NAME = ".github/workflows/ci.yml"
+GATE_COMMANDS = ("python -m schemas.build tasks/*/", "python -m pytest tests -q",
+                 "python scripts/release/export_source.py")
+
+
+def checklist_document(*commands: str) -> str:
+    """Return a CONTRIBUTING.md whose validation checklist publishes the given commands."""
+    published = "\n".join(commands)
+    return ("# Contributing\n\n## Local Validation Checklist\n\nRun these from the root:\n\n"
+            f"```bash\nuv sync --frozen --extra modal\nsource .venv/bin/activate\n{published}\n```\n\n"
+            "## Task Contract Rules\n\nNothing here is a gate: `python -m pytest tests/unit -q`.\n")
+
+
+def workflow_document(*commands: str, trigger: str = "pull_request", version: str = "'3.12'") -> str:
+    """Return a workflow whose single job runs the given commands behind the uv runner."""
+    steps = "".join(f"      - name: Step {index}\n        run: uv run {command}\n"
+                    for index, command in enumerate(commands))
+    return ("name: CI\n\n"
+            f"on:\n  {trigger}:\n\n"
+            "jobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n"
+            "      - uses: astral-sh/setup-uv@v5\n        with:\n"
+            f"          python-version: {version}\n{steps}")
+
+
+def gate_repo(tmp_path, *, checklist: str | None = None, workflow: str | None = None,
+              extra: dict[str, tuple[str, int | None]] | None = None) -> Repo:
+    """Materialize a checkout carrying one workflow, one checklist, and the metadata they share."""
+    files = {
+        "CONTRIBUTING.md": (checklist if checklist is not None else checklist_document(*GATE_COMMANDS),
+                            REGULAR_MODE),
+        WORKFLOW_NAME: (workflow if workflow is not None else workflow_document(*GATE_COMMANDS),
+                        REGULAR_MODE),
+        "pyproject.toml": ('[project]\nrequires-python = ">=3.12,<3.14"\n', REGULAR_MODE),
+        "scripts/release/export_source.py": ("print('scan')\n", REGULAR_MODE),
+    }
+    return fake_repo(tmp_path, files | (extra or {}))
+
+
+def test_check_workflows_accepts_a_gate_that_runs_the_published_checklist(tmp_path):
+    assert check_workflows(gate_repo(tmp_path)) == []
+
+
+def test_check_workflows_reports_a_published_check_no_workflow_runs(tmp_path):
+    """The silent half: a gate that drops a check stays green, so the checklist has to answer."""
+    repo = gate_repo(tmp_path, workflow=workflow_document(*GATE_COMMANDS[:-1]))
+    assert check_workflows(repo) == [
+        "CONTRIBUTING.md:12: no workflow runs this published check: "
+        "python scripts/release/export_source.py"]
+
+
+def test_check_workflows_reports_a_gate_check_the_checklist_does_not_publish(tmp_path):
+    """The loud half: a contributor cannot reproduce a failure the documentation never named."""
+    repo = gate_repo(tmp_path, checklist=checklist_document(*GATE_COMMANDS[:-1]))
+    assert check_workflows(repo) == [
+        f"{WORKFLOW_NAME}: the gate runs a check the contributor checklist does not publish: "
+        "python scripts/release/export_source.py"]
+
+
+def test_check_workflows_reads_the_arguments_as_part_of_the_command(tmp_path):
+    """A gate running a narrower selection than the checklist publishes is drift, not a synonym."""
+    repo = gate_repo(tmp_path, workflow=workflow_document("python -m schemas.build tasks/*/",
+                                                          "python -m pytest tests/unit -q",
+                                                          GATE_COMMANDS[2]))
+    assert check_workflows(repo) == [
+        "CONTRIBUTING.md:11: no workflow runs this published check: python -m pytest tests -q",
+        f"{WORKFLOW_NAME}: the gate runs a check the contributor checklist does not publish: "
+        "python -m pytest tests/unit -q"]
+
+
+def test_check_workflows_reports_a_gate_that_never_runs_on_a_pull_request(tmp_path):
+    repo = gate_repo(tmp_path, workflow=workflow_document(*GATE_COMMANDS, trigger="schedule"))
+    assert check_workflows(repo) == [
+        ".github/workflows/: no workflow runs the published checks on a pull request"]
+
+
+def test_check_workflows_reports_a_path_the_gate_runs_that_is_not_tracked(tmp_path):
+    repo = gate_repo(tmp_path)
+    repo.tracked.pop("scripts/release/export_source.py")
+    assert check_workflows(Repo(tmp_path, repo.tracked)) == [
+        f"{WORKFLOW_NAME}: the gate runs a path that is not tracked by Git: "
+        "scripts/release/export_source.py"]
+
+
+def test_check_workflows_reports_a_canary_grep_that_quotes_a_prefix(tmp_path):
+    """A truncated literal still greps clean, which is the one way this step degrades in silence."""
+    workflow = workflow_document(*GATE_COMMANDS) + f"      - run: grep -q '{CANARY[:8]}' README.md\n"
+    assert check_workflows(gate_repo(tmp_path, workflow=workflow)) == [
+        f"{WORKFLOW_NAME}: the gate greps README.md for a literal that is not the contamination "
+        f"canary: {CANARY[:8]}"]
+
+
+def test_check_workflows_accepts_the_canary_grep_and_leaves_other_greps_unread(tmp_path):
+    workflow = (workflow_document(*GATE_COMMANDS)
+                + f"      - run: grep -q '{CANARY}' PROVENANCE.md\n"
+                + "      - run: grep -q 'FAIL' /tmp/report.txt\n")
+    assert check_workflows(gate_repo(tmp_path, workflow=workflow)) == []
+
+
+def test_check_workflows_reports_an_interpreter_outside_the_supported_range(tmp_path):
+    repo = gate_repo(tmp_path, workflow=workflow_document(*GATE_COMMANDS, version="'3.11'"))
+    assert check_workflows(repo) == [
+        f"{WORKFLOW_NAME}: pinned interpreter 3.11 is outside the requires-python range of "
+        "pyproject.toml: >=3.12,<3.14"]
+
+
+def test_check_workflows_reports_an_unquoted_interpreter_yaml_reads_as_a_number(tmp_path):
+    """An unquoted 3.10 is the number 3.1, which installs an interpreter nobody asked for."""
+    repo = gate_repo(tmp_path, workflow=workflow_document(*GATE_COMMANDS, version="3.10"))
+    assert check_workflows(repo) == [
+        f"{WORKFLOW_NAME}: python-version must be quoted; YAML reads it as 3.1"]
+
+
+def test_check_workflows_reports_a_checkout_without_a_workflow(tmp_path):
+    repo = gate_repo(tmp_path)
+    repo.tracked.pop(WORKFLOW_NAME)
+    assert check_workflows(Repo(tmp_path, repo.tracked)) == [
+        ".github/workflows/: no tracked workflow found"]
+
+
+@pytest.mark.parametrize("checklist, problem", [
+    ("# Contributing\n\n## Task Contract Rules\n\nNo checklist here.\n",
+     "no '## Local Validation Checklist' section publishes the commands a gate has to run"),
+    ("# Contributing\n\n## Local Validation Checklist\n\n```bash\nuv sync --frozen\n```\n",
+     "the local validation checklist publishes no command that enters this repository"),
+])
+def test_check_workflows_separates_a_missing_checklist_from_an_empty_one(tmp_path, checklist, problem):
+    """The two need different fixes: a heading that moved, and a checklist that gates nothing."""
+    problems = check_workflows(gate_repo(tmp_path, checklist=checklist))
+    assert problems[0] == f"CONTRIBUTING.md: {problem}"
+
+
+def test_check_workflows_names_a_checklist_the_working_tree_cannot_read(tmp_path):
+    repo = gate_repo(tmp_path)
+    (tmp_path / "CONTRIBUTING.md").unlink()
+    assert check_workflows(repo) == ["CONTRIBUTING.md: contributor checklist is unreadable in the "
+                                     "working tree: No such file or directory"]
+
+
+@pytest.mark.parametrize("workflow, problem", [
+    ("name: CI\non:\n  pull_request:\njobs: []\n", "jobs must be a mapping, not list"),
+    ("name: CI\non:\n  pull_request:\njobs:\n  test: []\n", "jobs.test must be a mapping, not list"),
+    ("name: CI\non:\n  pull_request:\njobs:\n  test:\n    steps: {}\n",
+     "jobs.test.steps must be a list, not dict"),
+    ("name: CI\non:\n  pull_request:\njobs:\n  test:\n    steps:\n      - checkout\n",
+     "jobs.test.steps[0] must be a mapping, not str"),
+])
+def test_check_workflows_names_a_malformed_workflow_once(tmp_path, workflow, problem):
+    """A node of the wrong shape is named rather than raising from the first step that reads it."""
+    problems = check_workflows(gate_repo(tmp_path, workflow=workflow))
+    assert problems[0] == f"{WORKFLOW_NAME}: {problem}"
+
+
+@pytest.mark.parametrize("line, command", [
+    ("uv run python -m pytest tests -q", "python -m pytest tests -q"),
+    ("  python   -m   schemas.build   tasks/*/  ", "python -m schemas.build tasks/*/"),
+    ("$ python scripts/release/check_repo_health.py", "python scripts/release/check_repo_health.py"),
+    ("python -m pytest tests -q  # the suite", "python -m pytest tests -q"),
+    ("python -m pytest tests -q && echo done", "python -m pytest tests -q"),
+    ("uv sync --frozen --extra modal", None),
+    ("source .venv/bin/activate", None),
+    ("grep -q 'canary' README.md", None),
+])
+def test_repository_command_reads_the_command_and_leaves_the_environment_unread(line, command):
+    assert repository_command(line) == command
+
+
+@pytest.mark.parametrize("version, verdict", [
+    ("3.12", True), ("3.13", True), ("3.12.1", True), ("3.14", False), ("3.11", False),
+    ("3.9", False), ("3.13.0rc1", None),
+])
+def test_version_satisfies_compares_a_bound_by_the_segments_it_states(version, verdict):
+    assert version_satisfies(version, ">=3.12,<3.14") is verdict
+
+
+def test_version_satisfies_leaves_a_range_it_cannot_read_unjudged():
+    """An unread specifier makes no comparison rather than a guess that would report a green pin."""
+    assert version_satisfies("3.12", "~=3.12") is None
+
+
+def test_workflow_triggers_reads_the_key_yaml_resolves_to_a_boolean():
+    """GitHub documents the key as `on`, which every YAML 1.1 loader resolves to True."""
+    assert workflow_triggers(yaml.safe_load("on:\n  pull_request:\n  push:\n")) == {"pull_request",
+                                                                                   "push"}
+    assert workflow_triggers(yaml.safe_load("on: [pull_request]\n")) == {"pull_request"}
+    assert workflow_triggers(yaml.safe_load('"on": pull_request\n')) == {"pull_request"}
+    assert workflow_triggers(yaml.safe_load("name: CI\n")) == set()
 
 
 # --- English-only language check ---------------------------------------------------------------

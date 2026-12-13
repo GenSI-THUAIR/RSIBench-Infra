@@ -569,10 +569,19 @@ def test_a_configuration_without_display_metadata_renders_no_instruction(tmp_pat
 
 
 def test_check_mode_reports_every_missing_artifact_and_writes_nothing(tmp_path):
+    """A fresh checkout tracks none of these, so the absence names the command that ends it.
+
+    Check mode runs before the first compile on a clone - the generated files are untracked by
+    design - so reporting the absence alone sends a contributor looking for drift that is not
+    there. The directory in the hint is the one the caller handed in, which is the argument that
+    compiles exactly these artifacts.
+    """
     task_dir = copy_task(LITE_TASK, tmp_path / "lite")
     problems = build_task(task_dir, check=True)
     assert len(problems) == 3
-    assert all("missing, cannot compare under --check" in problem for problem in problems)
+    for problem in problems:
+        assert problem.endswith(f"missing, cannot compare under --check; run "
+                                f"'python -m schemas.build {task_dir}' to compile it"), problem
     for relative in GENERATED:
         assert not (task_dir / relative).exists()
 

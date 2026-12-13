@@ -18,18 +18,20 @@ Paste the outcome of each command you ran from the repository root
 (see [CONTRIBUTING.md](../CONTRIBUTING.md)):
 
 ```text
+python -m schemas.build tasks/*/
 python -m schemas.build --check tasks/*/
 python -m pytest tests -q
 python scripts/release/export_source.py
 python scripts/release/check_repo_health.py
 ```
 
-- [ ] `python -m schemas.build --check tasks/*/` passes (after `python -m schemas.build tasks/*/`
-      if `task.yaml` or a template changed).
+- [ ] `python -m schemas.build --check tasks/*/` passes, after `python -m schemas.build tasks/*/`
+      compiled the artifacts this checkout does not track.
 - [ ] `python -m pytest tests -q` passes, and new or changed executable logic has targeted tests.
 - [ ] `python scripts/release/export_source.py` reports no release blockers.
 - [ ] `python scripts/release/check_repo_health.py` reports no problems (documentation links,
-      quoted paths, task contracts, run configurations, contamination canary).
+      quoted paths, task contracts, run configurations, the checks the CI workflow runs,
+      contamination canary).
 
 ## Contract and release checklist
 

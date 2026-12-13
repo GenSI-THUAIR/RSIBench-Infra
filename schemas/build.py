@@ -27,6 +27,11 @@ import yaml
 from schemas.performance_baseline import validate_performance_baseline
 
 TRAINING_VERIFIER = "verify.training.train_verifier:TrainVerifier"
+# Check mode reports a missing artifact, which on a fresh checkout is every artifact: the generated
+# files are untracked by design, so the absence is the normal state before the first compile rather
+# than drift. The problem therefore names the command that produces them, the way the repository
+# health check names it for the same files.
+UNCOMPILED = "missing, cannot compare under --check; run 'python -m schemas.build {task_dir}' to compile it"
 
 # ---------------------------------------------------------------------------
 # Strict YAML loading with explicit validation errors
@@ -444,7 +449,7 @@ def build_task(task_dir: Path, *, check: bool) -> list[str]:
                 path.write_text(text, encoding="utf-8")
                 print(f"{path}: generated from task.yaml")
             elif not path.exists():
-                problems.append(f"{path}: missing, cannot compare under --check")
+                problems.append(f"{path}: {UNCOMPILED.format(task_dir=task_dir)}")
             elif path.read_text(encoding="utf-8") != text:
                 problems.append(f"{path}: differs from the instruction rendered from task.yaml")
             continue
@@ -458,7 +463,7 @@ def build_task(task_dir: Path, *, check: bool) -> list[str]:
         if check:
             problems.extend(drifts)
             if not path.exists():
-                problems.append(f"{path}: missing, cannot compare under --check")
+                problems.append(f"{path}: {UNCOMPILED.format(task_dir=task_dir)}")
             elif not drifts and path.read_text(encoding="utf-8") != text:
                 print(f"# {path}: semantically identical, formatting differs (normalized on write)")
         else:

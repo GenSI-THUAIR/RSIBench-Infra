@@ -34,6 +34,12 @@ Check groups:
            generated rather than tracked, so run `python -m schemas.build tasks/*/` first.
   configs  Every Harbor run configuration points at tracked task directories, importable
            environment and verifier modules, and a relative jobs directory.
+  workflows Every check the contributor checklist of CONTRIBUTING.md publishes is run by a
+            workflow that triggers on a pull request, and every check a workflow runs is published
+            by that checklist, so neither side gains a gate the other does not state. The paths a
+            workflow runs stay tracked, a grep of a canary document quotes the canary itself, and
+            the interpreter a workflow pins stays inside the requires-python range of
+            pyproject.toml.
   canary   The contamination canary stays in the documents and in all compiled instructions.
   language Every tracked text file keeps the English-only rule of CONTRIBUTING.md: no CJK or
            fullwidth characters outside the exemptions documented in NON_ENGLISH_EXEMPTIONS or a
@@ -44,7 +50,7 @@ Check groups:
 
 Arguments:
   --only  Run a single check group (links, paths, records, fields, constants, callables, tasks,
-          configs, canary, language); default runs all.
+          configs, workflows, canary, language); default runs all.
 
 Problems are printed one per line as `<path>[:<line>]: <description>` and the exit code is 1 when
 any group reports a problem, so continuous integration and the contributor checklist can gate on it.
@@ -156,6 +162,29 @@ UNREACHED_EXEMPTIONS = {
 }
 TASK_YAML = re.compile(r"tasks/([^/]+)/task\.yaml$")
 RUN_CONFIG = re.compile(r"configs/harbor-[\w.-]+\.ya?ml$")
+WORKFLOW = re.compile(r"\.github/workflows/[\w.-]+\.ya?ml$")
+WORKFLOW_ROOT = ".github/workflows/"
+# The checklist a contributor is told to run before opening a pull request, and the heading its
+# block sits under. One document publishes it, so the gate has one thing to agree with.
+CHECKLIST_DOCUMENT = "CONTRIBUTING.md"
+CHECKLIST_HEADING = "## Local Validation Checklist"
+# A command that exercises this repository rather than the environment around it: a module entry
+# point or a tracked script. Environment setup - installing the lockfile, activating the virtual
+# environment - is left unread, because a gate does it differently from a workstation and nothing
+# about the repository rots when it does.
+REPOSITORY_COMMAND = re.compile(r"python\s+(?:-m\s+[\w.]+|[\w./-]+\.py)(?:\s+[^\s|&;#]+)*")
+# The runner a workflow step wraps the same command in, which a workstation inside the virtual
+# environment does not need. Stripping it is what lets the two sides be compared as written.
+RUNNER_PREFIX = "uv run "
+# A grep of one document for one quoted literal, which is how a workflow asserts the canary.
+CANARY_GREP = re.compile(r"grep\s+-\w+\s+'([^']*)'\s+([\w./-]+)")
+# The interpreter a workflow pins and the range the project metadata accepts.
+PYTHON_VERSION_KEY = "python-version"
+PROJECT_METADATA = "pyproject.toml"
+REQUIRES_PYTHON = re.compile(r'^requires-python\s*=\s*"([^"]+)"', re.MULTILINE)
+# Only the two bounds a numeric range is written with are read; any other specifier leaves the
+# comparison unmade rather than guessed at.
+VERSION_BOUND = re.compile(r"(>=|<)\s*(\d+(?:\.\d+)*)")
 # CJK punctuation, ideographs, compatibility ideographs, and fullwidth forms. Latin-1 punctuation
 # such as an em dash stays allowed, so prose and author names in the documents are untouched.
 NON_ENGLISH = re.compile("[\u3000-\u303f\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uff00-\uffef]")
@@ -380,6 +409,9 @@ class Repo:
 
     def run_configs(self) -> list[str]:
         return sorted(name for name in self.tracked if RUN_CONFIG.fullmatch(name))
+
+    def workflows(self) -> list[str]:
+        return sorted(name for name in self.tracked if WORKFLOW.fullmatch(name))
 
 
 def check_links(repo: Repo) -> list[str]:
@@ -1099,6 +1131,195 @@ def check_import_path(repo: Repo, name: str, label: str, import_path: str) -> li
     return []
 
 
+def repository_command(line: str) -> str | None:
+    """Return the repository command a shell line runs, with the workflow runner prefix removed.
+
+    The command is normalized to single spaces so the two sides are compared as commands rather
+    than as the whitespace a block of YAML or a fenced block happens to carry. Everything from the
+    first shell operator or comment is dropped: a line that chains a second command still states
+    the gate it leads with, which is the part the checklist publishes.
+    """
+    text = line.strip().removeprefix("$ ").strip()
+    match = REPOSITORY_COMMAND.match(text.removeprefix(RUNNER_PREFIX).strip())
+    return " ".join(match.group(0).split()) if match else None
+
+
+def checklist_commands(text: str, heading: str = CHECKLIST_HEADING) -> tuple[dict[str, int], bool]:
+    """Return the repository commands the checklist publishes, keyed to the line each is written on.
+
+    The second value states whether the checklist section exists at all: a document that lost the
+    heading publishes nothing, which needs a different fix from a checklist that runs nothing. The
+    heading is a parameter so the same reading answers for a document that restates the checklist,
+    such as the pull request template, rather than being reimplemented beside it.
+    """
+    commands: dict[str, int] = {}
+    section = fenced = found = False
+    for number, line in enumerate(text.splitlines(), start=1):
+        stripped = line.strip()
+        if stripped.startswith("## "):
+            section, fenced = stripped == heading, False
+            found = found or section
+        elif section and stripped.startswith("```"):
+            fenced = not fenced
+        elif section and fenced and (command := repository_command(stripped)):
+            commands.setdefault(command, number)
+    return commands, found
+
+
+def workflow_steps(config: dict, name: str) -> tuple[list[dict], list[str]]:
+    """Return every step of every job of a workflow, with the problems of a malformed one.
+
+    Jobs are read in name order rather than in the order the file writes them: a mapping of jobs
+    states no order, and the problems of one workflow have to read the same way on every run.
+    """
+    jobs, problems = mapping_node(config.get("jobs"), name, "jobs")
+    steps = []
+    for job_id, job in sorted(jobs.items()):
+        block, shape = mapping_node(job, name, f"jobs.{job_id}")
+        problems.extend(shape)
+        declared, shape = sequence_node(block.get("steps"), name, f"jobs.{job_id}.steps")
+        problems.extend(shape)
+        for index, step in enumerate(declared):
+            entry, shape = mapping_node(step, name, f"jobs.{job_id}.steps[{index}]")
+            problems.extend(shape)
+            steps.append(entry)
+    return steps, problems
+
+
+def step_commands(steps: list[dict]) -> list[str]:
+    """Return the repository commands the shell bodies of a workflow's steps run."""
+    return [command for step in steps if step.get("run") is not None
+            for line in str(step["run"]).splitlines()
+            if (command := repository_command(line)) is not None]
+
+
+def workflow_triggers(config: dict) -> set[str]:
+    """Return the events a workflow runs on, reading the key YAML resolves to a boolean.
+
+    An unquoted `on:` key is the boolean `True` to every YAML 1.1 loader, this repository's strict
+    loader included, so a workflow that spells the key the way GitHub documents it is read here
+    instead of being reported as a workflow nothing triggers.
+    """
+    events = config.get("on", config.get(True))
+    if isinstance(events, dict):
+        return {str(event) for event in events}
+    if isinstance(events, list):
+        return {str(event) for event in events}
+    return {events} if isinstance(events, str) else set()
+
+
+def release(version: str) -> tuple[int, ...] | None:
+    """Return the numeric release segments of a version, or None when it is not purely numeric."""
+    parts = version.strip().split(".")
+    return tuple(int(part) for part in parts) if parts and all(part.isdigit() for part in parts) else None
+
+
+def version_satisfies(version: str, specifier: str) -> bool | None:
+    """Return whether a pinned interpreter falls inside a range, or None when no bound reads.
+
+    A bound is compared against as many segments as it states, so `3.12.1` satisfies `<3.14` while
+    `3.14` does not: a range names a feature release, not a patch of one.
+    """
+    bounds = VERSION_BOUND.findall(specifier)
+    pinned = release(version)
+    if not bounds or pinned is None:
+        return None
+    for operator, bound in bounds:
+        limit = release(bound)
+        if limit is None:
+            return None
+        if operator == ">=" and pinned < limit:
+            return False
+        if operator == "<" and pinned[:len(limit)] >= limit:
+            return False
+    return True
+
+
+def check_workflow_interpreter(repo: Repo, name: str, steps: list[dict]) -> list[str]:
+    """Report an interpreter a workflow pins that the project metadata does not accept."""
+    pinned = [step["with"][PYTHON_VERSION_KEY] for step in steps
+              if isinstance(step.get("with"), dict) and PYTHON_VERSION_KEY in step["with"]]
+    if not pinned:
+        return []
+    text, unreadable = read_tracked_text(repo, PROJECT_METADATA, "project metadata")
+    if unreadable:
+        return unreadable
+    match = REQUIRES_PYTHON.search(text)
+    problems = []
+    for value in pinned:
+        if not isinstance(value, str):
+            # YAML reads an unquoted 3.10 as the number 3.1, which installs an interpreter the
+            # workflow never asked for, so the quoting is the problem rather than the version.
+            problems.append(f"{name}: {PYTHON_VERSION_KEY} must be quoted; YAML reads it as "
+                            f"{value!r}")
+        elif match and version_satisfies(value, match.group(1)) is False:
+            problems.append(f"{name}: pinned interpreter {value} is outside the "
+                            f"requires-python range of {PROJECT_METADATA}: {match.group(1)}")
+    return problems
+
+
+def check_workflows(repo: Repo) -> list[str]:
+    """Report a continuous integration gate that drifted from the published contributor checklist.
+
+    The gate and the checklist are compared command by command in both directions. A published
+    command no workflow runs is a gate a contributor is told about that never runs on a pull
+    request; a command the gate runs that the checklist does not publish is a failure a contributor
+    cannot reproduce from the documentation. Only commands entering this repository are read, so
+    the installer and the shell the gate wraps them in stay out of the comparison.
+    """
+    names = repo.workflows()
+    if not names:
+        return [f"{WORKFLOW_ROOT}: no tracked workflow found"]
+    text, unreadable = read_tracked_text(repo, CHECKLIST_DOCUMENT, "contributor checklist")
+    if unreadable:
+        return unreadable
+    published, found = checklist_commands(text)
+    problems = []
+    if not found:
+        problems.append(f"{CHECKLIST_DOCUMENT}: no '{CHECKLIST_HEADING}' section publishes the "
+                        "commands a gate has to run")
+    elif not published:
+        problems.append(f"{CHECKLIST_DOCUMENT}: the local validation checklist publishes no "
+                        "command that enters this repository")
+    task_ids = repo.task_ids()
+    automated: dict[str, str] = {}
+    triggered = False
+    for name in names:
+        config, unreadable = read_yaml(repo, name, "workflow")
+        if unreadable:
+            problems.extend(unreadable)
+            continue
+        steps, shape = workflow_steps(config, name)
+        problems.extend(shape)
+        commands = step_commands(steps)
+        for command in commands:
+            automated.setdefault(command, name)
+        triggered = triggered or (bool(commands) and "pull_request" in workflow_triggers(config))
+        bodies = [str(step["run"]) for step in steps if step.get("run") is not None]
+        for candidate in sorted({match.group(1) for body in bodies
+                                 for match in DOCUMENTED_PATH.finditer(body)}):
+            if not documented_path_exists(repo, candidate, task_ids):
+                problems.append(f"{name}: the gate runs a path that is not tracked by Git: "
+                                f"{candidate}")
+        for literal, document in [pair for body in bodies for pair in CANARY_GREP.findall(body)]:
+            # A grep of any other document is some other assertion, not a weakened canary one.
+            if document in CANARY_DOCUMENTS and literal != CANARY:
+                problems.append(f"{name}: the gate greps {document} for a literal that is not the "
+                                f"contamination canary: {literal}")
+        problems.extend(check_workflow_interpreter(repo, name, steps))
+    for command, line in sorted(published.items(), key=lambda item: item[1]):
+        if command not in automated:
+            problems.append(f"{CHECKLIST_DOCUMENT}:{line}: no workflow runs this published "
+                            f"check: {command}")
+    for command, name in sorted(automated.items()):
+        if published and command not in published:
+            problems.append(f"{name}: the gate runs a check the contributor checklist does not "
+                            f"publish: {command}")
+    if automated and not triggered:
+        problems.append(f"{WORKFLOW_ROOT}: no workflow runs the published checks on a pull request")
+    return problems
+
+
 def check_canary(repo: Repo) -> list[str]:
     """Report documents and compiled instructions that lost the contamination canary."""
     problems = []
@@ -1192,6 +1413,7 @@ CHECKS = {
     "callables": check_callables,
     "tasks": check_tasks,
     "configs": check_run_configs,
+    "workflows": check_workflows,
     "canary": check_canary,
     "language": check_language,
 }
