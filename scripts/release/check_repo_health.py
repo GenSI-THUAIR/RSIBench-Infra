@@ -17,6 +17,11 @@ Check groups:
   fields   Every contract field path quoted in documentation (`verifier.timeout_sec`,
            `agentic_rollout.rollout_timeout_sec`) is still read by a module of this repository,
            which reaches the key the path ends in and names every section above it.
+  constants Every module constant quoted in documentation (`rl_gate.NON_SCOREABLE_STATUSES`) is
+            still bound by a module of this repository named by the quote itself. A bare
+            upper-case name is left unread: the guides spell environment variables, receipt
+            statuses, and keywords of upstream tools that way, and an assignment is not what
+            such a sentence points at.
   tasks    Every `tasks/<task>/task.yaml` keeps the public contract: the required task files, a
            digest-pinned public image, a pinned 40-character model revision, frozen asset
            manifests whose digests match `runtimes/`, public mount prefixes, a positive
@@ -33,8 +38,8 @@ Check groups:
            only group that reads every tracked file, whatever else refers to it.
 
 Arguments:
-  --only  Run a single check group (links, paths, records, fields, tasks, configs, canary,
-          language); default runs all.
+  --only  Run a single check group (links, paths, records, fields, constants, tasks, configs,
+          canary, language); default runs all.
 
 Problems are printed one per line as `<path>[:<line>]: <description>` and the exit code is 1 when
 any group reports a problem, so continuous integration and the contributor checklist can gate on it.
@@ -113,6 +118,18 @@ KEY_CALLS = frozenset({"get", "pop", "setdefault"})
 # prints its JSON record from a format string, so `sha256` is a key of that record and appears in no
 # Python mapping.
 SPELLED_KEY = re.compile(r'"([a-z][a-z0-9_]*)"\s*:')
+# A module constant as the code binds one: upper-case words joined by underscores, assigned at the
+# top level of a module.
+CONSTANT_NAME = re.compile(r"[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)*")
+# The same constant as a document quotes it, qualified by the module binding it:
+# `rl_gate.NON_SCOREABLE_STATUSES`. Both halves are required, because the name alone has no answer -
+# a constant only means something as the assignment one module makes - and because the guides spell
+# environment variables (`RSIBENCH_SMOKE`), receipt statuses (`TIMED_OUT`), and keywords of upstream
+# tools (`FROM`, `EPIPE`) as bare upper-case tokens, which belong to no assignment at all or - for
+# the few words a module happens to reuse - to one the sentence has nothing to do with. The module
+# half is lower-case, as every module of this repository is named, so `FP8.E4M3` stays a value rather
+# than a constant of a module called `FP8`.
+DOCUMENTED_CONSTANT = re.compile(r"([a-z_][a-z0-9_]*)\.([A-Z][A-Z0-9]*(?:_[A-Z0-9]+)*)")
 TASK_YAML = re.compile(r"tasks/([^/]+)/task\.yaml$")
 RUN_CONFIG = re.compile(r"configs/harbor-[\w.-]+\.ya?ml$")
 # CJK punctuation, ideographs, compatibility ideographs, and fullwidth forms. Latin-1 punctuation
@@ -622,6 +639,90 @@ def check_documented_fields(repo: Repo) -> list[str]:
     return problems
 
 
+def documented_constants(token: str) -> tuple[tuple[str, str], ...]:
+    """Return the (module, constant) pair one quoted token states, or none when it states none.
+
+    The whole token has to be the qualified name, for the reason given at `DOCUMENTED_CONSTANT`: a
+    sentence handing a reader a constant has to say which module binds it, and a bare upper-case
+    name is one of the many things a guide spells that way and nothing a module here assigns.
+    """
+    match = DOCUMENTED_CONSTANT.fullmatch(token)
+    return () if match is None else ((match.group(1), match.group(2)),)
+
+
+def bound_constants(repo: Repo) -> tuple[dict[str, set[str]], list[str]]:
+    """Return the constants each tracked module binds, keyed by module name, with the unreadable.
+
+    A module is keyed by the file name a document quotes it under, without the `.py`, and appears in
+    the mapping even where it binds nothing, which keeps a renamed module apart from a renamed
+    constant. Several modules may share that name - a per-task `build.py` beside another - and the
+    constants of all of them answer for the name, the way a reader looking for one would find it.
+
+    Unlike the records group, the test suite is read too: a quote states its own module, so a
+    fixture cannot stand in for a module that retired a name, and the tests guide names the
+    constants its own modules bind.
+    """
+    bound: dict[str, set[str]] = {}
+    problems: list[str] = []
+    for name in sorted(repo.tracked):
+        if not name.endswith(".py"):
+            continue
+        text, unreadable = read_tracked_text(repo, name, "tracked module")
+        if unreadable:
+            problems.extend(unreadable)
+            continue
+        try:
+            tree = ast.parse(text)
+        except SyntaxError as exc:
+            problems.append(f"{name}:{exc.lineno or 0}: module does not parse, so the constants it"
+                            f" binds cannot be read: {exc.msg}")
+            continue
+        names = bound.setdefault(Path(name).stem, set())
+        for node in tree.body:
+            targets = (node.targets if isinstance(node, ast.Assign)
+                       else [node.target] if isinstance(node, ast.AnnAssign) else [])
+            for target in targets:
+                elements = target.elts if isinstance(target, (ast.Tuple, ast.List)) else [target]
+                names.update(element.id for element in elements
+                             if isinstance(element, ast.Name) and CONSTANT_NAME.fullmatch(element.id))
+    return bound, problems
+
+
+def check_documented_constants(repo: Repo) -> list[str]:
+    """Report module constants quoted in documentation that the module they name no longer binds.
+
+    A guide hands a reader a constant where one assignment is the single definition of something the
+    prose can only describe - the verdicts a gate refuses to score, the path globs an exemption list
+    covers - and points at it instead of repeating the value, which would go stale the moment the
+    assignment changed. Nothing in the checkout is called `NON_SCOREABLE_STATUSES`, so neither the
+    path check nor the fields group can see such a sentence: a path needs a tracked file and a field
+    needs at least two lower-case segments, a single name being a constant rather than a path into a
+    contract. Renaming the constant, or the module binding it, leaves the sentence pointing at an
+    assignment that is gone, and only the assignments themselves can report that.
+
+    What the group answers is the name the quote states, module half included, which is also what
+    keeps it narrow: the reading never has to guess whether an upper-case token is a constant, an
+    environment variable, or a status a receipt carries, because only the qualified spelling is read
+    at all.
+    """
+    bound, problems = bound_constants(repo)
+    for name in repo.markdown_files():
+        text, unreadable = read_tracked_text(repo, name, "tracked document")
+        if unreadable:
+            problems.extend(unreadable)
+            continue
+        for match in BACKTICKED.finditer(text):
+            line = text.count("\n", 0, match.start()) + 1
+            for module, constant in documented_constants(match.group(1)):
+                if module not in bound:
+                    problems.append(f"{name}:{line}: documented constant names no module of this"
+                                    f" repository: {module}.{constant}")
+                elif constant not in bound[module]:
+                    problems.append(f"{name}:{line}: documented constant is bound by no"
+                                    f" {module}.py: {module}.{constant}")
+    return problems
+
+
 def check_manifest(repo: Repo, task: str, label: str, descriptor: dict) -> list[str]:
     """Report asset descriptor problems: missing manifest, digest drift, or an invalid manifest."""
     problems = []
@@ -940,6 +1041,7 @@ CHECKS = {
     "paths": check_documented_paths,
     "records": check_documented_records,
     "fields": check_documented_fields,
+    "constants": check_documented_constants,
     "tasks": check_tasks,
     "configs": check_run_configs,
     "canary": check_canary,

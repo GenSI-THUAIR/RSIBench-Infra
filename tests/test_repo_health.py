@@ -1,4 +1,4 @@
-"""Offline checks for the repository health tool: links, documented paths, records, fields, tasks."""
+"""Offline checks for the repository health tool: links, paths, records, fields, constants, tasks."""
 from __future__ import annotations
 
 import ast
@@ -20,11 +20,14 @@ from scripts.release.check_repo_health import (
     BUILD_HINT,
     CANARY,
     CHECKS,
+    CONSTANT_NAME,
     EXECUTABLE_MODE,
     NON_ENGLISH_EXEMPTIONS,
     Repo,
     anchor_slug,
+    bound_constants,
     check_canary,
+    check_documented_constants,
     check_documented_fields,
     check_documented_paths,
     check_documented_records,
@@ -33,6 +36,7 @@ from scripts.release.check_repo_health import (
     check_run_configs,
     check_task,
     check_tasks,
+    documented_constants,
     documented_fields,
     documented_records,
     field_read,
@@ -564,6 +568,141 @@ def test_field_read_answers_for_a_path_a_module_only_handles_both_halves_of(path
     reading refuses, so the group answers rather than reports here.
     """
     assert field_read(path, *reader_names()) is True
+
+
+# --- Documented module constants ---------------------------------------------------------------
+
+# The gate module as the guides point at it: the one definition of the verdicts it refuses to score,
+# an annotated budget beside it, and a pair bound in one statement.
+GATE_MODULE = """
+NON_SCOREABLE_STATUSES = frozenset({"INFRA_ERROR", "CANCELLED"})
+RETRY_LIMIT: int = 3
+CURVE_FLOOR, CURVE_CEILING = 1, 9
+lowercase_default = "pass"
+
+
+def scoreable(status):
+    LOCAL_LIMIT = RETRY_LIMIT
+    return status not in NON_SCOREABLE_STATUSES and LOCAL_LIMIT > 0
+"""
+
+
+def test_check_documented_constants_accepts_the_assignments_the_named_module_binds(tmp_path):
+    """Every top-level binding shape answers, while one made inside a function does not: a reader
+    sent to a constant has to find it on the surface of the module the quote names."""
+    repo = docs_repo(tmp_path, {
+        "verify/README.md": ("Unscoreable verdicts are `rl_gate.NON_SCOREABLE_STATUSES`, retried up\n"
+                             "to `rl_gate.RETRY_LIMIT` times between `rl_gate.CURVE_FLOOR` and\n"
+                             "`rl_gate.CURVE_CEILING`.\n"),
+        "verify/training/rl_gate.py": GATE_MODULE,
+    })
+    assert check_documented_constants(repo) == []
+
+
+@pytest.mark.parametrize("quoted, problem", [
+    ("rl_gate.SCOREABLE_STATUSES", "documented constant is bound by no rl_gate.py:"
+                                   " rl_gate.SCOREABLE_STATUSES"),
+    ("rl_gate.LOCAL_LIMIT", "documented constant is bound by no rl_gate.py: rl_gate.LOCAL_LIMIT"),
+    ("gate_policy.NON_SCOREABLE_STATUSES", "documented constant names no module of this repository:"
+                                           " gate_policy.NON_SCOREABLE_STATUSES"),
+])
+def test_check_documented_constants_reports_a_renamed_constant_or_module(tmp_path, quoted, problem):
+    """The rot this group exists for, reported as whichever half of the quote is gone."""
+    repo = docs_repo(tmp_path, {
+        "verify/README.md": f"Unscoreable verdicts are `{quoted}`.\n",
+        "verify/training/rl_gate.py": GATE_MODULE,
+    })
+    assert check_documented_constants(repo) == [f"verify/README.md:1: {problem}"]
+
+
+def test_check_documented_constants_leaves_the_bare_upper_case_names_a_guide_quotes_unread(tmp_path):
+    """What the qualified spelling buys: a guide quotes environment variables, receipt statuses,
+    SKUs, and keywords of upstream tools as bare upper-case tokens, which no module binds, so
+    reading those as constants would report sentences that are perfectly current. The last quote
+    here is a name the module does bind, and it stays unread too: only the module half decides."""
+    repo = docs_repo(tmp_path, {
+        "docs/running.md": ("Set `RSIBENCH_SMOKE=1` for a wiring check; `TIMED_OUT` and\n"
+                            "`INFRA_ERROR` are not scoreable, `NVIDIA_H20` is the SKU, and a\n"
+                            "`FROM` directive takes the digest verbatim. `NON_SCOREABLE_STATUSES`\n"
+                            "names them all.\n"),
+        "verify/training/rl_gate.py": GATE_MODULE,
+    })
+    assert check_documented_constants(repo) == []
+
+
+def test_check_documented_constants_reads_every_page_and_answers_from_the_test_suite(tmp_path):
+    """A fixture cannot stand in for a module that retired a name, because the quote states which
+    module binds it, so the tests guide may point at a constant of its own modules."""
+    repo = docs_repo(tmp_path, {
+        "tests/README.md": "The window comes from `test_instruction_template.WINDOW`.\n",
+        "verify/README.md": "Unscoreable verdicts are `rl_gate.NON_SCOREABLE_STATUSES`.\n",
+        "tests/test_instruction_template.py": "WINDOW = 4096\n",
+        "verify/training/rl_gate.py": GATE_MODULE,
+    })
+    assert check_documented_constants(repo) == []
+
+
+def test_check_documented_constants_reports_a_module_whose_bindings_cannot_be_read(tmp_path):
+    repo = docs_repo(tmp_path, {
+        "verify/README.md": "Unscoreable verdicts are `rl_gate.NON_SCOREABLE_STATUSES`.\n",
+        "verify/training/rl_gate.py": "NON_SCOREABLE_STATUSES = frozenset(\n",
+    })
+    problems = check_documented_constants(repo)
+    assert len(problems) == 2
+    assert problems[0].startswith(
+        "verify/training/rl_gate.py:1: module does not parse, so the constants it binds cannot be"
+        " read: ")
+    assert problems[1].endswith("names no module of this repository: rl_gate.NON_SCOREABLE_STATUSES")
+
+
+def test_check_documented_constants_names_a_module_and_a_document_absent_from_the_working_tree(tmp_path):
+    """A file deleted with `rm` instead of `git rm` is reported, not raised out of the run, and the
+    module it was is then one no quote can be answered by."""
+    repo = docs_repo(tmp_path, {
+        "verify/README.md": "Unscoreable verdicts are `rl_gate.NON_SCOREABLE_STATUSES`.\n",
+        "docs/development.md": "The exemptions are `check_repo_health.NON_ENGLISH_EXEMPTIONS`.\n",
+        "verify/training/rl_gate.py": GATE_MODULE,
+    })
+    (tmp_path / "verify/training/rl_gate.py").unlink()
+    (tmp_path / "docs/development.md").unlink()
+    assert check_documented_constants(repo) == [
+        "verify/training/rl_gate.py: tracked module is unreadable in the working tree:"
+        " No such file or directory",
+        "docs/development.md: tracked document is unreadable in the working tree:"
+        " No such file or directory",
+        "verify/README.md:1: documented constant names no module of this repository:"
+        " rl_gate.NON_SCOREABLE_STATUSES"]
+
+
+def test_bound_constants_keys_a_module_that_binds_nothing_and_merges_a_shared_name(tmp_path):
+    """A module with no constant still answers for its own name, which is what keeps a renamed
+    module apart from a renamed constant, and two modules of one name answer together."""
+    repo = docs_repo(tmp_path, {
+        "verify/resources.py": "def gpus():\n    return 8\n",
+        "tasks/infer-demo-1b/environment/build.py": "RECIPE_NAME = 'demo'\n",
+        "tasks/train-demo-1b/environment/build.py": "SEQUENCE_LENGTH = 4096\n",
+    })
+    bound, problems = bound_constants(repo)
+    assert problems == [] and bound["resources"] == set()
+    assert bound["build"] == {"RECIPE_NAME", "SEQUENCE_LENGTH"}
+
+
+@pytest.mark.parametrize("token, constants", [
+    ("rl_gate.NON_SCOREABLE_STATUSES", (("rl_gate", "NON_SCOREABLE_STATUSES"),)),
+    ("check_repo_health.CANARY", (("check_repo_health", "CANARY"),)),
+    ("NON_SCOREABLE_STATUSES", ()),
+    ("RSIBENCH_SMOKE", ()),
+    ("rl_gate.NON_SCOREABLE_STATUSES is empty", ()),
+    ("verify/training/rl_gate.py", ()),
+    ("verifier.timeout_sec", ()),
+    ("FP8.E4M3", ()),
+    ("Guide.PHASES", ()),
+    ("rl_gate.scoreable", ()),
+])
+def test_documented_constants_reads_the_qualified_name_a_token_states(token, constants):
+    """`FP8.E4M3` and `Guide.PHASES` state no module: every module here is named in lower case, so
+    a value and a class attribute stay out of a reading about module constants."""
+    assert documented_constants(token) == constants
 
 
 # --- Task contract checks --------------------------------------------------------------------
@@ -1134,6 +1273,52 @@ def test_the_real_documentation_quotes_contract_fields_this_group_reads():
         assert any(field_read(path, keys, bound) for keys, bound in readers), path
         renamed = f"{sections}.retired_{leaf}"
         assert not any(field_read(renamed, keys, bound) for keys, bound in readers), renamed
+
+
+def test_the_real_documentation_quotes_module_constants_this_group_reads():
+    """A reading that stopped seeing constants would pass the group in silence, so hold its floor.
+
+    The two named quotes are the shapes the group was written for - a gate's one definition of the
+    verdicts it refuses to score, and the exemption list of this very script - and each is held to
+    both halves of its quote: renaming the constant, or the module binding it, is reported rather
+    than answered somewhere else.
+    """
+    repo = Repo.from_git(ROOT)
+    bound, problems = bound_constants(repo)
+    assert problems == []
+    quoted = set()
+    for name in repo.markdown_files():
+        text = repo.read_text(name)
+        for match in BACKTICKED.finditer(text):
+            quoted.update(documented_constants(match.group(1)))
+    assert {("rl_gate", "NON_SCOREABLE_STATUSES"),
+            ("check_repo_health", "NON_ENGLISH_EXEMPTIONS")} <= quoted
+    for module, constant in sorted(quoted):
+        assert constant in bound.get(module, set()), f"{module}.{constant}"
+        assert f"RETIRED_{constant}" not in bound[module], f"{module}.RETIRED_{constant}"
+        assert f"{module}_retired" not in bound, f"{module}_retired.{constant}"
+
+
+def test_the_bare_upper_case_names_the_real_documentation_quotes_stay_unread():
+    """What the qualified spelling buys on the real pages, which is where its cost would land.
+
+    Every upper-case token the tracked pages quote bare is one the group leaves alone, and the
+    examples the development guide names for that are among them. Reading them as constants would
+    be wrong twice over, and both halves of that are measured here: nearly every one is bound
+    nowhere, so current sentences would be reported, while the few words some module happens to
+    reuse - a fixture's `TASK`, the audit tool's own `FAILED` verdict - would be answered out of an
+    assignment the sentence has nothing to do with.
+    """
+    repo = Repo.from_git(ROOT)
+    bound, problems = bound_constants(repo)
+    assert problems == []
+    bare = {match.group(1) for name in repo.markdown_files()
+            for match in BACKTICKED.finditer(repo.read_text(name))
+            if CONSTANT_NAME.fullmatch(match.group(1))}
+    assert {"RSIBENCH_SMOKE", "TIMED_OUT", "FROM", "EPIPE"} <= bare
+    assert [token for token in sorted(bare) if documented_constants(token)] == []
+    reused = {token for token in bare if any(token in names for names in bound.values())}
+    assert {"TASK", "FAILED"} <= reused and len(reused) * 4 <= len(bare), sorted(reused)
 
 
 def test_the_development_guide_tabulates_every_health_check_group():

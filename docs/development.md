@@ -62,6 +62,7 @@ python scripts/release/check_repo_health.py --only links
 | `paths` | Every repository path quoted in documentation — runner scripts, configs, evaluators, task artifacts — is tracked, at the root or inside `tasks/<task>/`. |
 | `records` | Every versioned record or protocol name quoted in documentation — `service-failure/1`, or the span `rl-curve/4..6` — is still declared by a module of this repository, as the `schema` key of a record it builds or as the constant its protocol module binds. |
 | `fields` | Every contract field path quoted in documentation — `verifier.timeout_sec`, `agentic_rollout.rollout_timeout_sec` — is still read by a module of this repository, which reaches the key the path ends in and names every section above it. |
+| `constants` | Every module constant quoted in documentation — `rl_gate.NON_SCOREABLE_STATUSES` — is still bound by a module of this repository named by the quote itself. A bare upper-case name is left unread: the guides spell environment variables, receipt statuses, and keywords of upstream tools that way. |
 | `tasks` | Every task keeps the public contract: compiled artifacts present, digest-pinned public image, 40-character model revision, manifest digests matching `runtimes/`, mounts under `/mnt/rsibench`, a positive baseline denominator, and an executable oracle solution that packs the layer artifact. |
 | `configs` | Every `configs/harbor-*.yaml` points at tracked task directories, tracked environment and verifier modules, and a relative jobs directory. |
 | `canary` | The contamination canary stays in `README.md`, `PROVENANCE.md`, the instruction template, and every compiled instruction. |
@@ -92,9 +93,24 @@ resolves, which would take dataflow the audit refuses to do: a module that handl
 answers for both, and two near-identical keys answer for each other. It reports a field the code no
 longer spells, not every sentence whose field has moved.
 
+The `constants` group covers what a guide quotes where neither a file nor a contract holds the
+answer: one assignment is the single definition of something the prose can only describe — the
+verdicts a gate refuses to score, the path globs an exemption list covers — and a sentence points at
+it rather than repeating a value that would go stale the moment the assignment changed. A quote
+states the module as well as the name, `rl_gate.NON_SCOREABLE_STATUSES`, and that module has to bind
+it at its top level; renaming either half is reported. The qualified spelling is what keeps the
+reading narrow. A bare upper-case token is left unread: the guides spell environment variables
+(`RSIBENCH_SMOKE`), the statuses a receipt carries (`TIMED_OUT`), SKUs, and keywords of upstream
+tools (`FROM`, `EPIPE`) that way, and holding those to an assignment would be wrong twice over —
+nearly every one of them is bound nowhere, so sentences that are perfectly current would be
+reported, while the few words some module happens to reuse, a fixture's `TASK` or the audit tool's
+own `FAILED` verdict, would be answered out of an assignment the sentence has nothing to do with.
+The test suite is read here, unlike in the `records` group: a quote names its own module, so a
+fixture cannot stand in for one that retired a name.
+
 The `language` group enforces the English-only rule of [CONTRIBUTING.md](../CONTRIBUTING.md#task-contract-rules)
-without touching the published protocol. `NON_ENGLISH_EXEMPTIONS` in the script maps a path glob to the
-reason it is exempt: the byte-frozen `environment/launch.sh`, `solution/solve.sh`, and `runtimes/*.json`
+without touching the published protocol. `check_repo_health.NON_ENGLISH_EXEMPTIONS` maps a path glob
+to the reason it is exempt: the byte-frozen `environment/launch.sh`, `solution/solve.sh`, and `runtimes/*.json`
 files of the Lite protocol, plus the published MuseGlimmer task statement that is compiled into its
 `instruction.md`. Everything else, including the per-task preparation and profiling tooling under
 `tasks/<task>/prepare/` and `tasks/<task>/profile/`, is English. An exemption that no longer covers any
