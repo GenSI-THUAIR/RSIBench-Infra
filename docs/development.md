@@ -47,8 +47,9 @@ exists.
 ## Repository health check
 
 `scripts/release/check_repo_health.py` is an offline audit of the things that silently rot when a
-file is renamed: documentation links and task contracts. It reads the Git index and the working
-tree only, so it needs no credentials, no GPU, and no network access:
+file is renamed or a caller goes: documentation links, task contracts, and the callables the code
+still names. It reads the Git index and the working tree only, so it needs no credentials, no GPU,
+and no network access:
 
 ```bash
 python -m schemas.build tasks/*/          # compiled artifacts are inputs to the tasks group
@@ -63,6 +64,7 @@ python scripts/release/check_repo_health.py --only links
 | `records` | Every versioned record or protocol name quoted in documentation — `service-failure/1`, or the span `rl-curve/4..6` — is still declared by a module of this repository, as the `schema` key of a record it builds or as the constant its protocol module binds. |
 | `fields` | Every contract field path quoted in documentation — `verifier.timeout_sec`, `agentic_rollout.rollout_timeout_sec` — is still read by a module of this repository, which reaches the key the path ends in and names every section above it. |
 | `constants` | Every module constant quoted in documentation — `rl_gate.NON_SCOREABLE_STATUSES` — is still bound by a module of this repository named by the quote itself. A bare upper-case name is left unread: the guides spell environment variables, receipt statuses, and keywords of upstream tools that way. |
+| `callables` | Every function or method this repository's own modules define is still named by a reference the checkout makes — a call, an attribute, or an import — so a helper nothing reaches is reported instead of outliving its last caller. |
 | `tasks` | Every task keeps the public contract: compiled artifacts present, digest-pinned public image, 40-character model revision, manifest digests matching `runtimes/`, mounts under `/mnt/rsibench`, a positive baseline denominator, and an executable oracle solution that packs the layer artifact. |
 | `configs` | Every `configs/harbor-*.yaml` points at tracked task directories, tracked environment and verifier modules, and a relative jobs directory. |
 | `canary` | The contamination canary stays in `README.md`, `PROVENANCE.md`, the instruction template, and every compiled instruction. |
@@ -109,6 +111,31 @@ reported, while the few words some module happens to reuse, a fixture's `TASK` o
 own `FAILED` verdict, would be answered out of an assignment the sentence has nothing to do with.
 The test suite is read here, unlike in the `records` group: a quote names its own module, so a
 fixture cannot stand in for one that retired a name.
+
+The `callables` group covers the opposite rot: not a sentence that has lost its code, but code no
+sentence and no caller has any reason to mention. A helper outlives its last caller silently — it
+keeps parsing, keeps passing every other group, and keeps reading to a reviewer as part of the route
+it sits in — and one the checkout cannot even run is worse: the method this group was written for
+named a module its own file never imported, so its single error branch would have raised `NameError`
+had anything reached it, and no test can report what no test drives. Definitions are read out of
+`check_repo_health.OWN_MODULE_TREES` only. A task environment patches an upstream framework that
+calls the methods it defines from outside this checkout, and pytest calls a test by collecting it,
+so holding either to a reference made here would report modules doing exactly their job — but the
+calls those modules make still answer, because a call a test makes is a call, and most of these
+modules are driven by the suite and by nothing else. `check_repo_health.REGISTERING_DECORATORS`
+lists the decorators that hand a callable to pydantic, which then calls it under no name at all;
+`property` and `staticmethod` are not among them, because those leave the name a caller still
+writes. A function defined inside another body and a dunder are left unread for the same reason a
+validator is: neither is reached by a name another module could spell.
+`check_repo_health.UNREACHED_EXEMPTIONS` maps a vendored module, entered by the command line it
+ships with, to that reason, and an exemption naming no tracked module is reported so the list
+shrinks the way the language allowlist does. Three readings stay deliberately wide, each of which
+can only answer where the group would otherwise report: a name is matched without regard for what
+defines it, so one module's reference answers for another module's callable of the same name; a call
+a function makes to itself answers it, recursion being indistinguishable here from a call from
+outside; and a string literal is not read at all, or the wording of a log message would answer for
+the helper it names. What the group reports is therefore a callable this repository names nowhere,
+not every callable whose last real caller has gone.
 
 The `language` group enforces the English-only rule of [CONTRIBUTING.md](../CONTRIBUTING.md#task-contract-rules)
 without touching the published protocol. `check_repo_health.NON_ENGLISH_EXEMPTIONS` maps a path glob

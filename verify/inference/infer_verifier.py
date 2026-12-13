@@ -1067,37 +1067,6 @@ class InferVerifier(GrmGradedVerifier):
     async def _exec_baseline_probe(self, command: str, *, timeout_sec: int) -> ExecResult:
         return await self.environment.exec_baseline_probe(command,timeout_sec=timeout_sec,logger=self.logger)
 
-
-    async def _run_trusted_command(
-        self, command: list[str], name: str, timeout_sec: int
-    ) -> None:
-        """Run detached audio benchmark wrapper; failure log tail must not mask original exceptions."""
-        prefix = f"/logs/verifier/{name}"
-        root = self.trial_paths.verifier_dir
-        root.mkdir(parents=True, exist_ok=True)
-        error = None
-        try:
-            async with phase(root / "phases", name, timeout_sec + 180):
-                rc = await run_detached(
-                    self.environment,
-                    command=f"timeout --signal=TERM --kill-after=30 {timeout_sec} {shlex.join(command)}",
-                    tag=name, timeout_sec=timeout_sec + 180, poll_interval_sec=10,
-                )
-        except BaseException as exc:
-            error = exc
-            raise
-        finally:
-            try:
-                async with asyncio.timeout(30):
-                    await self.environment.download_file(f"{prefix}.log", root / f"{name}.log")
-            except (OSError, RuntimeError, TimeoutError, subprocess.SubprocessError) as exc:
-                if error is not None:
-                    error.add_note(f"{name} log collection failed: {exc}")
-                else:
-                    logging.getLogger(__name__).warning("%s log collection failed: %s", name, exc)
-        if rc != 0:
-            raise RuntimeError(f"{name} failed (rc={rc}); see {root / (name + '.log')}")
-
     async def _raise_if_evaluation_stopped(self):
         """Abort early when either the Serve or Benchmark environment reaches a terminal platform state."""
         for environment in (getattr(self, '_serve_environment', None), self.environment):

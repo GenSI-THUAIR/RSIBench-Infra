@@ -22,6 +22,11 @@ Check groups:
             upper-case name is left unread: the guides spell environment variables, receipt
             statuses, and keywords of upstream tools that way, and an assignment is not what
             such a sentence points at.
+  callables Every function or method this repository's own modules define is still named by a
+            reference the checkout makes - a call, an attribute, or an import - so a helper
+            nothing reaches is reported instead of outliving its last caller. A callable handed
+            to a framework by a decorator and the vendored modules of UNREACHED_EXEMPTIONS are
+            left unread, and an exemption covering no tracked module is reported too.
   tasks    Every `tasks/<task>/task.yaml` keeps the public contract: the required task files, a
            digest-pinned public image, a pinned 40-character model revision, frozen asset
            manifests whose digests match `runtimes/`, public mount prefixes, a positive
@@ -38,8 +43,8 @@ Check groups:
            only group that reads every tracked file, whatever else refers to it.
 
 Arguments:
-  --only  Run a single check group (links, paths, records, fields, constants, tasks, configs,
-          canary, language); default runs all.
+  --only  Run a single check group (links, paths, records, fields, constants, callables, tasks,
+          configs, canary, language); default runs all.
 
 Problems are printed one per line as `<path>[:<line>]: <description>` and the exit code is 1 when
 any group reports a problem, so continuous integration and the contributor checklist can gate on it.
@@ -130,6 +135,25 @@ CONSTANT_NAME = re.compile(r"[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)*")
 # half is lower-case, as every module of this repository is named, so `FP8.E4M3` stays a value rather
 # than a constant of a module called `FP8`.
 DOCUMENTED_CONSTANT = re.compile(r"([a-z_][a-z0-9_]*)\.([A-Z][A-Z0-9]*(?:_[A-Z0-9]+)*)")
+# The trees whose modules this repository writes itself, which is where a helper nobody calls is
+# rot rather than an interface. A task environment tree is left out: those modules patch an upstream
+# framework and vendor model code, so the caller of a method defined there is the framework, outside
+# this checkout entirely. The test suite is left out as a definer for the same reason in reverse -
+# pytest calls a test by collecting it, so nothing in the checkout names one - while a call a test
+# makes still answers, the suite being how most of these modules are driven at all.
+OWN_MODULE_TREES = ("harbor_envs/", "schemas/", "scripts/", "verify/")
+# A decorator that hands a callable to whatever calls it: pydantic calls a validator or a serializer
+# of a model by no name this reading can see. Narrow on purpose - `property`, `staticmethod`,
+# `classmethod`, `override`, and `contextmanager` leave the name callers still use, so a dead one
+# among those is reported rather than exempt.
+REGISTERING_DECORATORS = frozenset({"field_validator", "model_serializer", "model_validator"})
+# Modules whose callables answer to an upstream caller rather than to this checkout, mapped to the
+# reason, the way NON_ENGLISH_EXEMPTIONS maps a glob. An exemption covering no tracked module is
+# reported, so the list shrinks when a vendored file goes.
+UNREACHED_EXEMPTIONS = {
+    "verify/inference/vendored_bench_serving.py": "vendored sglang bench_serving, entered by its own"
+                                                  " command line",
+}
 TASK_YAML = re.compile(r"tasks/([^/]+)/task\.yaml$")
 RUN_CONFIG = re.compile(r"configs/harbor-[\w.-]+\.ya?ml$")
 # CJK punctuation, ideographs, compatibility ideographs, and fullwidth forms. Latin-1 punctuation
@@ -732,6 +756,120 @@ def check_documented_constants(repo: Repo) -> list[str]:
     return problems
 
 
+def decorator_name(node: ast.expr) -> str | None:
+    """Return the name a decorator is applied under, called or not: `@model_validator(...)`."""
+    target = node.func if isinstance(node, ast.Call) else node
+    if isinstance(target, ast.Attribute):
+        return target.attr
+    return target.id if isinstance(target, ast.Name) else None
+
+
+def defined_callables(tree: ast.Module) -> list[tuple[str, int, str | None]]:
+    """Return the callables one module defines on its surface: name, line, and the class owning it.
+
+    A module-level function and a method of a class are read; a function defined inside another
+    body is not, because it is handed over where it is defined rather than reached by a name some
+    other module could spell. A dunder is left out - the interpreter calls those by protocol and
+    not by name - and so is a callable carrying one of REGISTERING_DECORATORS.
+    """
+    scopes: list[tuple[str | None, ast.Module | ast.ClassDef]] = [(None, tree)]
+    scopes += [(node.name, node) for node in ast.walk(tree) if isinstance(node, ast.ClassDef)]
+    found = []
+    for owner, scope in scopes:
+        for node in scope.body:
+            if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                continue
+            registered = {decorator_name(item) for item in node.decorator_list}
+            if node.name.startswith("__") or registered & REGISTERING_DECORATORS:
+                continue
+            found.append((node.name, node.lineno, owner))
+    return found
+
+
+def tracked_modules(repo: Repo) -> tuple[dict[str, ast.Module], list[str]]:
+    """Return the parsed tree of every tracked module, with a problem for each one it cannot read.
+
+    Parsing once is what keeps the callables group from reporting an unreadable module twice: the
+    same trees answer for the references the checkout makes and for the callables it defines.
+    """
+    trees: dict[str, ast.Module] = {}
+    problems: list[str] = []
+    for name in sorted(repo.tracked):
+        if not name.endswith(".py"):
+            continue
+        text, unreadable = read_tracked_text(repo, name, "tracked module")
+        if unreadable:
+            problems.extend(unreadable)
+            continue
+        try:
+            trees[name] = ast.parse(text)
+        except SyntaxError as exc:
+            problems.append(f"{name}:{exc.lineno or 0}: module does not parse, so the names it"
+                            f" refers to cannot be read: {exc.msg}")
+    return trees, problems
+
+
+def referenced_names(trees: dict[str, ast.Module]) -> set[str]:
+    """Return every name the Python of this checkout refers to a callable by.
+
+    An attribute access, a bare name, and an imported name all count: `self.collect()`,
+    `collect(...)`, and `from verify.delivery.patch_eval import collect` each name a callable a
+    reader can follow. Every tracked module answers, the task recipes and the test suite included,
+    because a call one of those makes is a call. A string literal does not: nothing in this
+    repository dispatches a method of its own by name, and reading one would let the wording of a
+    log message answer for a helper that lost its last caller.
+
+    Two readings are deliberately left wide, both of which can only answer where the group would
+    otherwise report. A name is read without regard for what defines it, so one module's reference
+    answers for another module's callable of the same name; and a call a function makes to itself
+    answers it, recursion being indistinguishable here from a call made from outside.
+    """
+    found: set[str] = set()
+    for tree in trees.values():
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Attribute):
+                found.add(node.attr)
+            elif isinstance(node, ast.Name):
+                found.add(node.id)
+            elif isinstance(node, ast.alias):
+                found.add(node.name.rsplit(".", 1)[-1])
+    return found
+
+
+def check_callables(repo: Repo, exemptions: dict[str, str] | None = None) -> list[str]:
+    """Report a function or method of this repository's own modules that nothing in it names.
+
+    A helper outlives its last caller silently: it keeps parsing, keeps passing every other group,
+    and keeps reading to a reviewer as part of the route it sits in. One that this checkout cannot
+    even run is worse - the method this group was written for referred to a module its own file
+    never imported, so the single branch handling a failed log download would have raised
+    `NameError` had anything ever reached it - and no test can report what no test drives.
+
+    The trees read as definers are OWN_MODULE_TREES, for the reason given there, with the vendored
+    modules of UNREACHED_EXEMPTIONS left out and an exemption that names no tracked module reported
+    in their place, the way the language group shrinks its own allowlist.
+    """
+    exemptions = UNREACHED_EXEMPTIONS if exemptions is None else exemptions
+    trees, problems = tracked_modules(repo)
+    referenced = referenced_names(trees)
+    covered = {name for name in exemptions if name in trees}
+    for name, tree in trees.items():
+        if not name.startswith(OWN_MODULE_TREES) or name in exemptions:
+            continue
+        for defined, line, owner in defined_callables(tree):
+            if defined in referenced:
+                continue
+            kind = "function" if owner is None else "method"
+            qualified = defined if owner is None else f"{owner}.{defined}"
+            problems.append(f"{name}:{line}: {kind} is named nowhere in this checkout, so nothing"
+                            f" reaches it: {qualified}")
+    problems.extend(
+        f"scripts/release/check_repo_health.py: unreached-callable exemption '{module}' names no"
+        " tracked module of this repository; remove it from UNREACHED_EXEMPTIONS"
+        for module in sorted(set(exemptions) - covered))
+    return problems
+
+
 def check_manifest(repo: Repo, task: str, label: str, descriptor: dict) -> list[str]:
     """Report asset descriptor problems: missing manifest, digest drift, or an invalid manifest."""
     problems = []
@@ -1051,6 +1189,7 @@ CHECKS = {
     "records": check_documented_records,
     "fields": check_documented_fields,
     "constants": check_documented_constants,
+    "callables": check_callables,
     "tasks": check_tasks,
     "configs": check_run_configs,
     "canary": check_canary,

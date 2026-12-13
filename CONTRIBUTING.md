@@ -34,7 +34,8 @@ The health check is the fastest way to catch documentation and contract rot: it 
 relative documentation link, anchor, and quoted repository path, holds every versioned record or
 protocol name documentation quotes to the module that declares it, every contract field path it
 quotes to the module that still reads it, and every module constant it quotes to the module that
-still binds it, and re-reads each task contract for pinned digests, public mount prefixes, a
+still binds it, holds every function and method this repository's own modules define to a reference
+the checkout still makes, and re-reads each task contract for pinned digests, public mount prefixes, a
 positive baseline denominator, and an intact contamination canary. See
 [docs/development.md](docs/development.md#repository-health-check) for the check groups.
 

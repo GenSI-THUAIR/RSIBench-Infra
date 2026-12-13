@@ -23,9 +23,11 @@ from scripts.release.check_repo_health import (
     CONSTANT_NAME,
     EXECUTABLE_MODE,
     NON_ENGLISH_EXEMPTIONS,
+    UNREACHED_EXEMPTIONS,
     Repo,
     anchor_slug,
     bound_constants,
+    check_callables,
     check_canary,
     check_documented_constants,
     check_documented_fields,
@@ -36,6 +38,7 @@ from scripts.release.check_repo_health import (
     check_run_configs,
     check_task,
     check_tasks,
+    defined_callables,
     documented_constants,
     documented_fields,
     documented_records,
@@ -46,9 +49,11 @@ from scripts.release.check_repo_health import (
     module_field_names,
     non_english_exemption,
     path_matches,
+    referenced_names,
     relative_link_targets,
     resolve_link,
     run_checks,
+    tracked_modules,
     tracked_text_lines,
 )
 
@@ -749,6 +754,203 @@ def test_documented_constants_reads_the_qualified_name_a_token_states(token, con
     """`FP8.E4M3` and `Guide.PHASES` state no module: every module here is named in lower case, so
     a value and a class attribute stay out of a reading about module constants."""
     assert documented_constants(token) == constants
+
+
+# --- Callables the checkout names --------------------------------------------------------------
+
+# A verifier as a route defines one: an entry point the base class calls, the helper it calls, a
+# method reached through an attribute of an object rather than a bare name, and a validator pydantic
+# calls under no name at all.
+INFER_ROUTE_MODULE = """
+from pydantic import BaseModel, model_validator
+
+
+class Report(BaseModel):
+    @model_validator(mode="after")
+    def complete(self):
+        return self
+
+
+class InferVerifier:
+    def __init__(self, environment):
+        self.environment = environment
+
+    async def _verify_impl(self, config):
+        def tail(text):
+            return text[-10:]
+
+        await self.collect_artifacts()
+        return tail(await self.environment.read_log())
+
+    async def collect_artifacts(self):
+        return Report()
+"""
+DEAD_HELPER = """
+    async def _run_trusted_command(self, command, name):
+        return await self.environment.exec(command)
+"""
+
+
+def callables_repo(root: Path, modules: dict[str, str]) -> Repo:
+    """Materialize a checkout of modules alone: this group reads no documentation."""
+    return fake_repo(root, {name: (text, REGULAR_MODE) for name, text in modules.items()})
+
+
+def route_files(extra: str = "") -> dict[str, str]:
+    """The route and what names its way in: the base class calls the method the route defines, and
+    the suite drives the base class, which is how a checkout names an entry point at all."""
+    return {
+        "verify/inference/infer_verifier.py": INFER_ROUTE_MODULE + extra,
+        "verify/grading/grm_verifier.py": ("class GrmGradedVerifier:\n"
+                                           "    async def verify(self, config):\n"
+                                           "        return await self._verify_impl(config)\n"),
+        "tests/test_grm_verifier_wiring.py": ("from verify.grading.grm_verifier import"
+                                              " GrmGradedVerifier\n\n\n"
+                                              "def test_wiring():\n"
+                                              "    assert GrmGradedVerifier().verify({})\n"),
+    }
+
+
+def test_check_callables_accepts_a_route_whose_every_helper_is_reached(tmp_path):
+    """The four ways a callable is named, all of which a reader can follow: the base class calls
+    the entry point by attribute, the entry point calls its own helper, a method of another object
+    is reached through that object, and a validator is handed to pydantic by its decorator."""
+    assert check_callables(callables_repo(tmp_path, route_files()), exemptions={}) == []
+
+
+def test_check_callables_reports_a_method_nothing_reaches(tmp_path):
+    """The rot this group exists for: a helper that keeps parsing and keeps reading as part of the
+    route it sits in long after its last caller went."""
+    repo = callables_repo(tmp_path, route_files(DEAD_HELPER))
+    assert check_callables(repo, exemptions={}) == [
+        "verify/inference/infer_verifier.py:25: method is named nowhere in this checkout, so"
+        " nothing reaches it: InferVerifier._run_trusted_command"]
+
+
+def test_check_callables_reports_a_module_level_function_nothing_reaches(tmp_path):
+    """A function is reported under its own name, a method under the class that owns it, so the
+    report says where to look without a reader having to open the file first."""
+    repo = callables_repo(tmp_path, {
+        "scripts/release/build_standalone_bundle.py": ("def stage_data(path):\n"
+                                                       "    return path\n\n\n"
+                                                       "def copy_grm_bundle(path):\n"
+                                                       "    return path\n"),
+        "tests/test_standalone_bundle.py": "from scripts.release.build_standalone_bundle import"
+                                           " stage_data\n",
+    })
+    assert check_callables(repo, exemptions={}) == [
+        "scripts/release/build_standalone_bundle.py:5: function is named nowhere in this checkout,"
+        " so nothing reaches it: copy_grm_bundle"]
+
+
+def test_check_callables_answers_from_a_call_the_test_suite_makes(tmp_path):
+    """Most of these modules are driven by the suite and by nothing else in the checkout, so a call
+    a test makes answers: what the group reports is a helper nothing reaches at all."""
+    repo = callables_repo(tmp_path, {
+        "verify/training/rl_gate.py": "def evaluate_gate(curve):\n    return curve\n",
+        "tests/test_rl_gate.py": ("from verify.training import rl_gate\n\n\n"
+                                  "def test_gate():\n"
+                                  "    assert rl_gate.evaluate_gate([])\n"),
+    })
+    assert check_callables(repo, exemptions={}) == []
+
+
+def test_check_callables_reads_no_definition_out_of_a_task_tree_or_the_suite(tmp_path):
+    """A task environment patches an upstream framework, which calls the methods it defines from
+    outside this checkout, and pytest calls a test by collecting it: holding either to a reference
+    the checkout makes would report modules that are doing exactly their job."""
+    repo = callables_repo(tmp_path, {
+        "tasks/train-demo-1b/environment/recipe_pipeline.py":
+            "class TwoStageP2PCommunicator:\n    def _communicate_shapes(self, tensor):\n"
+            "        return tensor\n",
+        "tests/test_training_payload.py": "def test_payload():\n    assert True\n",
+    })
+    assert check_callables(repo, exemptions={}) == []
+
+
+def test_check_callables_leaves_a_nested_function_and_a_dunder_unread(tmp_path):
+    """A function defined inside another body is handed over where it is defined, and the
+    interpreter calls a dunder by protocol: neither has a name some other module could spell."""
+    defined = defined_callables(ast.parse(INFER_ROUTE_MODULE))
+    assert [(name, owner) for name, _, owner in defined] == [
+        ("_verify_impl", "InferVerifier"), ("collect_artifacts", "InferVerifier")]
+    assert check_callables(callables_repo(tmp_path, route_files()), exemptions={}) == []
+
+
+@pytest.mark.parametrize("decorator, reported", [
+    ("model_validator(mode='after')", False),
+    ("field_validator('status')", False),
+    ("model_serializer(mode='wrap')", False),
+    ("pydantic.model_validator(mode='after')", False),
+    ("property", True),
+    ("staticmethod", True),
+])
+def test_check_callables_exempts_only_the_decorators_that_hand_a_callable_to_pydantic(
+        tmp_path, decorator, reported):
+    """`property` and `staticmethod` leave the name a caller still writes, so a dead one among
+    those is reported; a validator or a serializer is called by pydantic under no name at all."""
+    repo = callables_repo(tmp_path, {
+        "verify/training/rl/rl_curve_protocol.py": (
+            "class FrozenDatum:\n"
+            f"    @{decorator}\n"
+            "    def aligned(self):\n"
+            "        return True\n"),
+    })
+    problems = check_callables(repo, exemptions={})
+    assert bool(problems) is reported
+    assert problems == ([
+        "verify/training/rl/rl_curve_protocol.py:3: method is named nowhere in this checkout, so"
+        " nothing reaches it: FrozenDatum.aligned"] if reported else [])
+
+
+def test_check_callables_leaves_an_exempt_vendored_module_unread_but_still_answering(tmp_path):
+    """A vendored module answers to the command line it ships with, not to this checkout, so its
+    own callables are left unread - while the calls it makes still answer for everything else."""
+    repo = callables_repo(tmp_path, {
+        "verify/inference/vendored_bench_serving.py": ("from verify.resources import payload_file\n"
+                                                       "\n\ndef set_global_args(args):\n"
+                                                       "    return payload_file(args)\n"),
+        "verify/resources.py": "def payload_file(name):\n    return name\n",
+    })
+    assert check_callables(repo, exemptions=dict(UNREACHED_EXEMPTIONS)) == []
+
+
+def test_check_callables_reports_an_exemption_that_names_no_tracked_module(tmp_path):
+    """The allowlist shrinks when a vendored file goes, the way the language exemptions do."""
+    repo = callables_repo(tmp_path, {"verify/resources.py": "def gpus():\n    return 8\n"})
+    assert check_callables(repo, exemptions={"verify/inference/retired.py": "vendored"}) == [
+        "verify/resources.py:1: function is named nowhere in this checkout, so nothing reaches it:"
+        " gpus",
+        "scripts/release/check_repo_health.py: unreached-callable exemption"
+        " 'verify/inference/retired.py' names no tracked module of this repository; remove it from"
+        " UNREACHED_EXEMPTIONS"]
+
+
+def test_check_callables_reports_a_module_it_cannot_read_once(tmp_path):
+    """An unparsed module hides both the callables it defines and the references it makes, so it is
+    named once and the group goes on reading the rest."""
+    repo = callables_repo(tmp_path, {
+        "verify/inference/infer_verifier.py": "class InferVerifier:\n    async def collect(self\n",
+        "verify/resources.py": "def gpus():\n    return 8\n",
+    })
+    problems = check_callables(repo, exemptions={})
+    assert len(problems) == 2
+    assert problems[0].startswith("verify/inference/infer_verifier.py:2: module does not parse, so"
+                                  " the names it refers to cannot be read: ")
+    assert problems[1] == ("verify/resources.py:1: function is named nowhere in this checkout, so"
+                           " nothing reaches it: gpus")
+
+
+def test_referenced_names_reads_an_import_but_not_a_string(tmp_path):
+    """An import is how a route re-exports a helper it never calls itself; a string is not read at
+    all, or the wording of a log message would answer for a helper that lost its last caller."""
+    trees, problems = tracked_modules(callables_repo(tmp_path, {
+        "verify/inference/__init__.py": "from verify.inference.clean_benchmark import run_window\n",
+        "verify/resources.py": "LOG = 'collect_artifacts failed'\n",
+    }))
+    assert problems == []
+    assert "run_window" in referenced_names(trees)
+    assert "collect_artifacts" not in referenced_names(trees)
 
 
 # --- Task contract checks --------------------------------------------------------------------
