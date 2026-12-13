@@ -61,6 +61,14 @@ passed to AISimulate for the optional independent operator check.
   continue on a mismatch.
 - Workload aggregates are frozen inputs. A new measurement is a new capture with new digests, not an
   edit of an existing `*-workload.json.gz` file.
+- A receipt is also what freezes the calculator that wrote it. `four-tasks.json` records the SHA-256
+  of `scripts/analysis/reprice_lite_sol.py` itself beside the build, hardware-model, and baseline
+  digests it read, and `h200.json` pins that receipt, so changing the calculator is a recost and a
+  republication of both, never an edit on its own. `tests/test_reprice_lite_sol.py` reports that: it
+  reads the receipt back against the files of this checkout and each published row against the
+  capture it names, and drives the recost itself — over the committed captures, and over a synthetic
+  evidence directory with a stand-in build for the command path — so the arithmetic and the refusals
+  behind a published row stay checkable without the external AISimulate build.
 - Only the five Lite tasks have SOL evidence here. The eight extended H20 tasks have no preset, so
   `scripts/analysis/audit_sol.py` reports their `sol_score` as unavailable; see
   [the audit guide](../../sol-audit.md).
