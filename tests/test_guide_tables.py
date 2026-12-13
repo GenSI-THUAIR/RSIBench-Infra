@@ -40,6 +40,15 @@ read per `raise` statement rather than per literal: what a row has to cover is a
 exception each one builds is what separates a failure an operator reads from an invariant about the
 call the module was handed. Both properties of that reading are held here too - no statement may
 drop a text, and a message assembled around a measurement stays coverable by one of its pieces.
+
+A third direction reads the suite instead of the module, because neither of the two says a failure
+is still reached: the cases of a suite are credited with the failures the sentences they hold name,
+under the name pytest runs each case as. Both halves of that are held here on synthetic suites -
+which sentence a case holds, since a pattern spends part of itself on shape and an assertion about
+a caught message spends none, and which name carries it, since a row of a table that declares ids is
+citable and a row numbered by position is not - along with the three readings that crediting leaves:
+a failure no case reaches, one reached only from a numbered row, and a sentence short enough to name
+two failures at once.
 """
 from __future__ import annotations
 
@@ -50,6 +59,7 @@ import pytest
 
 from scripts.release.check_repo_health import Repo
 from tests.guide_tables import (
+    Case,
     Guide,
     Note,
     ROOT,
@@ -59,7 +69,9 @@ from tests.guide_tables import (
     command_entry_points,
     coverage,
     dispatched_names,
+    driven,
     imported_names,
+    named_cases,
     names_artifact,
     names_run_artifact,
     nesting,
@@ -73,6 +85,7 @@ from tests.guide_tables import (
     rejections,
     returned_texts,
     shapes,
+    stem,
     unexplained,
 )
 
@@ -1471,3 +1484,227 @@ def test_a_failure_table_with_no_column_for_the_fix_is_refused(tmp_path):
 
     with pytest.raises(AssertionError, match="the module behind it"):
         Guide(str(guide)).spelled_messages("Troubleshooting")
+
+
+# One module watching a run, rejecting two things an operator is sent a fix for. Each message is
+# built around a measurement, so what a case can hold it to is a piece, and the two pieces are
+# worded differently on purpose: a sentence covering both would name neither.
+A_WATCHED_RUN = """
+    def watch(pods, grace, rank):
+        if grace <= 0:
+            raise ValueError(f"grace must be positive, not {grace} seconds")
+        if rank >= len(pods):
+            raise ValueError(f"rank-{rank} is outside the topology of {len(pods)} pods")
+"""
+GRACE = "grace must be positive, not "
+TOPOLOGY = " is outside the topology of "
+
+
+def suite(tmp_path: Path, source: str) -> str:
+    """Write one synthetic test module and return the path the reading of its cases reads it by."""
+    module = tmp_path / "test_subject.py"
+    module.write_text(dedent(source).lstrip())
+    return str(module)
+
+
+def test_a_case_holds_the_sentence_it_matches_on_under_the_name_it_runs_as(tmp_path):
+    """The name is what a row of a guide, a reviewer, or the next person to rework the module can
+    cite, so it is read off the case rather than inferred from what the case happens to assert."""
+    found = named_cases(suite(tmp_path, """
+        def test_a_grace_of_zero_is_refused():
+            with pytest.raises(ValueError, match="grace must be positive"):
+                watch([], 0, 0)
+    """))
+    assert found == (Case(texts=("grace must be positive",),
+                          name="test_a_grace_of_zero_is_refused"),)
+
+
+def test_each_row_of_a_table_that_declares_ids_is_named_by_the_defect_it_plants(tmp_path):
+    """A table of defects is how a suite drives several refusals from one body, and the ids are
+    what make each row citable; the sentence is read out of the column the case matches on."""
+    found = named_cases(suite(tmp_path, """
+        DEFECTS = (
+            ("grace-not-positive", 0, "grace must be positive"),
+            ("rank-outside-the-topology", 9, "is outside the topology"),
+        )
+
+
+        @pytest.mark.parametrize(
+            "grace,message",
+            [(grace, message) for _, grace, message in DEFECTS],
+            ids=[name for name, _, _ in DEFECTS],
+        )
+        def test_a_malformed_call_is_refused(grace, message):
+            with pytest.raises(ValueError, match=message):
+                watch([], grace, 0)
+    """))
+    assert {case.name: case.texts for case in found} == {
+        "test_a_malformed_call_is_refused[grace-not-positive]": ("grace must be positive",),
+        "test_a_malformed_call_is_refused[rank-outside-the-topology]":
+            ("is outside the topology",),
+    }
+
+
+def test_a_row_of_a_table_that_declares_no_ids_carries_its_sentence_under_no_name(tmp_path):
+    """pytest numbers such a row by position, so a reference to it is a reference to whatever
+    currently sits at that index - which is no name at all, and reported as none."""
+    found = named_cases(suite(tmp_path, """
+        @pytest.mark.parametrize("grace,message", [
+            (0, "grace must be positive"),
+            (9, "is outside the topology"),
+        ])
+        def test_a_malformed_call_is_refused(grace, message):
+            with pytest.raises(ValueError, match=message):
+                watch([], grace, 0)
+    """))
+    assert found == (Case(texts=("grace must be positive", "is outside the topology"), name=None),)
+
+
+def test_a_table_assembled_some_other_way_leaves_its_rows_unread(tmp_path):
+    """A table built by a call cannot be resolved to rows, and is read as no rows rather than as an
+    empty table: the refusals it drives are then reported as undriven, which is the safe direction."""
+    found = named_cases(suite(tmp_path, """
+        DEFECTS = {"grace-not-positive": (0, "grace must be positive")}
+
+
+        @pytest.mark.parametrize("grace,message", list(DEFECTS.values()))
+        def test_a_malformed_call_is_refused(grace, message):
+            with pytest.raises(ValueError, match=message):
+                watch([], grace, 0)
+    """))
+    assert found == ()
+
+
+def test_a_sentence_asserted_about_a_caught_message_is_read_as_one_its_case_holds(tmp_path):
+    """A case that also asserts what the failure left behind catches the exception first and
+    compares its message afterwards, so both ways of holding a sentence are read."""
+    found = named_cases(suite(tmp_path, """
+        def test_an_exited_driver_is_refused(tmp_path):
+            with pytest.raises(RuntimeError) as caught:
+                drive(tmp_path)
+            assert "training driver exited (rc=1)" in str(caught.value)
+            assert not (tmp_path / "compiled").exists()
+    """))
+    assert found == (Case(texts=("training driver exited (rc=1)",),
+                          name="test_an_exited_driver_is_refused"),)
+
+
+def test_a_pattern_is_read_as_its_longest_run_of_text_and_an_escape_is_text(tmp_path):
+    """What a pattern spends on shape is matched by position or repetition rather than carried by
+    the message, so a run of literal text ends there; an escaped metacharacter is text again,
+    which is how a case matching a message that interpolates an exit code spells the brackets."""
+    found = named_cases(suite(tmp_path, r"""
+        def test_an_unusable_measurement_is_refused():
+            with pytest.raises(ValueError, match=r"driver published .* \(rc=1\) for the step"):
+                price("")
+    """))
+    assert found == (Case(texts=(" (rc=1) for the step",),
+                          name="test_an_unusable_measurement_is_refused"),)
+
+
+def test_a_case_whose_pattern_spells_no_run_of_its_own_holds_no_sentence(tmp_path):
+    """Crediting such a case with the refusal it sits beside would report a failure as driven by a
+    case that asserted nothing about which one it was."""
+    assert named_cases(suite(tmp_path, r"""
+        def test_a_malformed_call_is_refused():
+            with pytest.raises(ValueError, match=r".*"):
+                watch([], 0, 0)
+    """)) == ()
+
+
+def test_a_sentence_held_in_a_helper_of_a_suite_is_carried_under_no_name(tmp_path):
+    """A helper is not a case anyone can run or cite, so a refusal driven only from one is reported
+    as driven by nothing nameable rather than as driven."""
+    found = named_cases(suite(tmp_path, """
+        def refuses_a_grace_of_zero():
+            with pytest.raises(ValueError, match="grace must be positive"):
+                watch([], 0, 0)
+
+
+        def test_a_grace_of_zero_is_refused():
+            refuses_a_grace_of_zero()
+    """))
+    assert found == (Case(texts=("grace must be positive",), name=None),)
+
+
+def test_a_refusal_no_case_names_is_reported_as_undriven(tmp_path):
+    """The guide readings hold a row to a statement that still builds its message; what they cannot
+    say is that anything still reaches it, which is the gap a case named after it closes."""
+    found = driven(rejections(written(tmp_path, A_WATCHED_RUN)), named_cases(suite(tmp_path, """
+        def test_a_grace_of_zero_is_refused():
+            with pytest.raises(ValueError, match="grace must be positive"):
+                watch([], 0, 0)
+    """)))
+    assert [stem(built) for built in found.undriven()] == [TOPOLOGY]
+    assert found.drivers(next(built for built in found.read if stem(built) == GRACE)) == (
+        "test_a_grace_of_zero_is_refused",)
+    assert found.positional() == () and found.unspecific() == {}
+
+
+def test_a_case_holding_only_the_punctuation_of_a_message_names_nothing(tmp_path):
+    """Either side spelling no name at all names nothing, so a case matching the separator in front
+    of a measurement is not credited with every refusal punctuated the same way."""
+    found = driven(rejections(written(tmp_path, A_WATCHED_RUN)), named_cases(suite(tmp_path, """
+        def test_a_malformed_call_is_refused():
+            with pytest.raises(ValueError, match=", "):
+                watch([], 0, 0)
+    """)))
+    assert sorted(stem(built) for built in found.undriven()) == sorted((GRACE, TOPOLOGY))
+    assert found.positional() == () and found.unspecific() == {}
+
+
+def test_a_refusal_driven_only_from_a_numbered_row_is_reported_as_citable_by_nobody(tmp_path):
+    """Such a refusal is reached, so reporting it as undriven would be wrong; what it has no case
+    for is being cited, which is what a row of a guide and a review of the module both need."""
+    found = driven(rejections(written(tmp_path, A_WATCHED_RUN)), named_cases(suite(tmp_path, """
+        @pytest.mark.parametrize("grace,rank,message", [
+            (0, 0, "grace must be positive"),
+            (1, 9, "is outside the topology"),
+        ])
+        def test_a_malformed_call_is_refused(grace, rank, message):
+            with pytest.raises(ValueError, match=message):
+                watch([], grace, rank)
+    """)))
+    assert found.undriven() == ()
+    assert sorted(stem(built) for built in found.positional()) == sorted((GRACE, TOPOLOGY))
+
+
+def test_a_sentence_short_enough_for_two_refusals_names_neither(tmp_path):
+    """Such a case was credited by containment alone, so it goes on passing while the refusal it
+    was written for is reworded into the other one it fits."""
+    found = driven(rejections(written(tmp_path, """
+        def watch(pods, grace):
+            if grace <= 0:
+                raise ValueError(f"grace must be positive, not {grace} seconds")
+            if not pods:
+                raise ValueError("grace must be positive for a run with no pods yet")
+    """)), named_cases(suite(tmp_path, """
+        def test_a_grace_of_zero_is_refused():
+            with pytest.raises(ValueError, match="grace must be positive"):
+                watch([], 0)
+    """)))
+    assert found.undriven() == () and found.positional() == ()
+    assert found.unspecific() == {
+        "test_a_grace_of_zero_is_refused: grace must be positive":
+            (GRACE, "grace must be positive for a run with no pods yet"),
+    }
+
+
+def test_a_re_raise_that_spells_no_text_is_left_out_of_the_reading(tmp_path):
+    """It carries a message built elsewhere, so no case of this suite could name it here - the same
+    reason coverage leaves it to the module the message came from."""
+    found = driven(rejections(written(tmp_path, """
+        def watch(pods, grace):
+            if grace <= 0:
+                raise ValueError(f"grace must be positive, not {grace} seconds")
+            try:
+                probe(pods)
+            except OSError:
+                raise
+    """)), named_cases(suite(tmp_path, """
+        def test_a_grace_of_zero_is_refused():
+            with pytest.raises(ValueError, match="grace must be positive"):
+                watch([], 0)
+    """)))
+    assert [stem(built) for built in found.read] == [GRACE]
+    assert found.undriven() == () and found.positional() == () and found.unspecific() == {}

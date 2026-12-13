@@ -95,6 +95,18 @@ the rejection it was credited with only because longer rows claimed the rest. Th
 hands a caller to raise are read by specificity for the same reason, because a row quoting one is
 credited with no rejection and would otherwise be exempted from every reading by any piece of a
 note it happens to sit inside.
+
+Coverage says a row still names something the module builds; it does not say anything still arrives
+there. A guard tightened upstream, a branch that returns early, a mutation refused a step sooner -
+any of these leaves a table promising a fix for a sentence nothing reaches, with every reading
+above still green. The cases of a suite are read for that: what each one holds a refusal to, and
+the name pytest runs it under, which is the id a table of defects declares for the row carrying the
+sentence or the function itself where no table parameterizes it. The name is the point. A failure
+driven only from a row numbered by position cannot be cited by a row, by a review of the module, or
+by whoever reworks it next, so a sentence carried under no name counts as none, and is reported as
+such rather than as undriven. What a case holds is read at the `pytest.raises` driving it and in
+what it asserts about the message it caught, and nowhere else: a fixture key or a planted value
+that happens to read as a piece of a message would stand in for a sentence no case ever asserted.
 """
 from __future__ import annotations
 
@@ -164,6 +176,22 @@ A_NAME = re.compile(r"\w")
 # carrying one of these, or a gap, was put together from parts, which is what a module spelling it
 # has to have done before text another module appends may be read as extending it.
 JOINERS = ("-", "_", ".")
+
+
+# How a case of a test suite holds the message of the refusal it drove: the keyword the refusal is
+# matched at, and the attribute the message of a caught exception is read off.
+MATCHED_AT = "match"
+CAUGHT = "value"
+# What a `match=` pattern spends on the shape of a message rather than on its text. A run of literal
+# text ends at each of these, because what follows is matched by position or by repetition and is
+# not text the message has to carry.
+METACHARACTER = frozenset(".^$*+?{}[]|()")
+# How a table declares the name pytest reports each of its rows under.
+DECLARED_IDS = "ids"
+# What pytest reports a case under when a table parameterizes it without declaring ids: the name of
+# the argument and the position of the row. A reference to one of those is a reference to whatever
+# currently sits at that index, so a sentence held only there is held under no name at all.
+A_CASE = "test_"
 
 
 # The annotations a function uses to promise a container of failure texts to its caller.
@@ -474,6 +502,322 @@ def unexplained(module: str, found: Coverage) -> tuple[str, ...]:
     """
     explained = coverage(tuple(found.named), returned_texts(module).notes).named
     return tuple(message for message in found.shadowed() if not explained[message])
+
+
+def displayed_rows(tree: ast.Module, node: ast.AST) -> list[list[ast.AST]] | None:
+    """Return the cells of each row one parameterization carries, by the row the table declares.
+
+    A table is written out as a display of rows, or comprehended out of a named one - which is how a
+    table that names its rows is passed to `parametrize`, since the ids are one column of it and the
+    arguments are the rest. A comprehension is resolved by binding its targets to the cells of each
+    row and picking the ones its element names, so both spellings read as the same rows. Anything
+    else is returned as no rows at all: a table assembled some third way would otherwise be read as
+    an empty one, and every sentence it carries would silently go unnamed.
+    """
+    rows = bound_rows(tree, node)
+    if rows is not None:
+        return [row_cells(row) for row in rows]
+    if not (isinstance(node, (ast.ListComp, ast.GeneratorExp)) and len(node.generators) == 1):
+        return None
+    loop = node.generators[0]
+    table = bound_rows(tree, loop.iter)
+    if table is None or loop.ifs:
+        return None
+    bound = [stated_name(piece) for piece in row_cells(loop.target)]
+    picked = [stated_name(piece) for piece in row_cells(node.elt)]
+    if any(name not in bound for name in picked):
+        return None
+    found = []
+    for row in table:
+        cells = row_cells(row)
+        if len(cells) != len(bound):
+            return None
+        carried = dict(zip(bound, cells))
+        found.append([carried[name] for name in picked])
+    return found
+
+
+def bound_rows(tree: ast.Module, node: ast.AST) -> list[ast.AST] | None:
+    """Return the rows one display of a table carries, through the name it is bound to if any."""
+    if isinstance(node, ast.Name):
+        bound = bound_values(tree).get(node.id, ())
+        if len(bound) != 1:
+            return None
+        node = bound[0]
+    return list(node.elts) if isinstance(node, (ast.List, ast.Tuple)) else None
+
+
+def row_cells(node: ast.AST) -> list[ast.AST]:
+    """Return the cells of one row, which is a single cell wherever a table has one column."""
+    return list(node.elts) if isinstance(node, (ast.Tuple, ast.List)) else [node]
+
+
+def pattern_pieces(tree: ast.Module, node: ast.AST, seen: frozenset[str] = frozenset()) -> list[str]:
+    """Return the literal pieces one pattern spells, with an empty piece wherever it interpolates.
+
+    A sentence is written at the `pytest.raises` driving a case, bound to a name beside it, or
+    assembled out of both, and a value it interpolates is whatever the case planted - so the text
+    around that value is all the pattern asserts the message carries.
+    """
+    if isinstance(node, ast.Constant):
+        return [node.value] if isinstance(node.value, str) else [""]
+    if isinstance(node, ast.JoinedStr):
+        return [piece for value in node.values for piece in pattern_pieces(tree, value, seen)]
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+        return (pattern_pieces(tree, node.left, seen)
+                + pattern_pieces(tree, node.right, seen))
+    if isinstance(node, ast.Name) and node.id not in seen:
+        bound = bound_values(tree).get(node.id, ())
+        if len(bound) == 1:
+            return pattern_pieces(tree, bound[0], seen | {node.id})
+    return [""]
+
+
+def literal_runs(pieces: Iterable[str]) -> tuple[str, ...]:
+    """Return the runs of literal text a pattern asserts, cut at each gap and metacharacter.
+
+    An escaped metacharacter is text the message carries, which is how a case matching on a message
+    that interpolates an exit code spells the brackets around it, so the escape is read off and the
+    character kept. Everything else a pattern spends on shape ends the run it was in.
+    """
+    runs: list[str] = []
+    current: list[str] = []
+    for piece in pieces:
+        escaped = False
+        for char in piece:
+            if escaped:
+                current.append(char)
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char in METACHARACTER:
+                runs.append("".join(current))
+                current = []
+            else:
+                current.append(char)
+        runs.append("".join(current))
+        current = []
+    return tuple(run for run in runs if run)
+
+
+def matched_sentence(tree: ast.Module, node: ast.AST) -> str:
+    """Return the sentence one `match=` pattern holds a refusal to: its longest run of literal text.
+
+    Only the longest run is read, because the rest of a pattern is the shape around it - a joiner,
+    an anchor, the brackets of an interpolated value - and a run of that kind is a piece every
+    branch of a module builds. A case whose pattern spells no run of its own therefore holds no
+    sentence, and is reported as naming nothing rather than as naming whatever it sits inside.
+    """
+    return longest(literal_runs(pattern_pieces(tree, node)))
+
+
+def asserted_sentence(tree: ast.Module, node: ast.AST) -> str:
+    """Return the sentence one assertion about a caught message holds: its longest literal piece.
+
+    An assertion compares text rather than matching a pattern, so nothing here is read as shape -
+    the parentheses around an exit code are text the message carries. Only the gaps at the values
+    the case planted cut it, and the longest piece between them is what it asserts of its own.
+    """
+    return longest(pattern_pieces(tree, node))
+
+
+def longest(pieces: Iterable[str]) -> str:
+    """Return the longest of several spelled pieces, or no piece at all where none was spelled."""
+    spelled = [piece for piece in pieces if piece]
+    return max(spelled, key=len) if spelled else ""
+
+
+@dataclass(frozen=True)
+class Case(Built):
+    """One case of a test module and the sentences it holds a refusal to, under its pytest id.
+
+    A case is named by the function it is written as, or, where a table parameterizes it, by the id
+    that table declares for the row carrying its sentence. A sentence held anywhere else - in a row
+    of a table that declares no ids, or in a helper several cases call - is carried under no name:
+    pytest numbers such a row by position, and a helper is not a case anyone can run, so neither is
+    a name a guide could be bound to. Such a sentence is kept rather than dropped, so a refusal
+    driven only from there is reported as driven by nothing nameable instead of as undriven.
+    """
+
+    name: str | None
+
+
+def named_cases(module: str) -> tuple[Case, ...]:
+    """Return the cases of one test module that hold a refusal to a sentence, by their pytest id.
+
+    A case holds a sentence at the `pytest.raises` driving the refusal, or in an assertion about the
+    message of the exception it caught; both are read, because a case that also asserts what else
+    the failure left behind catches the exception first and compares its message afterwards. Nothing
+    else is read: a fixture key or a planted value that happens to read as a piece of the message
+    would otherwise stand in for a sentence no case ever asserted.
+    """
+    tree = parsed(module)
+    held: dict[str | None, list[str]] = {}
+
+    def add(name: str | None, sentence: str) -> None:
+        if sentence:
+            held.setdefault(name, []).append(sentence)
+
+    def read(node: ast.AST, case: ast.AST | None) -> None:
+        """Read one node for a sentence, under the case whose body it is written in.
+
+        The case is the outermost function around it: a sentence written in a helper nested there
+        is still asserted by the case pytest runs, and the table parameterizing it is declared on
+        that same function. The case is carried down rather than resolved per node, because
+        resolving it means walking the whole suite again for every node of it.
+        """
+        if case is None and isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            case = node
+        owner = case.name if case is not None and case.name.startswith(A_CASE) else None
+        if isinstance(node, ast.Call) and getattr(node.func, "attr", None) == "raises":
+            for keyword in node.keywords:
+                if keyword.arg != MATCHED_AT:
+                    continue
+                parameterized = (parameterized_sentences(tree, case, keyword.value.id)
+                                 if isinstance(keyword.value, ast.Name) and case is not None
+                                 else None)
+                if parameterized is None:
+                    add(owner, matched_sentence(tree, keyword.value))
+                    continue
+                for declared, sentence in parameterized:
+                    add(f"{owner}[{declared}]" if owner and declared else None, sentence)
+        if isinstance(node, ast.Compare) and reads_caught_message(node):
+            for side in (node.left, *node.comparators):
+                if not isinstance(side, ast.Call):
+                    add(owner, asserted_sentence(tree, side))
+        for child in ast.iter_child_nodes(node):
+            read(child, case)
+
+    read(tree, None)
+    return tuple(Case(texts=tuple(dict.fromkeys(sentences)), name=name)
+                 for name, sentences in held.items())
+
+
+def parameterized_sentences(tree: ast.Module, case: ast.AST,
+                            argument: str) -> list[tuple[str | None, str]] | None:
+    """Return the sentence each row of one parameterized case carries, with the id it declares.
+
+    `None` is returned for an argument no table of this case parameterizes, which is how a sentence
+    bound to a module constant beside the case is told from one a table supplies. A row of a table
+    that declares no ids carries its sentence under no declared id.
+    """
+    found: list[tuple[str | None, str]] = []
+    parameterized = False
+    for decorator in getattr(case, "decorator_list", []):
+        if not (isinstance(decorator, ast.Call)
+                and getattr(decorator.func, "attr", None) == "parametrize"):
+            continue
+        names = [piece.strip() for piece in ",".join(string_literals(decorator.args[0])).split(",")]
+        if argument not in names:
+            continue
+        parameterized = True
+        column = names.index(argument)
+        rows = displayed_rows(tree, decorator.args[1]) or []
+        ids = [keyword.value for keyword in decorator.keywords if keyword.arg == DECLARED_IDS]
+        declared = [declared_id(row) for row in (displayed_rows(tree, ids[0]) or ())] if ids else []
+        for index, row in enumerate(rows):
+            if column >= len(row):
+                continue
+            found.append((declared[index] if index < len(declared) else None,
+                          matched_sentence(tree, row[column])))
+    return found if parameterized else None
+
+
+def declared_id(row: Iterable[ast.AST]) -> str | None:
+    """Return the id one row of an `ids=` table declares, which is a single text spelled outright.
+
+    A row spelling anything else - a computed name, several literals - declares an id this reading
+    cannot predict, and the sentence it carries is reported under no name rather than under a guess.
+    """
+    spelled = [text for cell in row for text in string_literals(cell)]
+    return spelled[0] if len(spelled) == 1 else None
+
+
+def reads_caught_message(node: ast.Compare) -> bool:
+    """Say whether one comparison reads the message of an exception a case caught."""
+    return any(isinstance(side, ast.Call) and stated_name(side.func) == "str"
+               and any(isinstance(child, ast.Attribute) and child.attr == CAUGHT
+                       for child in ast.walk(side))
+               for side in (node.left, *node.comparators))
+
+
+@dataclass(frozen=True)
+class Driven:
+    """Which case of a test suite drives each refusal a guide sends an operator to, by pytest id.
+
+    A row of a table states the fix for a failure, and the reading above holds the quote in it to
+    the statement that builds the message; what neither holds is that the failure is still reached.
+    A case named after it is what closes that, and the name is the point: a refusal whose case is
+    numbered by the position of a table row cannot be cited by a row, a reviewer, or the next
+    person to touch the module, so a sentence carried under no name counts as none.
+    """
+
+    read: tuple[Built, ...]
+    # One record per (case id, sentence, refusal) the reading credited, so a sentence can be read
+    # back against the refusals it names besides the one it was credited with.
+    credited: tuple[tuple[str | None, str, Built], ...]
+
+    def drivers(self, built: Built) -> tuple[str, ...]:
+        """Return the named cases that drive one refusal."""
+        return tuple(dict.fromkeys(name for name, _, found in self.credited
+                                   if found == built and name))
+
+    def undriven(self) -> tuple[Built, ...]:
+        """Return the refusals no case of the suite drives at all."""
+        return tuple(built for built in self.read
+                     if not any(found == built for _, _, found in self.credited))
+
+    def positional(self) -> tuple[Built, ...]:
+        """Return the refusals driven only from a row pytest numbers rather than names."""
+        return tuple(built for built in self.read
+                     if any(found == built for _, _, found in self.credited)
+                     and not self.drivers(built))
+
+    def unspecific(self) -> dict[str, tuple[str, ...]]:
+        """Return the sentences that name more than one refusal, by the case holding each.
+
+        A case holding a sentence this short was credited with its refusal by containment alone: the
+        stem it shares is one several branches of the module build, so the case goes on passing
+        while the refusal it was written for is reworded into one of the others.
+        """
+        found: dict[str, tuple[str, ...]] = {}
+        for name, sentence, _ in self.credited:
+            stems = tuple(dict.fromkeys(stem(built) for built in self.read
+                                        if names_refusal(sentence, built)))
+            if len(stems) > 1:
+                found[f"{name or 'an unnamed row'}: {sentence}"] = stems
+        return found
+
+
+def stem(built: Built) -> str:
+    """Return the longest text one statement spells, which is the stem of the message it builds."""
+    return max(built.texts, key=len) if built.texts else ""
+
+
+def names_refusal(sentence: str, built: Built) -> bool:
+    """Say whether one sentence a case holds names the refusal one statement builds.
+
+    They meet at the stem, and either may be the longer of the two: a case matching on a fragment
+    holds less than the stem, while a case comparing the whole rendered message holds more - the
+    values the refusal interpolates are in it as the case planted them. Either side spelling no name
+    at all names nothing: a case holding the separator in front of a measurement would otherwise be
+    credited with every refusal that punctuates a measurement the same way.
+    """
+    spelled = stem(built)
+    return bool(spelled and A_NAME.search(spelled) and A_NAME.search(sentence)
+                and (sentence in spelled or spelled in sentence))
+
+
+def driven(found: Iterable[Built], cases: Iterable[Case]) -> Driven:
+    """Credit each refusal to the cases that hold a sentence naming it.
+
+    A statement that spells no text of its own is a re-raise of a message built elsewhere, so no
+    case can name it here and it is left out of the reading, as it is left out of coverage.
+    """
+    read = tuple(built for built in found if any(built.texts))
+    cases = tuple(cases)
+    return Driven(read, tuple((case.name, sentence, built) for built in read for case in cases
+                              for sentence in case.texts if names_refusal(sentence, built)))
 
 
 def functions(module: str) -> dict[str, ast.AST]:

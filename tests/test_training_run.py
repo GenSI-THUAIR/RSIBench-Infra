@@ -157,24 +157,51 @@ def test_unsupported_training_kind_is_refused(tmp_path):
     assert not (tmp_path / "compiled").exists()
 
 
-@pytest.mark.parametrize("mutate,message", [
-    (lambda c: c["runtime"].update(resources={}), "only accepts the training section"),
-    (lambda c: c["runtime"].update(training="EXAMPLE_TRAIN_RUNTIME=caller-provided"), "task_env/driver_env"),
-    (lambda c: c["runtime"]["training"].update(launch_env={}), "task_env/driver_env"),
-    (lambda c: c["runtime"]["training"].update(task_env={"EXAMPLE_TRAIN_PORT": 8000}), "string mappings"),
-    (lambda c: c.update(environment="external_provider:TrainingEnvironment"), "environment must be a mapping"),
-    (lambda c: c["environment"].update(import_path="TrainingEnvironment"), "provider import_path"),
-    (lambda c: c.update(tasks={"path": TASK}), "exactly one explicit task path"),
-    (lambda c: c["tasks"].append({"path": TASK}), "exactly one explicit task path"),
-    (lambda c: c["tasks"][0].update(name="training"), "exactly one explicit task path"),
-    (lambda c: c.update(datasets=["rsibench-infra"]), "exactly one explicit task path"),
-    (lambda c: c.update(concurrent_trials=2), "Unknown training run fields"),
-    (lambda c: c.update(verifier="disable"), "must be a mapping"),
-    (lambda c: c.update(verifier={"import_path": "verify.inference.verifier:Verifier"}), "without inference mode"),
-    (lambda c: c.update(verifier={"kwargs": {"mode": "smoke"}}), "without inference mode"),
-    (lambda c: c["tasks"][0].update(path=None), "only a local path"),
-    (lambda c: c["tasks"][0].update(path="docs"), "No task.yaml"),
-])
+# One defect per row: the part of a run configuration it breaks, the mutation that writes it, and
+# the sentence the refusal has to carry. The name is the case id, so a row that stops reaching its
+# refusal is reported by the defect it stands for rather than by its position in this table, and a
+# row the troubleshooting guide sends an operator to can be cited by name.
+CONFIGURATION_DEFECTS = (
+    ("runtime-resources", lambda c: c["runtime"].update(resources={}),
+     "only accepts the training section"),
+    ("training-runtime-scalar",
+     lambda c: c["runtime"].update(training="EXAMPLE_TRAIN_RUNTIME=caller-provided"),
+     "task_env/driver_env"),
+    ("training-runtime-unknown-block", lambda c: c["runtime"]["training"].update(launch_env={}),
+     "task_env/driver_env"),
+    ("task-env-not-a-string",
+     lambda c: c["runtime"]["training"].update(task_env={"EXAMPLE_TRAIN_PORT": 8000}),
+     "string mappings"),
+    ("environment-scalar", lambda c: c.update(environment="external_provider:TrainingEnvironment"),
+     "environment must be a mapping"),
+    ("environment-import-path", lambda c: c["environment"].update(import_path="TrainingEnvironment"),
+     "provider import_path"),
+    ("tasks-not-a-list", lambda c: c.update(tasks={"path": TASK}),
+     "exactly one explicit task path"),
+    ("tasks-second-entry", lambda c: c["tasks"].append({"path": TASK}),
+     "exactly one explicit task path"),
+    ("task-named-rather-than-pathed", lambda c: c["tasks"][0].update(name="training"),
+     "exactly one explicit task path"),
+    ("dataset-instead-of-task", lambda c: c.update(datasets=["rsibench-infra"]),
+     "exactly one explicit task path"),
+    ("unknown-run-field", lambda c: c.update(concurrent_trials=2),
+     "Unknown training run fields"),
+    ("verifier-scalar", lambda c: c.update(verifier="disable"), "must be a mapping"),
+    ("verifier-from-inference",
+     lambda c: c.update(verifier={"import_path": "verify.inference.verifier:Verifier"}),
+     "without inference mode"),
+    ("verifier-inference-kwargs", lambda c: c.update(verifier={"kwargs": {"mode": "smoke"}}),
+     "without inference mode"),
+    ("task-path-absent", lambda c: c["tasks"][0].update(path=None), "only a local path"),
+    ("task-path-without-a-contract", lambda c: c["tasks"][0].update(path="docs"), "No task.yaml"),
+)
+
+
+@pytest.mark.parametrize(
+    "mutate,message",
+    [(mutate, message) for _, mutate, message in CONFIGURATION_DEFECTS],
+    ids=[name for name, _, _ in CONFIGURATION_DEFECTS],
+)
 def test_malformed_training_configuration_is_refused_by_name(tmp_path, mutate, message):
     """Every rejected run configuration reports what is wrong and materializes nothing."""
     config = run_config()

@@ -61,6 +61,8 @@ from tests.delivery_rejections import (
 from tests.guide_tables import (
     ROOT,
     Coverage,
+    Built,
+    Case,
     Guide,
     artifact_names,
     budget_figures,
@@ -68,7 +70,9 @@ from tests.guide_tables import (
     command_entry_points,
     coverage,
     dispatched_names,
+    driven,
     imported_names,
+    named_cases,
     nesting,
     parsed,
     phases,
@@ -77,6 +81,7 @@ from tests.guide_tables import (
     rejections,
     returned_texts,
     shapes,
+    stem,
     string_literals,
     unexplained,
 )
@@ -196,6 +201,19 @@ BASELINE = "schemas/performance_baseline.py"
 # publish, the metric key of the other route. Every one of them is a fix on `task.yaml`, which is
 # what a row can say, so the table owes each a row even though the compiler reports it first.
 AN_UNSCORABLE_BASELINE = "ValueError"
+# Where the failures of the two modules this table documents completely are driven from. A row of
+# the table states the fix for a failure, and the readings below hold its quote to the statement
+# that still builds that message; neither says the failure is still reached. A case named after it
+# is what says so, and the name is the point: a failure driven only from a table row pytest numbers
+# by position can be cited by nobody - not by a row, not by a reviewer, not by whoever reworks the
+# module next - so the binding holds the name as well as the sentence. The host verifier is driven
+# from three files, because the delivery of a detached driver and the liveness preflight are
+# exercised where each of them lives rather than beside the verdicts on a contract.
+DRIVEN_BY = {
+    COMPILER: ("tests/test_training_run.py",),
+    VERIFIER: ("tests/test_train_verifier_host.py", "tests/test_train_detached_driver.py",
+               "tests/test_network_preflight.py"),
+}
 TASKS = ("train-mimo-7b-sft-fp8", "train-qwen3-4b-longctxgrpo")
 YAML_FENCE = re.compile(r"^```yaml\n(.*?)^```", re.DOTALL | re.MULTILINE)
 BACKTICKED = re.compile(r"`([^`]+)`")
@@ -865,6 +883,61 @@ def test_the_troubleshooting_table_names_every_failure_of_a_run_the_verifier_rep
         f"{VERIFIER} ends a run with {[rejection.texts for rejection in found.unnamed]}, but no "
         "troubleshooting row of docs/training.md quotes it; document the failure, lead its message "
         "with a stem a row can quote, or raise it as a verdict on the contract instead"
+    )
+
+
+def row_attribution(module: str) -> Coverage:
+    """Return how the rows of this table divide the failures of one module they document whole."""
+    return verifier_coverage() if module == VERIFIER else compiler_coverage()
+
+
+def driving_cases(module: str) -> tuple[Case, ...]:
+    """Return every case that holds a refusal of one module to a sentence, by its pytest id."""
+    return tuple(case for tests in DRIVEN_BY[module] for case in named_cases(tests))
+
+
+def documenting_row(found: Coverage, built: Built) -> str:
+    """Return the row of this table that stands for one failure, so a gap is reported by row.
+
+    A failure no row was credited with is reported by its stem instead; the readings above are what
+    hold every one of these to a row, so there is nothing for this one to say about it twice.
+    """
+    return next((message for message, rejection in found.credited if rejection == built),
+                stem(built))
+
+
+@pytest.mark.parametrize("module", tuple(DRIVEN_BY), ids=[Path(name).stem for name in DRIVEN_BY])
+def test_every_failure_this_table_documents_is_driven_by_a_case_that_names_it(module):
+    """The third direction of the binding: a row an operator is sent to has to be reachable.
+
+    The two readings above hold each row to a statement that still builds its message and each
+    statement to a row, which leaves a failure free to stop being raised at all - a guard tightened
+    upstream, a branch that returns early now, a mutation the loader rejects a step sooner - while
+    the table goes on promising a sentence nothing reaches. A case that drives the failure closes
+    that, and this holds the case to the name as well: a row pytest numbers by position cannot be
+    cited in a review of the module, so a failure driven only from one is reported here as driven
+    by nothing nameable. The last reading guards the sentence the case holds - one short enough to
+    sit inside two of these failures keeps passing while the one it was written for is reworded
+    into the other, so it names neither.
+    """
+    attributed_rows = row_attribution(module)
+    found = driven(attributed_rows.read, driving_cases(module))
+    assert found.read, f"{module} builds no failure for the cases in {DRIVEN_BY[module]} to drive"
+    undriven = [documenting_row(attributed_rows, built) for built in found.undriven()]
+    assert not undriven, (
+        f"docs/training.md sends an operator to {undriven}, but no case in {DRIVEN_BY[module]} "
+        f"reaches that failure of {module}; drive it from a case named after it, or drop the row "
+        "together with the failure"
+    )
+    positional = [documenting_row(attributed_rows, built) for built in found.positional()]
+    assert not positional, (
+        f"docs/training.md sends an operator to {positional}, which is driven only from a table "
+        f"row pytest numbers by position, so no review of {module} can cite the case; declare "
+        "`ids=` naming the defect each row plants"
+    )
+    assert not found.unspecific(), (
+        f"cases in {DRIVEN_BY[module]} holding a sentence that names more than one failure of "
+        f"{module}: {found.unspecific()}"
     )
 
 

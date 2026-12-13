@@ -26,7 +26,7 @@ import pytest
 
 from schemas.build import load_yaml
 from tests.guide_tables import (
-    Rejection, coverage, enclosing_scopes, functions, parsed, rejections, rejections_in,
+    Rejection, coverage, functions, named_cases, parsed, rejections, rejections_in,
     string_literals,
 )
 from verify.training import train_verifier
@@ -780,47 +780,6 @@ def test_every_verdict_on_the_contract_is_driven_by_a_case_that_names_it():
     )
 
 
-def table_column(scope, name):
-    """Return the literals the column of one parameterized table named by a parameter carries."""
-    found = []
-    for decorator in getattr(scope, "decorator_list", []):
-        if not (isinstance(decorator, ast.Call)
-                and getattr(decorator.func, "attr", None) == "parametrize"):
-            continue
-        names = [piece.strip() for piece in ",".join(string_literals(decorator.args[0])).split(",")]
-        if name not in names:
-            continue
-        for row in decorator.args[1].elts:
-            cell = row.elts[names.index(name)] if isinstance(row, (ast.Tuple, ast.List)) else row
-            found.extend(string_literals(cell))
-    return found
-
-
-def matched_messages(module):
-    """Return the sentences the cases of one test module hold a refusal to.
-
-    A case either spells the sentence at the `pytest.raises` driving it or takes it from a column of
-    the table parameterizing it, and only that column is read: a fixture key that happens to read as
-    a piece of the refusal it plants would otherwise stand in for a sentence nobody matched on, and
-    the reading would credit a case to a message it never asserted.
-    """
-    tree = parsed(module)
-    found = []
-    for node in ast.walk(tree):
-        if not (isinstance(node, ast.Call) and getattr(node.func, "attr", None) == "raises"):
-            continue
-        for keyword in node.keywords:
-            if keyword.arg != "match":
-                continue
-            if isinstance(keyword.value, ast.Constant):
-                found.append(keyword.value.value)
-            elif isinstance(keyword.value, ast.Name):
-                scopes = [scope for scope in enclosing_scopes(tree, node)
-                          if isinstance(scope, (ast.FunctionDef, ast.AsyncFunctionDef))]
-                found.extend(table_column(scopes[-1], keyword.value.id) if scopes else [])
-    return tuple(dict.fromkeys(found))
-
-
 def test_the_block_exempted_from_that_reading_is_named_where_it_is_driven():
     """The preflight refusals are left out of the reading above only because another file names them.
 
@@ -837,7 +796,7 @@ def test_the_block_exempted_from_that_reading_is_named_where_it_is_driven():
             f"{VERIFIER} spells {rejection.texts} outside {PREFLIGHT} too, so exempting the "
             f"preflight by value drops a verdict no case would be left driving"
         )
-    quoted = matched_messages(PREFLIGHT_TESTS)
+    quoted = [sentence for case in named_cases(PREFLIGHT_TESTS) for sentence in case.texts]
     assert quoted, f"{PREFLIGHT_TESTS} holds no refusal to a sentence this reading could find"
     found = coverage(quoted, preflight)
     assert not found.unnamed, (
