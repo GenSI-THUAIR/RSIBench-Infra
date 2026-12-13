@@ -5,7 +5,9 @@ H200 hardware model. Unlike the four-task recost beside it, it publishes without
 simulator: the retained AISimulate operator budgets travel inside the committed workload bundle,
 and every other phase is a formula written into the calculator itself. The external build is only
 ever asked to re-evaluate the retained operators, so that arm is driven against a stand-in build
-here, since the real one is not vendored.
+here, since the real one is not vendored, and the two H200 rates it compares a retained budget
+against - which it restates rather than reads - are held to the systems file the published side is
+priced from.
 
 The receipt is the reason the calculator is effectively frozen: `docs/evidence/sol/llada.json`
 records the SHA-256 of the calculator itself, `docs/evidence/sol/h200.json` pins the receipt
@@ -25,9 +27,11 @@ Four things are checked separately, because they fail for different reasons:
 """
 from __future__ import annotations
 
+import ast
 import gzip
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import subprocess
@@ -96,6 +100,24 @@ def digest(path: Path) -> str:
 
 def h200_hardware() -> dict:
     return yaml.safe_load(H200_SYSTEM.read_text())['gpu']
+
+
+def restated_check_rates() -> dict:
+    """The two rates `check_operators` writes into the budget it expects a build to report.
+
+    `calculate` reads its rates from the committed systems file; the independent arm restates them,
+    so reading the literals back out of the source is the only way to compare the two. The reading
+    is deliberately narrow: the one `max` of that function whose arguments are both divisions, which
+    are the roofline limbs in the order the calculator prices them.
+    """
+    [function] = [node for node in ast.parse(CALCULATOR.read_text()).body
+                  if isinstance(node, ast.FunctionDef) and node.name == 'check_operators']
+    [limbs] = [node.args for node in ast.walk(function)
+               if isinstance(node, ast.Call) and getattr(node.func, 'id', None) == 'max'
+               and all(isinstance(argument, ast.BinOp) and isinstance(argument.op, ast.Div)
+                       for argument in node.args)]
+    assert all(isinstance(limb.right, ast.Constant) for limb in limbs), limbs
+    return dict(zip(('bfloat16_tc_flops', 'mem_bw'), [limb.right.value for limb in limbs]))
 
 
 def committed_workload() -> dict:
@@ -581,10 +603,12 @@ def write_build(root: Path, *, separate_runtime: bool = False) -> tuple[Path, Pa
     return source, native
 
 
-def operator_table(workload: dict) -> dict:
+def operator_table(workload: dict, hardware: dict | None = None) -> dict:
     """What a build that agrees with the retained budgets reports, at the H200 rates the recost
-    compares against. These are written into the calculator, not read from the systems file."""
-    return {past: {name: max(flops / 989.5e12, memory / 4.8e12) * 1000
+    compares against. They are read from the committed systems file rather than restated here, so a
+    rate the recost no longer prices at makes the stand-in build one that disagrees."""
+    hardware = hardware or h200_hardware()
+    return {past: {name: roofline(flops, memory, hardware)
                    for name, flops, memory in row['operations']}
             for past, row in workload['contexts'].items()}
 
@@ -611,7 +635,8 @@ def run_calculator(*arguments: str, cwd: Path, environment=None):
 
 
 def fixture_recost(root: Path, *arguments: str, workload=None, build: bool = False,
-                   separate_runtime: bool = False, defect: str = '', **fields):
+                   separate_runtime: bool = False, defect: str = '', build_hardware=None,
+                   **fields):
     """Reprice a stand-in bundle, optionally handing the retained operators to a stand-in build."""
     workload = workload or stand_in_workload(STAND_IN_CONTEXTS,
                                              histograms=STAND_IN_HISTOGRAMS,
@@ -624,7 +649,8 @@ def fixture_recost(root: Path, *arguments: str, workload=None, build: bool = Fal
         build_arguments = ['--aisimulate-source', str(source)]
         if native:
             build_arguments += ['--native-package-source', str(native)]
-        environment = {'LLADA_FIXTURE_OPERATORS': json.dumps(operator_table(sealed)),
+        environment = {'LLADA_FIXTURE_OPERATORS': json.dumps(operator_table(sealed,
+                                                                           build_hardware)),
                        'LLADA_FIXTURE_PROBE': str(root / 'probe.jsonl'),
                        'LLADA_FIXTURE_DEFECT': defect}
     process = run_calculator('--workload', str(bundle), '--output', str(output),
@@ -799,6 +825,36 @@ def test_the_build_is_opened_on_the_committed_model_and_hardware_model(checked):
                for kind in ('gemm', 'moe', 'kvcache', 'fmha'))
 
 
+def test_the_rates_the_operator_check_restates_are_the_ones_the_systems_file_declares():
+    """`calculate` prices the published H200 side from the committed systems file, while
+    `check_operators` restates the same two rates, and the recost itself holds the pair to nothing.
+    A systems-file edit that was not carried into the restatement would leave the independent arm
+    re-evaluating the retained budgets at the rates of the machine it replaced - and because that
+    arm only runs when a build is offered, a recost without one would never report it. Should the
+    restatement ever be replaced by the rates the recost has already read, there is nothing left
+    here to hold and this check goes with it.
+    """
+    hardware = h200_hardware()
+    assert restated_check_rates() == {key: hardware[key]
+                                      for key in ('bfloat16_tc_flops', 'mem_bw')}
+
+
+def test_the_operator_check_is_driven_at_the_costs_the_published_side_charges(checked):
+    """The retained rows are the one part of the recost priced twice: once by the calculator for
+    the published H200 side, and once by the build the check hands them to. One pair of rates has
+    to serve both, so the latencies the build had to agree with are the costs the receipt charges
+    for those rows, forward for forward."""
+    contexts, document = checked['workload']['contexts'], checked['document']
+    table = operator_table(checked['workload'])
+    rows = {tuple(name for name, *_ in row['operations']) for row in contexts.values()}
+    assert len(rows) == 1, f'every stand-in capture must retain the same rows: {rows}'
+    [names] = rows
+    assert names, 'the stand-in captures must retain rows for the build to be asked about'
+    for name in names:
+        charged = math.fsum(table[past][name] * row['count'] for past, row in contexts.items())
+        assert document['h200']['phase_ms'][name] == charged, name
+
+
 def test_the_check_records_the_build_bytes_and_the_model_config_it_read(checked):
     check, source = checked['document']['independent_operator_check'], checked['source']
     assert check['loaded_source_sha256'] == {
@@ -832,6 +888,20 @@ def test_a_build_that_disagrees_with_a_retained_budget_is_refused(tmp_path, defe
     """Any of three disagreements voids the check: a fallback estimate, a cost that did not come
     from the operator database, or a latency that is not the retained budget."""
     result = fixture_recost(tmp_path, build=True, defect=defect)
+    assert result['process'].returncode != 0
+    assert 'AssertionError' in result['process'].stderr
+    assert result['document'] is None
+
+
+@pytest.mark.parametrize('rate', ('bfloat16_tc_flops', 'mem_bw'))
+def test_a_build_that_priced_a_retained_budget_at_another_rate_is_refused(tmp_path, rate):
+    """A build answering at rates other than the ones the recost compares at is re-evaluating a
+    different machine, which is the shape a systems-file edit the check did not follow takes.
+    Either limb of the roofline can carry the disagreement: the stand-in captures hold one
+    compute-bound row and one bandwidth-bound row, so moving either rate moves a latency."""
+    hardware = dict(h200_hardware())
+    hardware[rate] = hardware[rate] * 2
+    result = fixture_recost(tmp_path, build=True, build_hardware=hardware)
     assert result['process'].returncode != 0
     assert 'AssertionError' in result['process'].stderr
     assert result['document'] is None

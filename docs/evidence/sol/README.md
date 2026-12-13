@@ -47,7 +47,13 @@ Every H200 recost reads `systems/h200_sxm.yaml`, which also carries the upstream
 the hardware model it was derived from. The LLaDA path evaluates explicit per-layer routing formulas
 instead of an operator database, so its H20 control uses the bandwidth and tensor-core constants
 written in `scripts/analysis/reprice_llada_routing_sol.py`; the shared `systems/` directory is still
-passed to AISimulate for the optional independent operator check.
+passed to AISimulate for the optional independent operator check. That check restates the two H200
+rates it holds a retained budget to instead of reading them from the file `calculate()` already
+read, so carrying a change of `systems/h200_sxm.yaml` into `check_operators()` is part of the
+recost — it is the one arm that runs only when a build is offered, and priced at a rate the recost
+no longer uses it would be re-evaluating the machine the file replaced. The pair is held together
+in `tests/test_llada_routing_sol.py`, which reads the restated rates back out of the calculator and
+asks a stand-in build to answer at the declared ones.
 
 ## Contract boundaries
 
