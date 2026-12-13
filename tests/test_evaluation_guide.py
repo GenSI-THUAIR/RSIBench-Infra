@@ -537,6 +537,25 @@ def test_every_artifact_a_fix_names_is_one_this_route_still_writes():
         )
 
 
+def test_every_artifact_the_sections_name_is_one_this_route_still_writes():
+    """The fixes are not the only place this guide sends an operator to a file: its sections say
+    where the score record lands, which log an engine's own output goes to, and where a submission is
+    read from, and a sentence like that goes stale with nothing to show for it - no row states the
+    name, so a rename leaves prose pointing at a file no run has. Every name these sentences place
+    in a run's tree is therefore held to what the route still spells, exactly as a fix is."""
+    names = artifact_names(WRITERS)
+    read = GUIDE.prose_artifacts()
+    assert len(read) >= 6, \
+        "docs/evaluation.md must keep naming the artifacts its sections send an operator to"
+    for token in read:
+        unwritten = names.unwritten(token)
+        assert not unwritten, (
+            f"docs/evaluation.md names {token!r} in a sentence, but no module of this route writes "
+            f"{', '.join(unwritten)}; name the file the run really produces, or drop the name "
+            "rather than leaving one nothing writes"
+        )
+
+
 def test_the_phase_table_names_every_phase_a_scored_run_opens_with_the_budget_it_is_given():
     """An operator holding a `TIMED_OUT` receipt reads this table instead of the sources, so its
     labels have to be the ones the verifier really opens: a label the code no longer writes sends

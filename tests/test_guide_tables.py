@@ -30,7 +30,10 @@ whatever the rest of the text becomes. A row spelling the whole message out ther
 shape of the statement that builds it, so a guide may stand a placeholder or a concrete value where
 the module interpolates one but not reword the text around it, and a row marking a piece of some
 other text is held only to the module still writing that piece. Which of the two a token is comes
-from the sentence, and the refusals of both are held here as well.
+from the sentence, and the refusals of both are held here as well. The files a guide names are read
+on both sides too: a fix is held to the name its route still writes, while a sentence is held only
+where the name it gives is placed in a run's own tree, because prose also quotes the checkout, the
+image and the task a submission was packed from.
 
 A table that covers a module completely is read the other way round as well, so the raised side is
 read per `raise` statement rather than per literal: what a row has to cover is a rejection, and the
@@ -56,6 +59,7 @@ from tests.guide_tables import (
     dispatched_names,
     imported_names,
     names_artifact,
+    names_run_artifact,
     nesting,
     opened_phases,
     path_segments,
@@ -1172,6 +1176,30 @@ def test_a_name_one_module_tags_and_another_completes_is_read_as_both_halves(tmp
         "only an extension may be appended; a name is otherwise the one a module spells"
 
 
+def test_a_bare_word_a_module_spells_is_no_stem_for_an_extension_to_complete(tmp_path):
+    """What a module spells is mostly not a path: the keys of the records it writes, the labels a
+    status takes, the words of a message. Reading any of those as a stem would answer for a file of
+    that word's name under every extension some helper appends - a guide naming `sources.json` would
+    be answered by a record key - so a stem has to be a name the module assembled, through a gap the
+    run fills in or the separator a tag is joined with. A bare word still answers for the segment it
+    is written as, because a directory of a run is named by exactly such a word."""
+    module = written(tmp_path, """
+        def publish(self, tag, keys):
+            self.write(self.verifier_dir / "sources", {"status": keys})
+            self.write(self.verifier_dir / "curve-preflight", keys)
+            return f"{tag}.json"
+    """)
+    names = artifact_names([module])
+
+    assert names.appended == frozenset({".json"})
+    assert names.names("sources") and names.names("status"), \
+        "a word a module spells names the directory it is written as"
+    assert not names.names("sources.json") and not names.names("status.json"), \
+        "a record key dressed in an extension is a file this module was never read to write"
+    assert names.names("curve-preflight.json"), \
+        "a tag joined out of parts is specific enough that spelling it answers for the name"
+
+
 def test_a_segment_that_spells_no_name_of_its_own_answers_for_nothing(tmp_path):
     """A text the module leaves entirely to the run names no file: were it read as a segment, its
     separators alone would match whatever an operator was sent to read, and every documented name
@@ -1227,6 +1255,50 @@ def test_a_fix_is_read_for_the_files_it_names_and_not_for_what_is_quoted_beside_
         "verifier", "curve-assets", "curve-preflight.log"), \
         "a segment the run names after a trial or a branch is no claim a module could answer"
     assert not names_artifact("step/hour"), "a rate is not a path, however it is written"
+
+
+def test_a_sentence_is_read_for_the_artifacts_it_places_in_a_run_tree(tmp_path):
+    """A guide names files in its sections as well as in its tables, and there a rename leaves
+    nothing behind to go stale, so those names are read too - more narrowly, because a sentence
+    quotes far more than a fix does: a file of a kind a run leaves, or a directory, named where the
+    run puts it, which is absolutely, through a segment only the run fills in, or - for a file -
+    alone, under the name its receipt carries. The run root the harness creates, the engine tree of
+    an image, the task a candidate packed from and a directory of the repository are all named by
+    sentences like these and written by none of them."""
+    guide = tmp_path / "guide.md"
+    guide.write_text(
+        "# Run\n\n## Reading a trial\n\n"
+        "Harbor writes every trial under `jobs/`, and the engine the job serves is built from\n"
+        "`/skyrl-workspace/SkyRL` inside the image. A scored trial collects its receipts in\n"
+        "`<trial>/verifier/phases/`, the score lands in `reward.json` beside them, and the work the\n"
+        "candidate packed from `solution/solve.sh` is kept as `/logs/submission/submit_oci.tar.gz`.\n"
+        "The frozen inputs stay in `tasks/<task>/runtimes/`, and the `status` field of a record says\n"
+        "how its phase ended.\n")
+
+    assert Guide(str(guide)).prose_artifacts() == (
+        "<trial>/verifier/phases/", "reward.json", "/logs/submission/submit_oci.tar.gz")
+    assert names_artifact("jobs/") and not names_run_artifact("jobs/"), \
+        "a bare directory is the run root or a directory of the checkout, which no run writes"
+    assert not names_run_artifact("verifier/phases/"), \
+        "a relative path of two segments is a tree the guide describes, not a place in a run"
+    assert not names_run_artifact("tasks/<task>/runtimes/"), \
+        "a directory of the repository stays out even with a placeholder for the task inside it"
+
+
+def test_a_name_a_guide_only_quotes_is_not_read_as_one_its_sentences_give(tmp_path):
+    """A guide carries text it is not speaking in its own voice - a command to run, a record to read,
+    the instruction a candidate is handed - and every row of a table is already answered for by the
+    reading of its own columns, so the sentences are what is left. Reading a name out of either would
+    hold a guide to a file it was only showing someone, or hold one row through two readings."""
+    guide = tmp_path / "guide.md"
+    guide.write_text(
+        "# Run\n\n## Reading a trial\n\n"
+        "The score lands in `reward.json`. The task hands the candidate this much:\n\n"
+        "```markdown\nRecord what you patched in `legacy-metadata.json`.\n```\n\n"
+        "| Message | Raised by | Cause and fix |\n| --- | --- | --- |\n"
+        "| `gate replay failed` | `gate.py` | Read `stale-gate-result.json` |\n")
+
+    assert Guide(str(guide)).prose_artifacts() == ("reward.json",)
 
 
 def test_a_budget_is_read_for_the_figures_the_module_arrives_at_it_with(tmp_path):

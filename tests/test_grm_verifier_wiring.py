@@ -1,6 +1,6 @@
 """Unit tests for the Modal-path wiring of the GRM verifier funnel: step budgets and infrastructure receipts.
 
-Ten properties are covered:
+Eleven properties are covered:
   - the phase budget the funnel enforces equals the deadline Harbor itself derives for a step
     verifier, so `verifier/phases` records the real deadline instead of an optimistic copy; every
     Modal run is a step verifier, because schemas/run_config.py emits a single `optimize` step;
@@ -15,6 +15,8 @@ Ten properties are covered:
   - the statuses a table lists are the ones a record ends on, never one it only opens with;
   - every phase this guide names in a sentence is one some route really opens, and the trial-wide
     phase the funnel itself opens is named, so a renamed phase cannot leave the prose stale;
+  - every record its sentences send an operator to is one the verification tree or the adapters it
+    drives still write, so a renamed receipt cannot leave the prose naming a file no trial has;
   - and the field holding that name lists literal labels a receipt can carry, recorded where the
     guide sends an operator looking, with the teardown shape the `cleanup` field describes.
 
@@ -57,7 +59,7 @@ from verify.grading import phase_budget  # noqa: E402
 from verify.grading.grm_verifier import GrmGradedVerifier, VerifyOutcome  # noqa: E402
 from verify.grading.service_liveness import ServiceExitedError, ServiceProbeError  # noqa: E402
 
-from tests.guide_tables import Guide, opened_phases, phases, receipt  # noqa: E402
+from tests.guide_tables import Guide, artifact_names, opened_phases, phases, receipt  # noqa: E402
 
 _REPO = Path(__file__).resolve().parents[1]
 # The guide section this round's receipts are described in.
@@ -74,6 +76,13 @@ _FUNNEL = "verify/grading/grm_verifier.py"
 # Every module of the verification tree. This guide covers the whole tree, so a phase it names in a
 # sentence may be opened by either route's verifier or by the funnel both of them extend.
 _ROUTE = tuple(sorted(str(path.relative_to(_REPO)) for path in (_REPO / "verify").rglob("*.py")))
+# Every module that can put a name in a run's own tree: the verification tree above, and the
+# platform adapters it drives, which create the job and trial directories a run's output is
+# collected into. A name this guide gives is resolved against these and against nothing else,
+# because a tool or a test fixture spelling the same name would otherwise answer for a file no
+# verifier writes.
+_WRITERS = _ROUTE + tuple(
+    sorted(str(path.relative_to(_REPO)) for path in (_REPO / "harbor_envs").rglob("*.py")))
 # Where the guide sends an operator for these records, as the call sites spell that directory.
 _PHASE_DIRECTORY = "self.trial_paths.verifier_dir / 'phases'"
 
@@ -456,6 +465,30 @@ class PhaseNameDocumentationTest(unittest.TestCase):
         self.assertEqual(recorded, {_PHASE_DIRECTORY},
                          f"{_GUIDE.path} sends an operator to the trial's own phase directory, so every "
                          f"name it gives must be recorded there: {sorted(recorded)}")
+
+
+class ArtifactNameDocumentationTest(unittest.TestCase):
+    """This guide is where an operator looks up what a verifier leaves behind, and it gives those
+    names in sentences rather than in a table, so they are held against the names still written."""
+
+    def test_every_artifact_the_guide_names_is_one_a_verifier_still_writes(self) -> None:
+        """A sentence naming a receipt - the record a failed phase leaves, the log a clean benchmark
+        tails, the directory a branch collects its evidence in - is the only place this guide states
+        that name, so renaming the file in the code leaves the sentence sending an operator to a file
+        no trial has, with no row anywhere to go stale. Each name is read against what the tree still
+        spells, segment by segment, with the branch, the profile or the record's own id standing
+        where the code interpolates it.
+        """
+        names = artifact_names(_WRITERS)
+        read = _GUIDE.prose_artifacts()
+        self.assertGreaterEqual(len(read), 13,
+                                f"{_GUIDE.path} must keep naming the records a verifier leaves behind")
+        for token in read:
+            unwritten = names.unwritten(token)
+            self.assertFalse(unwritten,
+                             f"{_GUIDE.path} names {token!r} in a sentence, but no module of the tree "
+                             f"writes {', '.join(unwritten)}; name the file a run really produces, or "
+                             "drop the name rather than leaving one nothing writes")
 
 
 if __name__ == "__main__":

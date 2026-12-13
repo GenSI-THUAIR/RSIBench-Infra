@@ -177,6 +177,11 @@ A_DEFECTIVE_SFT_RUN = ("ValueError", "TypeError")
 # modules below it belongs to this route alone, so it is read whole rather than per entry point.
 COMPILER = "schemas/training_run.py"
 RUN_CONFIG = "schemas/run_config.py"
+# The only writers outside the route whose output a sentence of this guide names. They record what a
+# run was built from beside the compiled task, which the sections describe as part of the work tree a
+# branch runs out of, so prose naming that record is answered for by these two as well; no failure
+# row is, because a fix sends an operator to what the run itself left behind.
+RECORDERS = (COMPILER, RUN_CONFIG)
 # The liveness check both routes drive. This guide owns the rows for the rejections this route's
 # verifier can reach in it; docs/evaluation.md owns the rest. The delivery helpers, named by
 # `DELIVERY`, are shared the same way, and their rejections are classified in one place for both
@@ -1014,6 +1019,26 @@ def test_every_artifact_a_fix_names_is_one_this_route_still_writes():
             f"docs/training.md sends an operator reading {message!r} to {token!r}, but no module "
             f"of this route writes {', '.join(unwritten)}; name the file the run really produces, "
             "or drop the name rather than leaving one nothing writes"
+        )
+
+
+def test_every_artifact_the_sections_name_is_one_this_route_still_writes():
+    """The fixes are not the only place this guide names a file: its sections say where a branch
+    leaves its receipts, what the gate verdict is recorded in, and which layer a candidate's work
+    arrives as - and such a sentence rots with nothing to show for it, since no row states the name
+    and a rename just leaves prose pointing at a file no run has. Every name these sentences place
+    in a run's tree is therefore held to what still writes it, the route for what a branch produces
+    and the compiler for what it records beside the task the branch was built from."""
+    names = artifact_names(WRITERS + RECORDERS)
+    read = GUIDE.prose_artifacts()
+    assert len(read) >= 6, \
+        "docs/training.md must keep naming the artifacts its sections send an operator to"
+    for token in read:
+        unwritten = names.unwritten(token)
+        assert not unwritten, (
+            f"docs/training.md names {token!r} in a sentence, but nothing of this route writes "
+            f"{', '.join(unwritten)}; name the file the run really produces, or drop the name "
+            "rather than leaving one nothing writes"
         )
 
 

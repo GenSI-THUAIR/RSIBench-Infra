@@ -60,8 +60,21 @@ run's own values - a rank, a branch, a tag - standing in the gaps, so a guide wr
 there and is held to the text around it. Two modules often name one file between them, because the
 delivery helpers append the extension to a tag a driver chose, so a name is also read as a stem one
 of them spells plus text another appends - an extension and nothing else, or the tail of a message
-would compose a name. Which modules may answer is passed in by the guide being held, since a name
-resolved against the whole repository would let a tool or a fixture stand in for the run.
+would compose a name, and a stem a module assembled out of parts, since a module spells many a bare
+word that names nothing and every one of them would otherwise answer for a file of that name under
+each extension some helper appends. Which modules may answer is passed in by the guide being held,
+since a name resolved against the whole repository would let a tool or a fixture stand in for the
+run.
+
+The sentences of the same guide name those files too - where a receipt lands, which log an engine's
+own output goes to - and there not even a stale row is left behind when the code renames one. Prose
+is therefore read more narrowly than a fix: a sentence also quotes the engine tree inside an image,
+the run root the harness creates, and the task tree a candidate packs a submission from, none of
+which a route writes. What is read is a file of a kind a run leaves behind, or a directory, named
+where the run puts it - absolute, or spelling a segment only the run can fill in, or, being a file,
+standing alone under the name its receipt carries. A relative path of two segments or more names a
+tree the guide is describing rather than a place in a run, and a directory of the repository stays
+out as it does everywhere else, including where a guide writes a placeholder for the task inside it.
 
 Coverage is read by specificity rather than by bare containment, because a row quotes only the
 fixed part of a message: a short quote also matches the longer message of a different rejection,
@@ -89,6 +102,10 @@ ROOT = Path(__file__).resolve().parents[1]
 BACKTICKED = re.compile(r"`([^`]+)`")
 RULE_CELL = re.compile(r"^:?-+:?$")
 SECONDS = re.compile(r"\b\d+\b")
+# A fenced block of a guide: a command an operator runs or a record they read, quoted whole. It is
+# dropped before the sentences of a guide are read, because the tokens inside it are the text of
+# something else - a shell line, a JSON document - rather than what the guide says in its own voice.
+FENCED = re.compile(r"^```.*?^```", re.DOTALL | re.MULTILINE)
 # How a row names the phase its own phase sits inside: as the phase it takes its deadline from, or
 # as the phase it is nested in. A phase inherits the deadline of the one it is nested in, so the two
 # spellings state the same relation and a row may use whichever reads better where it puts it.
@@ -134,6 +151,10 @@ APPENDED_TEXT = re.compile(r"(?:\.\w+)+")
 # What makes a spelled piece a name rather than a separator. A segment spelling only punctuation
 # around a gap - `-`, `.` - would name whatever it was compared against.
 A_NAME = re.compile(r"\w")
+# What joins the parts of a name a run assembles: the separators a tag is built out of. A segment
+# carrying one of these, or a gap, was put together from parts, which is what a module spelling it
+# has to have done before text another module appends may be read as extending it.
+JOINERS = ("-", "_", ".")
 
 
 # The annotations a function uses to promise a container of failure texts to its caller.
@@ -600,6 +621,28 @@ def names_artifact(token: str) -> bool:
     return token.endswith("/") or token.endswith(ARTIFACT_SUFFIX)
 
 
+def names_run_artifact(token: str) -> bool:
+    """Say whether one quoted token of a guide's sentence names a file or directory a run leaves.
+
+    A sentence quotes a great deal more than the fix of a failure row does - the engine tree inside
+    an image, the run root the harness creates, the task tree a candidate packs a submission from -
+    and none of those is written by a route, so prose is read more narrowly than a fix: a file of a
+    kind this reading covers, or a directory, named where the run puts it. What places a name in a
+    run's tree is the token itself: an absolute path, a segment only the run can fill in, or, for a
+    file, standing alone, since a file named with no path around it is named by the name its receipt
+    carries. A relative path of two segments or more names a tree the guide is describing - a task,
+    the payloads a bundle ships - and a directory of the repository is left out as `names_artifact`
+    leaves one out, including where the guide writes a placeholder for the task inside it.
+    """
+    if not names_artifact(token) or not token.endswith(("/", *ARTIFACT_SUFFIX)):
+        return False
+    segments = [segment for segment in token.split("/") if segment]
+    if not segments or (ROOT / segments[0]).is_dir():
+        return False
+    placed = token.startswith("/") or any(PLACEHOLDER.fullmatch(part) for part in segments)
+    return placed if token.endswith("/") else placed or len(segments) == 1
+
+
 def path_segments(token: str) -> tuple[str, ...]:
     """Return the segments of one documented path that a module has to have named.
 
@@ -631,6 +674,19 @@ class Segment:
         """Say whether one segment of a documented path is this one with a value in each gap."""
         pattern = "".join(STANDS_IN if piece is None else re.escape(piece) for piece in self.pieces)
         return re.fullmatch(pattern, segment) is not None
+
+    def compound(self) -> bool:
+        """Say whether this segment is a name assembled from parts rather than one bare word.
+
+        A module spells a great deal besides the paths it writes - the keys of a record, the labels
+        a status takes - and a bare word is as likely to be one of those as to be a name, so it
+        answers only for the segment it is written as. A segment put together from parts, by a gap
+        the run fills in or by the separator a tag is joined with, is specific enough that spelling
+        it is evidence, which is what a stem has to be before text another module appends to it may
+        be read as completing a name.
+        """
+        return any(piece is None for piece in self.pieces) or any(
+            joiner in self.fixed() for joiner in JOINERS)
 
 
 def written_segments(module: str) -> set[Segment]:
@@ -685,17 +741,24 @@ class ArtifactNames:
     A run names its artifacts in two steps often enough that reading only the first would report a
     documented file as missing: a driver decides a tag, and the helper shipping its log appends the
     extension. The composition is kept apart from the segments themselves, so that what it may add
-    is an extension and nothing more.
+    is an extension and nothing more, and what it may extend is a name a module assembled rather
+    than any word one happens to spell.
     """
 
     written: frozenset[Segment]
     appended: frozenset[str]
 
     def names(self, segment: str) -> bool:
-        """Say whether some module writes this segment, whole or as a stem another one extends."""
+        """Say whether some module writes this segment, whole or as a stem another one extends.
+
+        A stem has to be a compound name for the reason given at `Segment.compound`: every bare
+        word a module spells would otherwise answer for a file of that word's name under each
+        extension some helper appends, and a module spells many words that name nothing.
+        """
         if any(found.names(segment) for found in self.written):
             return True
-        return any(stem and stem != segment and any(found.names(stem) for found in self.written)
+        return any(stem and stem != segment
+                   and any(found.compound() and found.names(stem) for found in self.written)
                    for stem in (segment.removesuffix(suffix) for suffix in self.appended))
 
     def unwritten(self, token: str) -> tuple[str, ...]:
@@ -1337,6 +1400,16 @@ class Guide:
         """Return every backticked token of a table cell, because one row can state several."""
         return tuple(BACKTICKED.findall(cell))
 
+    def prose(self) -> str:
+        """Return what the guide says in its own voice: its fenced blocks and its table rows removed.
+
+        A fenced block is a command or a record quoted whole, and every row of a table is already
+        answered for by a reading of its own columns, so what is left is the sentences - which no
+        reading holds unless one is stated for them.
+        """
+        body = FENCED.sub("\n", self.text())
+        return "\n".join(line for line in body.splitlines() if not line.startswith("|"))
+
     def field_tables(self, title: str) -> dict[str, FieldTable]:
         """Return the field tables of one section, by the schema each one states in its own rows.
 
@@ -1496,3 +1569,15 @@ class Guide:
         return [(message, module, token)
                 for message, module, cell in self.explained_rows(title)
                 for token in self.quotes(cell) if names_artifact(token)]
+
+    def prose_artifacts(self) -> tuple[str, ...]:
+        """Return every file and directory the sentences of the guide send a reader to.
+
+        The whole guide is read rather than one section, because a sentence naming a receipt owes
+        the same thing wherever the guide puts it and nothing here can be satisfied by a statement
+        made elsewhere. What counts as such a name is decided by `names_run_artifact`, which is
+        narrower than the reading of a fix for the reason given there; a name is returned once,
+        where the guide first writes it.
+        """
+        return tuple(dict.fromkeys(token for token in BACKTICKED.findall(self.prose())
+                                   if names_run_artifact(token)))
