@@ -1,4 +1,5 @@
 """Offline audit of recorded results: recomputed speedup, gates, and SOL identity."""
+import ast
 import json
 from pathlib import Path
 
@@ -722,6 +723,84 @@ def test_rejects_unusable_inputs(tmp_path):
     (directory / 'verifier-config.json').unlink()
     with pytest.raises(ValueError, match='verifier-config.json'):
         audit_sol.collect_results(directory, root=ROOT)
+
+
+def test_rejects_a_recorded_contract_that_declares_no_denominator_unit(tmp_path):
+    """The audit prices against the frozen denominator, so its unit cannot be absent."""
+    scoring, reference, summary, rewards, runtime = complete_score_run(tmp_path)
+    directory = harbor_result(tmp_path, scoring, rewards, summary, runtime)
+    contract = directory / 'verifier-config.json'
+    recorded = json.loads(contract.read_text())
+
+    del recorded['performance_baseline']['unit']
+    contract.write_text(json.dumps(recorded))
+    with pytest.raises(ValueError, match='declares no performance_baseline unit'):
+        audit_sol.collect_results(directory, root=ROOT)
+
+    del recorded['performance_baseline']
+    contract.write_text(json.dumps(recorded))
+    with pytest.raises(ValueError, match='declares no performance_baseline unit'):
+        audit_sol.collect_results(directory, root=ROOT)
+
+
+def test_a_rejection_renders_as_the_one_line_a_reviewer_acts_on():
+    """`error:` lines are read by a reviewer, so a bare lookup failure must not print quoted."""
+    scoring, _ = scored_contract()
+    del scoring['gate']
+    with pytest.raises(KeyError) as rejected:
+        audit_sol.gate_spec(scoring)
+    assert str(rejected.value).startswith("'"), 'the default rendering quotes the description'
+    assert audit_sol.rejection(rejected.value) == (
+        'scoring contract declares neither a scalar gate nor a curve gate_policy')
+
+    assert audit_sol.rejection(KeyError('first', 'second')) == 'first; second'
+    assert audit_sol.rejection(ValueError('No reward.json found under jobs/run')) == (
+        'No reward.json found under jobs/run')
+    assert audit_sol.rejection(FileNotFoundError(2, 'No such file or directory')) == (
+        '[Errno 2] No such file or directory')
+    # A rejection raised without a description still names something a reviewer can search.
+    assert audit_sol.rejection(KeyError()) == 'KeyError'
+    assert audit_sol.rejection(ValueError()) == 'ValueError'
+
+
+def test_every_lookup_failure_the_audit_raises_carries_a_sentence_to_render():
+    """The reader of an `error:` line is a reviewer, so this must hold for future sites too.
+
+    `rejection()` unquotes a `KeyError` because the ones this module raises deliberately
+    carry a description rather than a key name. A site added later that raises a bare key
+    would print unquoted and read as prose, so each one is required to be a sentence.
+    """
+    module = ast.parse((ROOT / 'scripts' / 'analysis' / 'audit_sol.py').read_text())
+    raised = [node.exc.args[0].value
+              for node in ast.walk(module)
+              if isinstance(node, ast.Raise) and isinstance(node.exc, ast.Call)
+              and isinstance(node.exc.func, ast.Name) and node.exc.func.id == 'KeyError'
+              and len(node.exc.args) == 1 and isinstance(node.exc.args[0], ast.Constant)
+              and isinstance(node.exc.args[0].value, str)]
+
+    assert len(raised) >= 2, 'the read found no lookup failure to check'
+    for description in raised:
+        assert ' ' in description, f'{description!r} reads as a key name, not as a sentence'
+        assert audit_sol.rejection(KeyError(description)) == description
+
+
+def test_rejects_a_recorded_contract_whose_denominator_names_no_throughput(tmp_path):
+    """The second rejection that carries a description, reached through the same entry point."""
+    scoring, reference, summary, rewards, runtime = complete_score_run(tmp_path)
+    directory = harbor_result(tmp_path, scoring, rewards, summary, runtime)
+    contract = directory / 'verifier-config.json'
+    recorded = json.loads(contract.read_text())
+
+    # The unit survives, so the guard above passes and the audit prices on to the value.
+    baseline = recorded['performance_baseline']
+    for key in ('output_throughput', 'steps_per_hour'):
+        baseline.pop(key, None)
+    contract.write_text(json.dumps(recorded))
+
+    with pytest.raises(KeyError) as rejected:
+        audit_sol.collect_results(directory, root=ROOT)
+    assert audit_sol.rejection(rejected.value) == (
+        'performance_baseline declares neither output_throughput nor steps_per_hour')
 
 
 def test_cli_requires_one_complete_input_mode(tmp_path):

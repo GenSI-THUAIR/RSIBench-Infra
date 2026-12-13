@@ -275,6 +275,29 @@ def test_unreadable_result_directory_is_reported_relative_to_its_run(tmp_path, m
     assert f'{LITE_TASK}__bad/steps/optimize/verifier' in report
 
 
+def test_a_contract_without_a_gate_leaves_the_other_seeds_summarized(tmp_path):
+    """A contract key the documents never declared is one unreadable trial, not a lost run."""
+    job = job_directory(tmp_path, 'jobs/no-gate')
+    for index, speedup in enumerate((1.4, 1.5)):
+        write_trial(job, LITE_TASK, f'seed{index}', score_payload(speedup=speedup))
+    contract = (job / f'{LITE_TASK}__seed1' / 'steps' / 'optimize' / 'verifier'
+                / 'verifier-config.json')
+    recorded = json.loads(contract.read_text())
+    del recorded['gate']
+    contract.write_text(json.dumps(recorded))
+
+    document = summary_of(job)
+    [unreadable] = [row for row in document['trials']
+                    if row['status'] == summarize_results.UNREADABLE]
+    # The reason reads as a sentence, not as the repr of a bare lookup failure.
+    assert unreadable['reasons'] == [
+        'scoring contract declares neither a scalar gate nor a curve gate_policy']
+    entry = task_entry(document, LITE_TASK)
+    assert (entry['attempts'], entry['scored']) == (2, 1)
+    assert entry['speedup']['mean'] == pytest.approx(1.4)
+    assert len(document['problems']) == 1
+
+
 def test_task_whose_only_attempt_failed_always_fails_the_summary(tmp_path):
     payload = score_payload(speedup=1.5)
     failed = {'verifier-config.json': payload['verifier-config.json'],

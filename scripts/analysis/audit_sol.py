@@ -11,6 +11,10 @@ Examples:
 Reads only local files, launches no cloud resources, and never modifies task
 definitions or recorded results. See docs/sol-audit.md for the audit procedure.
 Exit code 1 means at least one check failed; 0 means every executed check passed.
+An input that cannot be audited at all -- an absent result path, an unknown task, a
+recorded document that is unreadable or declares no scoring contract -- is reported as
+`error: <description>` on stderr with exit code 2 instead, which keeps a mistyped
+invocation apart from a result that was audited and did fail.
 """
 from __future__ import annotations
 
@@ -578,6 +582,14 @@ def collect_results(path: Path, *, root: Path = ROOT, task_id: str | None = None
         if not isinstance(scoring, dict):
             raise ValueError(f'{directory}: missing or malformed verifier-config.json; the '
                              'frozen scoring contract is required to audit a result')
+        # Every compiled contract declares the denominator and the unit it was scored in.
+        # A recorded document that declares neither is named here, where the file at fault
+        # is still known, rather than as a bare lookup failure deeper in the audit.
+        if not isinstance(scoring.get('performance_baseline'), dict) or not str(
+                scoring['performance_baseline'].get('unit', '')):
+            raise ValueError(f'{directory}: verifier-config.json declares no '
+                             'performance_baseline unit; the frozen denominator and the '
+                             'unit it was measured in are required to audit a result')
         runtime = _read_json(directory / 'runtime.json') or {}
         published = _read_json(directory / 'benchmark-summary.json')
         summary = document.get('summary') or published or {}
@@ -670,6 +682,18 @@ def format_report(records: list[dict]) -> str:
     return '\n'.join(lines)
 
 
+def rejection(error: Exception) -> str:
+    """Render why an input cannot be audited, as the one line a reviewer acts on.
+
+    A `KeyError` carries its description as a bare argument, so `str()` would print it
+    quoted and a contract diagnostic would read as a repr; every other rejection the
+    audit raises already renders its own message.
+    """
+    if isinstance(error, KeyError) and error.args:
+        return '; '.join(str(argument) for argument in error.args)
+    return str(error) or error.__class__.__name__
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -685,22 +709,31 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument('--json', action='store_true', help='Emit the full audit records as JSON')
     args = parser.parse_args(argv)
 
-    if args.result_dir is not None:
-        if args.throughput is not None:
-            parser.error('--throughput prices a single measurement; omit it with --result-dir')
-        if args.gate_accuracy is not None:
-            # A recorded result carries its own gate accuracy, which the audit recomputes
-            # against the contract. Accepting an override here would silently replace the
-            # measured evidence of every audited directory with one typed number.
-            parser.error('--gate-accuracy prices a single measurement; omit it with '
-                         '--result-dir, which re-checks the accuracy each result recorded')
-        records = collect_results(args.result_dir, root=args.root, task_id=args.task,
-                                  hardware=args.hardware)
-    elif args.task is not None and args.throughput is not None:
-        records = [audit(args.task, args.throughput, hardware=args.hardware, root=args.root,
-                         accuracy=args.gate_accuracy)]
-    else:
-        parser.error('pass --result-dir, or both --task and --throughput')
+    if args.result_dir is None:
+        if args.task is None or args.throughput is None:
+            parser.error('pass --result-dir, or both --task and --throughput')
+    elif args.throughput is not None:
+        parser.error('--throughput prices a single measurement; omit it with --result-dir')
+    elif args.gate_accuracy is not None:
+        # A recorded result carries its own gate accuracy, which the audit recomputes
+        # against the contract. Accepting an override here would silently replace the
+        # measured evidence of every audited directory with one typed number.
+        parser.error('--gate-accuracy prices a single measurement; omit it with '
+                     '--result-dir, which re-checks the accuracy each result recorded')
+
+    try:
+        if args.result_dir is not None:
+            records = collect_results(args.result_dir, root=args.root, task_id=args.task,
+                                      hardware=args.hardware)
+        else:
+            records = [audit(args.task, args.throughput, hardware=args.hardware, root=args.root,
+                             accuracy=args.gate_accuracy)]
+    except (ValueError, KeyError, OSError) as error:
+        # The audited inputs are typed by a reviewer, so one that cannot be read is an
+        # operator error rather than a failed check: name it without a traceback and leave
+        # exit 1 to a result that was audited and did fail.
+        print(f'error: {rejection(error)}', file=sys.stderr, flush=True)
+        return 2
     print(json.dumps(records, indent=2) if args.json else format_report(records))
     return 1 if tally(records)[FAILED] else 0
 

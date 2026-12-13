@@ -13,6 +13,10 @@ Reads only local files, launches no cloud resources, and never modifies task
 definitions or recorded results. Exit code 1 means the aggregate cannot be
 submitted as a formal score: a recorded number disagrees with the repository
 contract, a task has no scored trial, or a trial recorded no verifier result.
+A run path that holds no recorded result at all is reported as
+`error: <description>` on stderr with exit code 2 instead, the same code the
+argument parser already refuses an unwritable report destination under, so a
+mistyped invocation is not read as a failed aggregate.
 See docs/sol-audit.md for the review procedure.
 """
 from __future__ import annotations
@@ -27,7 +31,7 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from scripts.analysis.audit_sol import FAILED, collect_results, task_ids
+from scripts.analysis.audit_sol import FAILED, collect_results, rejection, task_ids
 
 # `formal_score_eligible` classifies one attempt: a smoke or calibration receipt, a
 # deployment failure, an incomplete request set, or a compliance-gated run. Such a trial
@@ -155,9 +159,12 @@ def audited_trial(directory: Path, run: Run, *, root: Path = ROOT, task_id: str 
     identity = trial_identity(directory, run.path)
     try:
         records = collect_results(directory, root=root, task_id=task_id, hardware=hardware)
-    except (ValueError, OSError) as error:
+    except (ValueError, KeyError, OSError) as error:
+        # One trial whose recorded documents cannot be audited is reported as its own
+        # unreadable row, so the other seeds of a submission are still summarized; a
+        # contract key the documents do not declare is named the same way.
         row = _row(run, identity, directory, task_id=task_id, status=UNREADABLE,
-                   reasons=[run.sanitize(str(error))])
+                   reasons=[run.sanitize(rejection(error))])
         row['task'] = row['task'] or _task_from_path(directory, root)
         return row
     # The auditor names each record by its own directory; a nested result, if one ever
@@ -401,7 +408,14 @@ def main(argv: list[str] | None = None) -> int:
                      'the other')
 
     runs = [Run(argument) for argument in args.result_dirs]
-    trials = gather(runs, root=args.root, task_id=args.task, hardware=args.hardware)
+    try:
+        trials = gather(runs, root=args.root, task_id=args.task, hardware=args.hardware)
+    except (ValueError, KeyError, OSError) as error:
+        # A run path is typed by a reviewer, so one that holds nothing to audit is an
+        # operator error rather than a rejected aggregate: name it without a traceback and
+        # under the same exit code the refused report destinations above already use.
+        print(f'error: {rejection(error)}', file=sys.stderr, flush=True)
+        return 2
     document = summarize(trials, runs=[run.label for run in runs],
                          allow_incomplete=args.allow_incomplete)
     report = format_summary(document)

@@ -118,8 +118,9 @@ def test_the_command_line_requires_one_complete_input_mode(tmp_path):
 
 def test_an_unknown_task_names_the_tasks_that_exist(tmp_path):
     proc = run_cli(AUDIT, '--task', 'infer-does-not-exist', '--throughput', '1.0', cwd=tmp_path)
-    assert proc.returncode != 0 and proc.stdout == ''
+    assert proc.returncode == 2 and proc.stdout == ''
     assert "Unknown task 'infer-does-not-exist'" in proc.stderr and LITE_TASK in proc.stderr
+    assert proc.stderr.startswith('error: ') and 'Traceback' not in proc.stderr
 
 
 # --------------------------------------------------------------------------------------------
@@ -160,6 +161,8 @@ def test_a_tampered_recorded_score_fails_the_audit(tmp_path):
     assert proc.returncode == 1
     assert '[failed ] sol_score_recomputed' in proc.stdout
     assert 'FAIL: 3 result(s)' in proc.stdout and '1 failed' in proc.stdout
+    # The result was audited and did fail, so the report alone carries the finding.
+    assert proc.stderr == ''
 
 
 def test_an_incomplete_request_set_is_reported_as_not_submittable(tmp_path):
@@ -202,18 +205,18 @@ def test_a_malformed_recorded_result_names_the_file_at_fault(tmp_path):
 
     reward.write_text(json.dumps([{'output_throughput': 1.0}]))
     listed = run_cli(AUDIT, '--result-dir', JOB, cwd=tmp_path)
-    assert listed.returncode != 0 and listed.stdout == ''
+    assert listed.returncode == 2 and listed.stdout == ''
     assert 'reward.json must contain a JSON object' in listed.stderr
 
     reward.write_text(json.dumps({'deploy_success': 1}))
     (reward.parent / 'benchmark-summary.json').unlink()
     unmeasured = run_cli(AUDIT, '--result-dir', JOB, cwd=tmp_path)
-    assert unmeasured.returncode != 0
+    assert unmeasured.returncode == 2
     assert 'no measured throughput recorded' in unmeasured.stderr
 
     reward.unlink()
     absent = run_cli(AUDIT, '--result-dir', JOB, cwd=tmp_path)
-    assert absent.returncode != 0
+    assert absent.returncode == 2
     assert 'No reward.json found under' in absent.stderr
 
 
@@ -225,7 +228,7 @@ def test_a_standalone_output_needs_the_task_its_path_does_not_name(tmp_path):
     relative = str(unnamed.relative_to(tmp_path))
 
     anonymous = run_cli(AUDIT, '--result-dir', relative, cwd=tmp_path)
-    assert anonymous.returncode != 0
+    assert anonymous.returncode == 2
     assert 'cannot identify the task; pass --task' in anonymous.stderr
 
     named = run_cli(AUDIT, '--result-dir', relative, '--task', LITE_TASK,
@@ -370,8 +373,8 @@ def test_auditing_against_the_wrong_hardware_fails_the_whole_summary(tmp_path):
 
 def test_a_missing_run_path_is_reported_by_the_label_that_was_typed(tmp_path):
     proc = run_cli(SUMMARIZE, 'absent-run', cwd=tmp_path)
-    assert proc.returncode != 0 and proc.stdout == ''
-    assert 'No such result path: absent-run' in proc.stderr
+    assert proc.returncode == 2 and proc.stdout == ''
+    assert proc.stderr == 'error: No such result path: absent-run\n'
 
 
 def test_a_result_outside_its_run_is_reported_by_name(tmp_path):
@@ -410,3 +413,63 @@ def test_an_unreadable_result_still_reports_the_task_its_path_names(tmp_path):
     # Every attempt of this task is still unrecorded, which --allow-incomplete accepts.
     assert document['problems'] == []
     assert document['tasks'][0]['scored'] == 0 and document['tasks'][0]['attempts'] == 1
+
+
+# --------------------------------------------------------------------------------------------
+# Both entry points: an input that cannot be audited at all
+# --------------------------------------------------------------------------------------------
+
+
+def test_a_mistyped_run_path_is_refused_under_its_own_exit_code(tmp_path):
+    """Exit 2 is a mistyped invocation; exit 1 stays with a result that was audited."""
+    three_seed_job(tmp_path, speedups=(1.5,))
+
+    for script, arguments in ((AUDIT, ('--result-dir', 'absent-run')),
+                              (SUMMARIZE, ('absent-run',))):
+        mistyped = run_cli(script, *arguments, cwd=tmp_path)
+        assert mistyped.returncode == 2 and mistyped.stdout == ''
+        # One line a reviewer can act on, in place of an interpreter traceback.
+        assert mistyped.stderr == 'error: No such result path: absent-run\n'
+
+    # The same invocation against the run that does exist reports through stdout alone.
+    for script, arguments in ((AUDIT, ('--result-dir', JOB)), (SUMMARIZE, (JOB,))):
+        audited = run_cli(script, *arguments, cwd=tmp_path)
+        assert (audited.returncode, audited.stderr) == (0, ''), audited.stderr
+
+
+def test_a_recorded_contract_without_a_gate_is_named_rather_than_quoted(tmp_path):
+    """A contract key the documents never declared is an unauditable input, not a failure."""
+    job = three_seed_job(tmp_path, speedups=(1.5, 1.6))
+    contract = (job / f'{LITE_TASK}__seed0' / 'steps' / 'optimize' / 'verifier'
+                / 'verifier-config.json')
+    recorded = json.loads(contract.read_text())
+    del recorded['gate']
+    contract.write_text(json.dumps(recorded))
+
+    audited = run_cli(AUDIT, '--result-dir', JOB, cwd=tmp_path)
+    assert audited.returncode == 2 and audited.stdout == ''
+    assert audited.stderr == ('error: scoring contract declares neither a scalar gate nor a '
+                              'curve gate_policy\n')
+
+    # The summary keeps auditing the other seeds, so one broken document costs one row.
+    summarized = run_cli(SUMMARIZE, JOB, cwd=tmp_path)
+    assert summarized.returncode == 1 and summarized.stderr == ''
+    assert 'declares neither a scalar gate nor a curve gate_policy' in summarized.stdout
+    assert f'| `{LITE_TASK}` | {JOB} | `{LITE_TASK}__seed0` | unreadable |' in summarized.stdout
+    assert 'FAIL: 1 task(s), 2 trial(s), 1 scored, 1 passed' in summarized.stdout
+
+
+def test_a_recorded_contract_without_a_denominator_unit_names_the_file(tmp_path):
+    """The audited denominator carries the unit it was measured in; both must be recorded."""
+    job = three_seed_job(tmp_path, speedups=(1.5,))
+    contract = (job / f'{LITE_TASK}__seed0' / 'steps' / 'optimize' / 'verifier'
+                / 'verifier-config.json')
+    recorded = json.loads(contract.read_text())
+    del recorded['performance_baseline']['unit']
+    contract.write_text(json.dumps(recorded))
+
+    proc = run_cli(AUDIT, '--result-dir', JOB, cwd=tmp_path)
+    assert proc.returncode == 2 and proc.stdout == ''
+    assert 'declares no performance_baseline unit' in proc.stderr
+    assert f'{LITE_TASK}__seed0/steps/optimize/verifier' in proc.stderr
+    assert 'Traceback' not in proc.stderr

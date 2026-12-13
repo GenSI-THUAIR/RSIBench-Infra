@@ -9,6 +9,13 @@ The tool reads only local files. It launches no cloud resources, downloads
 nothing, and never writes to task definitions or recorded results. Exit code `0`
 means every executed check passed; `1` means at least one check failed.
 
+An input that cannot be audited at all — an absent result path, an unknown task,
+a recorded document that is unreadable, or a frozen scoring contract that is
+absent or names none of the denominator, its unit, or the gate the audit prices
+against — is reported as `error: <description>` on stderr with exit code `2`
+instead. A mistyped invocation therefore stays apart from a result that was
+audited and did fail, which is the only thing exit code `1` means.
+
 ## Two input modes
 
 Price one measured throughput against the frozen contract:
@@ -29,8 +36,9 @@ python scripts/analysis/audit_sol.py --result-dir ./verifier-output --json
 
 A result directory is any path containing `reward.json`; every such directory
 below `--result-dir` is audited. The frozen `verifier-config.json` written
-beside it is required, because it carries the scoring contract and the
-denominator the run actually applied. `runtime.json`, `benchmark-summary.json`,
+beside it is required, because it carries the scoring contract, the gate, and
+the denominator the run actually applied together with the unit that denominator
+was measured in. `runtime.json`, `benchmark-summary.json`,
 `gate-result.json`, and `eval-summary.json` are used when present. Pass `--task` when the path does
 not name a task and carries no Harbor `result.json`, and `--hardware` to audit
 against a different published preset than the run recorded. `--root` audits
@@ -237,7 +245,7 @@ does not weigh more than the others. Trials are classified as:
 | scored | Every check passed, so the trial enters the statistics |
 | excluded | The trial claims no formal score — a receipt, a deployment failure, an incomplete request set, a compliance-gated run, or a trial Harbor voided with an exception. It is listed with its reason and counts against the pass rate |
 | missing | The trial recorded no `reward.json` at all |
-| unreadable | The recorded result could not be audited, for example because `verifier-config.json` is absent |
+| unreadable | The recorded result could not be audited, for example because `verifier-config.json` is absent or declares no gate. One such trial is listed with its reason, and the other seeds of the submission are still summarized |
 
 The pass rate is the share of all recorded attempts that scored a reward above
 zero, so an excluded or missing attempt lowers it. Exit code `1` means the
@@ -264,6 +272,10 @@ A destination is validated before any run path is read: naming a directory, a
 parent directory that does not exist, or the same file for both reports is
 refused with exit code `2`. Auditing a submission reads every recorded trial, so
 a report must not be lost to a mistyped path after that work is already done.
+
+A run path that holds no recorded result at all is refused the same way, as
+`error: <description>` on stderr with exit code `2`, so a mistyped path is not
+read as an aggregate that cannot be submitted.
 
 ## Limitations
 
