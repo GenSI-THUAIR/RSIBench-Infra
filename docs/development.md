@@ -61,6 +61,7 @@ python scripts/release/check_repo_health.py --only links
 | `links` | Every relative link in tracked `*.md` files resolves to a tracked file or directory, and every `#anchor` matches a heading of the linked document. |
 | `paths` | Every repository path quoted in documentation — runner scripts, configs, evaluators, task artifacts — is tracked, at the root or inside `tasks/<task>/`. |
 | `records` | Every versioned record or protocol name quoted in documentation — `service-failure/1`, or the span `rl-curve/4..6` — is still declared by a module of this repository, as the `schema` key of a record it builds or as the constant its protocol module binds. |
+| `fields` | Every contract field path quoted in documentation — `verifier.timeout_sec`, `agentic_rollout.rollout_timeout_sec` — is still read by a module of this repository, which reaches the key the path ends in and names every section above it. |
 | `tasks` | Every task keeps the public contract: compiled artifacts present, digest-pinned public image, 40-character model revision, manifest digests matching `runtimes/`, mounts under `/mnt/rsibench`, a positive baseline denominator, and an executable oracle solution that packs the layer artifact. |
 | `configs` | Every `configs/harbor-*.yaml` points at tracked task directories, tracked environment and verifier modules, and a relative jobs directory. |
 | `canary` | The contamination canary stays in `README.md`, `PROVENANCE.md`, the instruction template, and every compiled instruction. |
@@ -74,6 +75,22 @@ constant of its own — a module that merely compares a value against the name i
 protocol, and the test suite declares nothing, so a fixture that goes on asserting a retired schema
 does not keep it documented. Bumping a version therefore reports every page quoting the old one,
 including a page writing a span of versions, which is read version by version.
+
+The `fields` group covers the other half of what a guide quotes without naming a file: the field of
+`task.yaml`, of a run configuration, or of a published record that decides a budget, a gate, or a
+staged asset. No file is called `agentic_rollout`, and a field an optional section declares — that
+one among them — appears in no shipped contract at all, so the answer is held by the module that
+reads the section rather than by the checkout. A quoted path is answered when one module reaches
+the key it ends in and names every section above it: a key is a mapping subscript, an attribute, a
+`get`/`pop`/`setdefault` argument, a key of a mapping the module builds, a member of the literal
+collection a validator enumerates its accepted keys with, or a key the module spells into a record
+it writes as text; a section may instead be a name the module binds, because a helper usually
+receives the block as a parameter named after it. Only paths are read, so a token with a trailing
+extension stays with the `paths` group and one led by a module the code imports — `sys.executable`,
+`schemas.build` — stays with the import. The reading stops short of proving that the chain
+resolves, which would take dataflow the audit refuses to do: a module that handles both names
+answers for both, and two near-identical keys answer for each other. It reports a field the code no
+longer spells, not every sentence whose field has moved.
 
 The `language` group enforces the English-only rule of [CONTRIBUTING.md](../CONTRIBUTING.md#task-contract-rules)
 without touching the published protocol. `NON_ENGLISH_EXEMPTIONS` in the script maps a path glob to the

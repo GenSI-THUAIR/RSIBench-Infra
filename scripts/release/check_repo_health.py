@@ -14,6 +14,9 @@ Check groups:
   records  Every versioned record or protocol name quoted in documentation (`service-failure/1`,
            the span `rl-curve/4..6`) is still declared by a module of this repository, as the
            `schema` key of a record it builds or as the constant its protocol module binds.
+  fields   Every contract field path quoted in documentation (`verifier.timeout_sec`,
+           `agentic_rollout.rollout_timeout_sec`) is still read by a module of this repository,
+           which reaches the key the path ends in and names every section above it.
   tasks    Every `tasks/<task>/task.yaml` keeps the public contract: the required task files, a
            digest-pinned public image, a pinned 40-character model revision, frozen asset
            manifests whose digests match `runtimes/`, public mount prefixes, a positive
@@ -30,8 +33,8 @@ Check groups:
            only group that reads every tracked file, whatever else refers to it.
 
 Arguments:
-  --only  Run a single check group (links, paths, records, tasks, configs, canary, language);
-          default runs all.
+  --only  Run a single check group (links, paths, records, fields, tasks, configs, canary,
+          language); default runs all.
 
 Problems are printed one per line as `<path>[:<line>]: <description>` and the exit code is 1 when
 any group reports a problem, so continuous integration and the contributor checklist can gate on it.
@@ -94,6 +97,22 @@ DOCUMENTED_RECORD = re.compile(r"([a-z][a-z0-9-]*)/(\d+)(?:\.\.(\d+))?")
 # stamped it is gone, which is the rot the records group reports rather than a reason to accept a
 # documented name.
 NOT_DECLARING = "tests/"
+# A contract field path as a document quotes one: the section an operator opens, then the key inside
+# it. Every contract of this repository spells a key in lowercase snake_case, and a path has at
+# least two segments, because a single name is a constant rather than a path into a contract.
+DOCUMENTED_FIELD = re.compile(r"[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*)+")
+# A trailing extension makes a quoted token a file rather than a field. Kept beside the field
+# reading rather than shared with DOCUMENTED_PATH: that group reads a path by its directory, so it
+# needs the extensions a tracked file carries, while this one needs the extensions that disqualify
+# a dotted name, including those of the run artifacts the guides name.
+FIELD_EXTENSIONS = frozenset({"cff", "gz", "json", "jsonl", "log", "md", "mp4", "pid", "py", "rc",
+                              "sh", "tmpl", "toml", "txt", "yaml", "yml"})
+# The calls a module reads a key through instead of subscripting it.
+KEY_CALLS = frozenset({"get", "pop", "setdefault"})
+# A key a module spells into a record it writes as text: the shell probe of harbor_envs/agents.py
+# prints its JSON record from a format string, so `sha256` is a key of that record and appears in no
+# Python mapping.
+SPELLED_KEY = re.compile(r'"([a-z][a-z0-9_]*)"\s*:')
 TASK_YAML = re.compile(r"tasks/([^/]+)/task\.yaml$")
 RUN_CONFIG = re.compile(r"configs/harbor-[\w.-]+\.ya?ml$")
 # CJK punctuation, ideographs, compatibility ideographs, and fullwidth forms. Latin-1 punctuation
@@ -473,6 +492,136 @@ def check_documented_records(repo: Repo) -> list[str]:
     return problems
 
 
+def module_field_names(tree: ast.Module) -> tuple[set[str], set[str], set[str]]:
+    """Return the keys a module handles, the names it binds, and the module heads it imports.
+
+    A key is a name the module reaches a value by: a mapping subscript, an attribute, the first
+    argument of `get`/`pop`/`setdefault`, a key of a mapping it builds, a member of a literal
+    collection - which is how a validator enumerates the keys a section accepts - or a key it spells
+    into a record it writes as text rather than as a mapping. A bound name is a name the module
+    assigns or takes as a parameter, which is how a section reaches the function that validates it:
+    `sft_performance_contract.py` is handed the `summary` block and reads `warmup_step_count` out of
+    it, and the section name appears nowhere else in the module.
+    """
+    keys: set[str] = set()
+    bound: set[str] = set()
+    imported: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Subscript):
+            if isinstance(node.slice, ast.Constant) and isinstance(node.slice.value, str):
+                keys.add(node.slice.value)
+        elif isinstance(node, ast.Attribute):
+            keys.add(node.attr)
+        elif isinstance(node, ast.Call):
+            if (isinstance(node.func, ast.Attribute) and node.func.attr in KEY_CALLS and node.args
+                    and isinstance(node.args[0], ast.Constant)
+                    and isinstance(node.args[0].value, str)):
+                keys.add(node.args[0].value)
+        elif isinstance(node, ast.Dict):
+            keys.update(key.value for key in node.keys
+                        if isinstance(key, ast.Constant) and isinstance(key.value, str))
+        elif isinstance(node, (ast.Set, ast.List, ast.Tuple)):
+            keys.update(element.value for element in node.elts
+                        if isinstance(element, ast.Constant) and isinstance(element.value, str))
+        elif isinstance(node, ast.Constant) and isinstance(node.value, str):
+            keys.update(SPELLED_KEY.findall(node.value))
+        elif isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
+            bound.add(node.id)
+        elif isinstance(node, ast.arg):
+            bound.add(node.arg)
+        elif isinstance(node, ast.Import):
+            imported.update(alias.asname or alias.name.split(".")[0] for alias in node.names)
+        elif isinstance(node, ast.ImportFrom) and node.module and not node.level:
+            imported.add(node.module.split(".")[0])
+    return keys, bound, imported
+
+
+def field_readers(repo: Repo) -> tuple[list[tuple[set[str], set[str]]], set[str], list[str]]:
+    """Return what each module reads, the module heads the code imports, and unreadable modules.
+
+    The test suite answers nothing, for the reason given at `NOT_DECLARING`: a fixture goes on
+    spelling a field long after the contract stopped carrying it. The imported heads are collected
+    here because the same parse already has them, and because they are what tells a contract field
+    apart from a dotted Python name - `sys.executable` and `schemas.build` are answered by the
+    import graph rather than by any contract.
+    """
+    readers: list[tuple[set[str], set[str]]] = []
+    imported: set[str] = set()
+    problems: list[str] = []
+    for name in sorted(repo.tracked):
+        if not name.endswith(".py") or name.startswith(NOT_DECLARING):
+            continue
+        text, unreadable = read_tracked_text(repo, name, "tracked module")
+        if unreadable:
+            problems.extend(unreadable)
+            continue
+        try:
+            tree = ast.parse(text)
+        except SyntaxError as exc:
+            problems.append(f"{name}:{exc.lineno or 0}: module does not parse, so the contract"
+                            f" fields it reads cannot be read: {exc.msg}")
+            continue
+        keys, bound, heads = module_field_names(tree)
+        readers.append((keys, bound))
+        imported |= heads
+    return readers, imported, problems
+
+
+def documented_fields(token: str, imported: set[str]) -> tuple[str, ...]:
+    """Return the field path one quoted token of a document states, or none when it states none.
+
+    The whole token has to be the path, and it has to name a key inside a section: a single name is
+    a constant rather than a path into a contract, and belongs to whichever module binds it. A
+    trailing file extension makes the token a repository path, which the `paths` group holds, and a
+    leading module the code imports makes it a Python name, which the import itself holds.
+    """
+    if DOCUMENTED_FIELD.fullmatch(token) is None:
+        return ()
+    segments = token.split(".")
+    if segments[-1] in FIELD_EXTENSIONS or segments[0] in imported:
+        return ()
+    return (token,)
+
+
+def field_read(path: str, keys: set[str], bound: set[str]) -> bool:
+    """Return whether one module reaches the field a path addresses."""
+    *sections, leaf = path.split(".")
+    return leaf in keys and all(section in keys or section in bound for section in sections)
+
+
+def check_documented_fields(repo: Repo) -> list[str]:
+    """Report contract field paths quoted in documentation that no module of this repository reads.
+
+    A guide tells an operator which field of `task.yaml` or of a run configuration decides a budget,
+    a gate, or a staged asset, and a renamed or retired field leaves every such sentence describing
+    a key nothing parses any more. No file in the checkout is called `agentic_rollout`, and a field
+    an optional section declares appears in no shipped contract at all, so neither the path check nor
+    the task contract check can see it: the answer is held by the module that reads the section.
+
+    A path is answered when one module reaches its last segment as a key and names every section
+    above it, which binds the sentence to `rollout_timeout_sec` still being read out of something
+    this module calls `agentic_rollout`. It is deliberately not a proof that the chain resolves -
+    following a section from the contract into the parameter a helper receives it as would take the
+    dataflow this reading refuses - so a module that happens to handle both names answers for both,
+    and two near-identical keys (`gpu_type` beside `gpu_types`) answer for each other. The direction
+    is to answer rather than to report, so what this group finds is a name the code no longer
+    spells, not every sentence whose field moved.
+    """
+    readers, imported, problems = field_readers(repo)
+    for name in repo.markdown_files():
+        text, unreadable = read_tracked_text(repo, name, "tracked document")
+        if unreadable:
+            problems.extend(unreadable)
+            continue
+        for match in BACKTICKED.finditer(text):
+            line = text.count("\n", 0, match.start()) + 1
+            for path in documented_fields(match.group(1), imported):
+                if not any(field_read(path, keys, bound) for keys, bound in readers):
+                    problems.append(f"{name}:{line}: documented contract field is read by no"
+                                    f" module: {path}")
+    return problems
+
+
 def check_manifest(repo: Repo, task: str, label: str, descriptor: dict) -> list[str]:
     """Report asset descriptor problems: missing manifest, digest drift, or an invalid manifest."""
     problems = []
@@ -790,6 +939,7 @@ CHECKS = {
     "links": check_links,
     "paths": check_documented_paths,
     "records": check_documented_records,
+    "fields": check_documented_fields,
     "tasks": check_tasks,
     "configs": check_run_configs,
     "canary": check_canary,

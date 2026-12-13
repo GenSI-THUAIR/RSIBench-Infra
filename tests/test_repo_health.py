@@ -1,6 +1,7 @@
-"""Offline checks for the repository health tool: links, documented paths and records, task contracts."""
+"""Offline checks for the repository health tool: links, documented paths, records, fields, tasks."""
 from __future__ import annotations
 
+import ast
 from copy import deepcopy
 import hashlib
 import json
@@ -15,6 +16,7 @@ import yaml
 
 from scripts.release import check_repo_health
 from scripts.release.check_repo_health import (
+    BACKTICKED,
     BUILD_HINT,
     CANARY,
     CHECKS,
@@ -23,6 +25,7 @@ from scripts.release.check_repo_health import (
     Repo,
     anchor_slug,
     check_canary,
+    check_documented_fields,
     check_documented_paths,
     check_documented_records,
     check_language,
@@ -30,9 +33,13 @@ from scripts.release.check_repo_health import (
     check_run_configs,
     check_task,
     check_tasks,
+    documented_fields,
     documented_records,
+    field_read,
+    field_readers,
     heading_anchors,
     main,
+    module_field_names,
     non_english_exemption,
     path_matches,
     relative_link_targets,
@@ -385,6 +392,178 @@ def test_check_documented_records_reports_a_module_whose_declarations_cannot_be_
 ])
 def test_documented_records_reads_the_names_a_token_states(token, records):
     assert documented_records(token) == records
+
+
+# --- Documented contract fields ---------------------------------------------------------------
+
+# The verifier that resolves a trial budget from a Harbor dataclass, and the contract helper that is
+# handed a section and reads a key out of it: the two shapes a documented field is answered by.
+VERIFIER_MODULE = """
+def budget(trial):
+    base = trial.verifier.override_timeout_sec or trial.verifier.timeout_sec
+    return min(base, trial.verifier.max_timeout_sec or float("inf"))
+"""
+CONTRACT_MODULE = """
+def compare(summary, workload):
+    failures = []
+    if summary.get("warmup_step_count") != workload["warmup_steps"]:
+        failures.append("summary.warmup_step_count")
+    return failures
+"""
+# A validator that accepts a section by enumerating its keys, which is the only place the repository
+# spells the two settings a training run configuration may carry.
+VALIDATOR_MODULE = """
+def settings(runtime):
+    block = runtime["training"]
+    if set(block) - {"task_env", "driver_env"}:
+        raise ValueError("runtime.training only accepts task_env/driver_env")
+    return block
+"""
+# A probe that prints its record from a format string, so the keys of that record appear in no
+# Python mapping of the module that writes it.
+PROBE_MODULE = """
+def probe_command(submission_dir):
+    return ('printf \\'{"size_bytes": %s, "sha256": "%s"}\\''
+            f' $(wc -c <"{submission_dir}/layer") $(sha256sum "{submission_dir}/layer")')
+
+
+def rejection(submission):
+    return None if submission.get("size_bytes") else "no measured size"
+"""
+
+
+def test_check_documented_fields_accepts_the_shapes_a_module_reads_a_field_by(tmp_path):
+    repo = docs_repo(tmp_path, {
+        "docs/evaluation.md": ("The trial budget comes from `verifier.timeout_sec`, raised by\n"
+                               "`verifier.override_timeout_sec` and capped by `verifier.max_timeout_sec`.\n"
+                               "The comparison names `summary.warmup_step_count` on a breach, and\n"
+                               "`runtime.training.task_env` reaches the training job itself.\n"
+                               "A tolerated exit records `submission.sha256`.\n"),
+        "verify/grading/grm_verifier.py": VERIFIER_MODULE,
+        "verify/training/sft/sft_performance_contract.py": CONTRACT_MODULE,
+        "schemas/training_run.py": VALIDATOR_MODULE,
+        "harbor_envs/agents.py": PROBE_MODULE,
+    })
+    assert check_documented_fields(repo) == []
+
+
+@pytest.mark.parametrize("quoted, reported", [
+    ("verifier.timeout_seconds", "verifier.timeout_seconds"),
+    ("verifier.retired_timeout_sec", "verifier.retired_timeout_sec"),
+    ("runtime.training.worker_env", "runtime.training.worker_env"),
+    ("runtime.retired.task_env", "runtime.retired.task_env"),
+])
+def test_check_documented_fields_reports_a_field_no_module_reads(tmp_path, quoted, reported):
+    """The rot this group exists for: a renamed field leaves the sentence quoting the old key."""
+    repo = docs_repo(tmp_path, {
+        "docs/evaluation.md": f"The trial budget comes from `{quoted}`.\n",
+        "verify/grading/grm_verifier.py": VERIFIER_MODULE,
+        "schemas/training_run.py": VALIDATOR_MODULE,
+    })
+    assert check_documented_fields(repo) == [
+        f"docs/evaluation.md:1: documented contract field is read by no module: {reported}"]
+
+
+def test_check_documented_fields_does_not_accept_a_field_only_a_fixture_spells(tmp_path):
+    repo = docs_repo(tmp_path, {
+        "verify/README.md": "The rollout is bounded by `agentic_rollout.rollout_timeout_sec`.\n",
+        "tests/test_verifier_phases.py": 'AR = {"agentic_rollout": {"rollout_timeout_sec": 7200}}\n',
+    })
+    assert check_documented_fields(repo) == [
+        "verify/README.md:1: documented contract field is read by no module:"
+        " agentic_rollout.rollout_timeout_sec"]
+
+
+def test_check_documented_fields_reports_a_module_whose_reads_cannot_be_read(tmp_path):
+    repo = docs_repo(tmp_path, {
+        "docs/evaluation.md": "The trial budget comes from `verifier.timeout_sec`.\n",
+        "verify/grading/grm_verifier.py": "def budget(trial\n",
+    })
+    problems = check_documented_fields(repo)
+    assert len(problems) == 2
+    assert problems[0].startswith(
+        "verify/grading/grm_verifier.py:1: module does not parse, so the contract fields it reads"
+        " cannot be read: ")
+    assert problems[1].endswith("read by no module: verifier.timeout_sec")
+
+
+def test_check_documented_fields_reads_every_page_and_names_each_reference(tmp_path):
+    """One module answers for a field whatever page quotes it, and a stale one is named per line."""
+    repo = docs_repo(tmp_path, {
+        "docs/evaluation.md": "Budget: `verifier.timeout_sec`, cap: `verifier.cap_timeout_sec`.\n",
+        "verify/README.md": "The cap is `verifier.cap_timeout_sec`.\n",
+        "verify/grading/grm_verifier.py": VERIFIER_MODULE,
+    })
+    assert check_documented_fields(repo) == [
+        "docs/evaluation.md:1: documented contract field is read by no module:"
+        " verifier.cap_timeout_sec",
+        "verify/README.md:1: documented contract field is read by no module:"
+        " verifier.cap_timeout_sec"]
+
+
+@pytest.mark.parametrize("token, fields", [
+    ("verifier.timeout_sec", ("verifier.timeout_sec",)),
+    ("gate_policy.assets.frozen.sha256", ("gate_policy.assets.frozen.sha256",)),
+    ("verifier", ()),
+    ("tests/verifier-config.json", ()),
+    ("reward.json", ()),
+    ("tasks/infer-demo-1b/runtimes/modal-baseline.json", ()),
+    ("VERIFIER.TIMEOUT_SEC", ()),
+    ("verifier.timeout_sec is 7200", ()),
+    ("sys.executable", ()),
+    ("schemas.build", ()),
+])
+def test_documented_fields_reads_the_path_a_token_states(token, fields):
+    """`sys` and `schemas` are imported by the modules below, so both tokens are Python names."""
+    assert documented_fields(token, {"sys", "schemas"}) == fields
+
+
+def test_documented_fields_keeps_a_contract_section_that_shares_a_module_name(tmp_path):
+    """Only the leading segment is matched against the imports: `environment` is still a section."""
+    assert documented_fields("environment.gpu_types", {"harbor_envs", "json"}) == (
+        "environment.gpu_types",)
+
+
+def test_field_readers_answers_nothing_from_the_test_suite(tmp_path):
+    repo = docs_repo(tmp_path, {
+        "tests/test_verifier_phases.py": 'AR = {"agentic_rollout": {"rollout_timeout_sec": 1}}\n',
+        "verify/grading/grm_verifier.py": VERIFIER_MODULE,
+    })
+    readers, imported, problems = field_readers(repo)
+    assert len(readers) == 1 and problems == [] and imported == set()
+    keys, bound = readers[0]
+    assert "timeout_sec" in keys and "rollout_timeout_sec" not in keys and "trial" in bound
+
+
+def reader_names() -> tuple[set[str], set[str]]:
+    keys, bound, _ = module_field_names(
+        ast.parse(VERIFIER_MODULE + CONTRACT_MODULE.replace("def compare", "def compare2")))
+    return keys, bound
+
+
+@pytest.mark.parametrize("path, answered", [
+    ("verifier.timeout_sec", True),
+    ("summary.warmup_step_count", True),
+    ("trial.verifier.timeout_sec", True),
+    ("summary.timed_steps_sec", False),
+    ("summary.trial", False),
+    ("workload.warmup_steps", True),
+])
+def test_field_read_requires_the_leaf_as_a_key_and_the_sections_as_names(path, answered):
+    """A bound name answers for a section but never for the key a path ends in."""
+    assert field_read(path, *reader_names()) is answered
+
+
+@pytest.mark.parametrize("path", ["timeout_sec.verifier", "trial.override_timeout_sec"])
+def test_field_read_answers_for_a_path_a_module_only_handles_both_halves_of(path):
+    """The documented limit: the reading proves the names, not that the chain resolves.
+
+    `verifier` is an attribute of the dataclass and `timeout_sec` a key of it, so the reversed path
+    is answered too, and a parameter named `trial` answers as the section of any key the module
+    reaches. Following a section into the helper it is passed to would take the dataflow this
+    reading refuses, so the group answers rather than reports here.
+    """
+    assert field_read(path, *reader_names()) is True
 
 
 # --- Task contract checks --------------------------------------------------------------------
@@ -930,6 +1109,31 @@ def test_from_git_reports_index_modes_of_the_real_repository():
 @pytest.mark.parametrize("group", sorted(CHECKS))
 def test_repository_passes_every_health_check_group(group):
     assert run_checks(Repo.from_git(ROOT), group) == {group: []}
+
+
+def test_the_real_documentation_quotes_contract_fields_this_group_reads():
+    """A reading that stopped seeing fields would pass the group in silence, so hold its floor.
+
+    The floor guards the reading, not the count: what binds each path is the comparison itself, and
+    a field a page stops quoting is not a problem. The two named paths are the shapes the group was
+    written for - a section no shipped contract declares, and an attribute of the trial the harness
+    hands the verifier - and a renamed leaf of either is reported rather than answered.
+    """
+    repo = Repo.from_git(ROOT)
+    readers, imported, problems = field_readers(repo)
+    assert problems == []
+    paths = set()
+    for name in repo.markdown_files():
+        text = repo.read_text(name)
+        for match in BACKTICKED.finditer(text):
+            paths.update(documented_fields(match.group(1), imported))
+    assert len(paths) >= 40
+    assert {"agentic_rollout.rollout_timeout_sec", "verifier.timeout_sec"} <= paths
+    for path in ("agentic_rollout.rollout_timeout_sec", "verifier.timeout_sec"):
+        sections, _, leaf = path.rpartition(".")
+        assert any(field_read(path, keys, bound) for keys, bound in readers), path
+        renamed = f"{sections}.retired_{leaf}"
+        assert not any(field_read(renamed, keys, bound) for keys, bound in readers), renamed
 
 
 def test_the_development_guide_tabulates_every_health_check_group():
