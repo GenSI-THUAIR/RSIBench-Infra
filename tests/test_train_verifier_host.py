@@ -6,6 +6,11 @@ The curve mathematics lives in `test_rl_gate.py` and the driver payloads in `tes
 here `evaluate_curve` and the performance-manifest validators are stubbed so each host decision can be
 driven directly. `validate_rl_performance_manifest` is then driven on its own against the published
 workload, over the real per-step requirements `test_rl_performance_contract.py` covers in isolation.
+
+Every verdict the verifier reports on a compiled contract - the refusals it raises before a cluster
+is held, which `docs/training.md` is owed no troubleshooting row for - is driven from here by a case
+that names the sentence it reads, and the reading at the end of this file holds that set against the
+`raise` statements of the module so a reworded, merged, or newly added one cannot pass unnoticed.
 """
 import ast
 import asyncio
@@ -20,6 +25,10 @@ from unittest.mock import AsyncMock
 import pytest
 
 from schemas.build import load_yaml
+from tests.guide_tables import (
+    Rejection, coverage, enclosing_scopes, functions, parsed, rejections, rejections_in,
+    string_literals,
+)
 from verify.training import train_verifier
 from verify.training.rl_gate import NON_SCOREABLE_STATUSES, GateStatus
 from verify.training.train_verifier import (
@@ -33,6 +42,18 @@ RL_TASK = ROOT / "tasks/train-qwen3-4b-longctxgrpo"
 BASELINE_STEPS_PER_HOUR = 1000.0
 MEASURED_SEC = 180.0
 WRONG_SHA = "0" * 64
+
+VERIFIER = "verify/training/train_verifier.py"
+# The exception a `raise` builds is how `test_training_guide.py` tells a failure of a run, which the
+# troubleshooting table of `docs/training.md` owes a row, from a verdict on the compiled contract,
+# which no operator can act on because step 3 reports it before anything is launched. The verdicts
+# are owed a case here instead, which is what the completeness reading below measures.
+A_CONTRACT_VERDICT = ("ValueError", "TypeError")
+# The one block parsed against a `network_preflight` section no published contract declares, so its
+# refusals are reached from a hand-built block in another file rather than from a mutated contract.
+PREFLIGHT = "parse_network_preflight"
+PREFLIGHT_TESTS = "tests/test_network_preflight.py"
+POSITIVE_INT = "_positive_int"
 
 
 def scoring_config(task=TASK):
@@ -534,17 +555,32 @@ def test_missing_evaluation_artifact_is_named_by_the_path_it_was_looked_for_at(
         score(fixture)
 
 
+# The stems the refusals of a published measurement lead with. A summary a trusted driver wrote is
+# read back on the host once the branch that timed it has finished, so an unusable figure is a
+# verdict on what was delivered rather than a failure of the run that delivered it.
+UNUSABLE_BASELINE = "baseline_steps_per_hour must be a finite positive number"
+UNUSABLE_TIMING = "Invalid train summary timed_steps_sec"
+UNUSABLE_COUNT = "train summary timed_step_count must be a positive integer"
+UNUSABLE_RATE = (
+    "Measured steps/hour, speedup, and equivalent baseline seconds must be finite and positive"
+)
+# What every count a branch is sized by and every timeout it is given is held to. This refusal has
+# no stem of its own: it leads with the contract path an author has to fix, which is what the case
+# below drives it by, one declared path at a time.
+A_POSITIVE_COUNT = " must be a positive integer"
+
+
 def test_scoring_refuses_unusable_measurements():
     summary = {"timed_steps_sec": MEASURED_SEC, "timed_step_count": 106}
     passed = {"status": str(GateStatus.PASS), "passed": True}
     for baseline in (0, -1.0, float("inf"), float("nan"), True, "1000", None):
-        with pytest.raises(ValueError, match="baseline_steps_per_hour"):
+        with pytest.raises(ValueError, match=UNUSABLE_BASELINE):
             _build_rewards(summary, passed, baseline)
     for count in (0, -1, 106.0, True, None):
-        with pytest.raises(ValueError, match="timed_step_count must be a positive integer"):
+        with pytest.raises(ValueError, match=UNUSABLE_COUNT):
             _build_rewards({**summary, "timed_step_count": count}, passed, BASELINE_STEPS_PER_HOUR)
     # A denormal measurement divides into a rate no hardware produced.
-    with pytest.raises(ValueError, match="finite and positive"):
+    with pytest.raises(ValueError, match=UNUSABLE_RATE):
         _build_rewards(
             {"timed_steps_sec": 5e-324, "timed_step_count": 1}, passed, BASELINE_STEPS_PER_HOUR
         )
@@ -553,37 +589,258 @@ def test_scoring_refuses_unusable_measurements():
     assert _build_rewards(summary, {}, BASELINE_STEPS_PER_HOUR)["gate_status"] == "FAIL"
 
 
+# One defect per row: the field or cross-check it breaks, the mutation that plants it in a published
+# contract, and the sentence the refusal has to lead with. The name is the case id, so a row that
+# stops reaching its refusal is reported by the defect it stands for rather than by its position,
+# which is what lets the completeness reading below point at a named case for every verdict.
+CONTRACT_DEFECTS = (
+    ("training-kind", lambda s: s.update(training_kind="dpo"), "training_kind must be one of"),
+    ("ray-isolation", lambda s: s.update(ray_isolation="yes"), "ray_isolation must be a bool"),
+    ("parallel-experiments", lambda s: s.update(parallel_experiments=1),
+     "parallel_experiments must be a bool"),
+    ("readiness-statuses-empty", lambda s: s["readiness"].update(accept_statuses=[]),
+     "accept_statuses"),
+    ("readiness-statuses-out-of-range", lambda s: s["readiness"].update(accept_statuses=[99]),
+     "accept_statuses"),
+    ("readiness-statuses-bool", lambda s: s["readiness"].update(accept_statuses=[True]),
+     "accept_statuses"),
+    ("gate-overrides", lambda s: s["experiments"]["gate"].update(overrides=[]),
+     "overrides must be a JSON object"),
+    ("engine-repo", lambda s: s.update(engine_repo="skyrl-workspace/SkyRL"),
+     "engine_repo must be an absolute path"),
+    ("python", lambda s: s.update(python="python"), "python must be an absolute path"),
+    ("layer-artifact", lambda s: s.update(layer_artifact="layers/submit_oci.tar.gz"),
+     "bare filename"),
+    ("gate-driver", lambda s: s["experiments"]["gate"].update(driver="sft_perf_driver.py"),
+     "driver must be"),
+    ("performance-driver",
+     lambda s: s["experiments"]["performance"].update(driver="train_curve_driver.py"),
+     "driver must be"),
+    ("evaluation-baseline-adapter", lambda s: s.update(runtime_adapter="observer.py"),
+     "Evaluation baseline requires OCI without runtime adapter"),
+    (
+        "branch-fingerprints",
+        lambda s: s["experiments"]["gate"]["overrides"]["launch_env"].update(
+            HARBOR_MODEL_PATH="/mnt/assets/another-checkpoint"
+        ),
+        "Gate and Performance critical configuration fingerprints must match",
+    ),
+    (
+        "backend-config-replaced",
+        lambda s: s["experiments"]["gate"]["overrides"].setdefault("launch_env", {}).update(
+            HARBOR_BACKEND_CONFIG_JSON="{}"
+        ),
+        "must not replace candidate HARBOR_BACKEND_CONFIG_JSON",
+    ),
+    (
+        "fp8-multi-node",
+        lambda s: [profile.update(nodes=2) for profile in s["experiments"].values()],
+        "FP8 coverage currently requires a single training node",
+    ),
+    (
+        "fp8-observer-config",
+        lambda s: s["launch_env"].update(HARBOR_FP8_AUDIT_CONFIG="/tmp/observer.json"),
+        "FP8 launch must declare the trusted observer config path",
+    ),
+)
+
+# Every sentence a case of this file drives a verdict by, read back against the module below.
+DRIVEN_HERE = tuple(match for _, _, match in CONTRACT_DEFECTS) + (
+    A_POSITIVE_COUNT, UNUSABLE_BASELINE, UNUSABLE_TIMING, UNUSABLE_COUNT, UNUSABLE_RATE,
+)
+
+
 @pytest.mark.parametrize(
     "mutate,match",
-    [
-        (lambda s: s.update(training_kind="dpo"), "training_kind must be one of"),
-        (lambda s: s.update(ray_isolation="yes"), "ray_isolation must be a bool"),
-        (lambda s: s.update(parallel_experiments=1), "parallel_experiments must be a bool"),
-        (lambda s: s["readiness"].update(accept_statuses=[]), "accept_statuses"),
-        (lambda s: s["readiness"].update(accept_statuses=[99]), "accept_statuses"),
-        (lambda s: s["readiness"].update(accept_statuses=[True]), "accept_statuses"),
-        (lambda s: s["experiments"]["gate"].update(overrides=[]), "overrides must be a JSON object"),
-        (lambda s: s.update(engine_repo="skyrl-workspace/SkyRL"), "engine_repo must be an absolute path"),
-        (lambda s: s.update(python="python"), "python must be an absolute path"),
-        (lambda s: s.update(layer_artifact="layers/submit_oci.tar.gz"), "bare filename"),
-        (
-            lambda s: s["experiments"]["gate"]["overrides"].setdefault("launch_env", {}).update(
-                HARBOR_BACKEND_CONFIG_JSON="{}"
-            ),
-            "must not replace candidate HARBOR_BACKEND_CONFIG_JSON",
-        ),
-        (
-            lambda s: [profile.update(nodes=2) for profile in s["experiments"].values()],
-            "FP8 coverage currently requires a single training node",
-        ),
-        (
-            lambda s: s["launch_env"].update(HARBOR_FP8_AUDIT_CONFIG="/tmp/observer.json"),
-            "FP8 launch must declare the trusted observer config path",
-        ),
-    ],
+    [(mutate, match) for _, mutate, match in CONTRACT_DEFECTS],
+    ids=[name for name, _, _ in CONTRACT_DEFECTS],
 )
 def test_contract_defects_are_refused_before_any_branch_starts(tmp_path, mutate, match):
+    """A contract defect is reported while it is still only a defect of the compiled contract.
+
+    Each mutation starts from a published contract and breaks one thing about it, so what the case
+    holds is that the loader still reaches that defect: a branch admitted with any of these in place
+    would hold a cluster for a run whose verdict could not be compared with anything.
+    """
     scoring = scoring_config()
     mutate(scoring)
     with pytest.raises((ValueError, TypeError), match=match):
         _load_train_config(write_tests_dir(tmp_path, scoring))
+
+
+def positive_count_labels(branches):
+    """Return the contract path every count held to a positive integer is refused under.
+
+    The label is read off the call that builds it rather than listed here, so a count added beside
+    these has to be driven too. A label the loop over the branches builds from the name it is
+    visiting is expanded over the branches the contract declares, which is how each path reaches the
+    case below in the spelling an author reads it in.
+    """
+    found = []
+    for node in ast.walk(parsed(VERIFIER)):
+        if not (isinstance(node, ast.Call) and getattr(node.func, "id", None) == POSITIVE_INT):
+            continue
+        label = node.args[1]
+        if isinstance(label, ast.Constant):
+            found.append(label.value)
+            continue
+        suffixes = string_literals(label)
+        assert len(suffixes) == 1 and suffixes[0].startswith("."), (
+            f"{VERIFIER}:{label.lineno} builds a {POSITIVE_INT} label this reading cannot resolve "
+            f"to a contract path: {ast.unparse(label)}"
+        )
+        found.extend(f"{branch}{suffixes[0]}" for branch in branches)
+    return tuple(dict.fromkeys(found))
+
+
+def field_at(scoring, path):
+    """Return the block and key one refused contract path names, as an author reads it off."""
+    head, _, tail = path.partition(".")
+    if not tail:
+        return scoring, head
+    block = scoring["experiments"].get(head, scoring.get(head))
+    assert isinstance(block, dict), f"{path} names no block of the compiled contract"
+    return block, tail
+
+
+@pytest.mark.parametrize("bad", [0, -1, True, 1.0, "8", None])
+def test_every_count_a_branch_is_sized_by_names_the_contract_path_to_fix(tmp_path, bad):
+    """Each count and timeout is refused by the path it sits at, not by the kind it failed.
+
+    These are the figures a branch is sized and timed by, and they are read out of blocks whose
+    names repeat: both branches declare the same counts, and a timeout is declared per branch as
+    well as once for the readiness probe. A refusal naming only the kind would leave an author
+    re-reading all of them, so the message leads with the path - and a float, a bool, or a decimal
+    string is refused there rather than coerced into a size no contract asked for.
+    """
+    labels = positive_count_labels(tuple(scoring_config()["experiments"]))
+    assert labels, f"{VERIFIER} hands {POSITIVE_INT} no label this reading could find"
+    for path in labels:
+        scoring = scoring_config()
+        block, key = field_at(scoring, path)
+        assert key in block, f"{path} names no field of the compiled contract"
+        block[key] = bad
+        with pytest.raises(ValueError, match=f"^{re.escape(path)}{A_POSITIVE_COUNT}$"):
+            _load_train_config(write_tests_dir(tmp_path, scoring))
+
+
+@pytest.mark.parametrize("measured", ["180", None, 0, -1.0, float("nan"), float("inf"), True])
+def test_a_summary_whose_timing_is_unusable_is_refused_by_the_value_it_published(measured):
+    """The seconds a trusted driver published are quoted back by the refusal that rejects them.
+
+    Every rate the host scores is divided out of this one value, so a summary carrying a string, a
+    non-finite number, or no reading at all - which is the `None` this case covers - has to be
+    refused rather than scored. The operator reading the message has to see which value arrived,
+    because the fix is the summary that was written rather than anything the run did.
+    """
+    with pytest.raises(ValueError, match=f"{UNUSABLE_TIMING}: {re.escape(repr(measured))}$"):
+        _build_rewards(
+            {"timed_steps_sec": measured, "timed_step_count": 106},
+            {"status": str(GateStatus.PASS), "passed": True},
+            BASELINE_STEPS_PER_HOUR,
+        )
+
+
+def contract_verdicts() -> list[Rejection]:
+    """Return the verdicts on a compiled contract this file is the only driver of.
+
+    The refusals of the optional preflight block are read off that function and dropped by value;
+    the guard below holds that each of them is named where it is driven, and that no other `raise`
+    of the verifier spells one of them the same way and is dropped along with it.
+    """
+    preflight = rejections_in(functions(VERIFIER)[PREFLIGHT])
+    return [rejection for rejection in rejections(VERIFIER)
+            if rejection.exception in A_CONTRACT_VERDICT and rejection not in preflight]
+
+
+def test_every_verdict_on_the_contract_is_driven_by_a_case_that_names_it():
+    """No verdict the verifier reports on a contract may go undriven, and no case may go stale.
+
+    Line coverage cannot hold this: a blanket assertion that something was refused runs every one of
+    these lines while leaving the sentences free to be reworded, merged, or swapped for a different
+    refusal entirely. Reading the sentences back against the `raise` statements is what closes that,
+    in four directions - a verdict no case names, a case that no longer reaches a verdict, a case so
+    short it covers two differently worded refusals at once, and a case holding a piece that other
+    verdicts of the module build too, which names its own only because longer cases took theirs.
+    """
+    found = coverage(DRIVEN_HERE, contract_verdicts())
+    assert not found.unnamed, (
+        f"{VERIFIER} builds verdicts no case of this file names: "
+        + "; ".join(" ".join(rejection.texts) for rejection in found.unnamed)
+    )
+    assert not found.shadowed(), (
+        f"cases of this file that no longer reach a verdict of {VERIFIER}: {found.shadowed()}"
+    )
+    assert not found.conflated(), (
+        f"cases of this file covering more than one spelling: {found.conflated()}"
+    )
+    assert not found.ambiguous(), (
+        f"cases of this file named by a piece other verdicts of {VERIFIER} build too: "
+        f"{found.ambiguous()}"
+    )
+
+
+def table_column(scope, name):
+    """Return the literals the column of one parameterized table named by a parameter carries."""
+    found = []
+    for decorator in getattr(scope, "decorator_list", []):
+        if not (isinstance(decorator, ast.Call)
+                and getattr(decorator.func, "attr", None) == "parametrize"):
+            continue
+        names = [piece.strip() for piece in ",".join(string_literals(decorator.args[0])).split(",")]
+        if name not in names:
+            continue
+        for row in decorator.args[1].elts:
+            cell = row.elts[names.index(name)] if isinstance(row, (ast.Tuple, ast.List)) else row
+            found.extend(string_literals(cell))
+    return found
+
+
+def matched_messages(module):
+    """Return the sentences the cases of one test module hold a refusal to.
+
+    A case either spells the sentence at the `pytest.raises` driving it or takes it from a column of
+    the table parameterizing it, and only that column is read: a fixture key that happens to read as
+    a piece of the refusal it plants would otherwise stand in for a sentence nobody matched on, and
+    the reading would credit a case to a message it never asserted.
+    """
+    tree = parsed(module)
+    found = []
+    for node in ast.walk(tree):
+        if not (isinstance(node, ast.Call) and getattr(node.func, "attr", None) == "raises"):
+            continue
+        for keyword in node.keywords:
+            if keyword.arg != "match":
+                continue
+            if isinstance(keyword.value, ast.Constant):
+                found.append(keyword.value.value)
+            elif isinstance(keyword.value, ast.Name):
+                scopes = [scope for scope in enclosing_scopes(tree, node)
+                          if isinstance(scope, (ast.FunctionDef, ast.AsyncFunctionDef))]
+                found.extend(table_column(scopes[-1], keyword.value.id) if scopes else [])
+    return tuple(dict.fromkeys(found))
+
+
+def test_the_block_exempted_from_that_reading_is_named_where_it_is_driven():
+    """The preflight refusals are left out of the reading above only because another file names them.
+
+    No published contract declares a `network_preflight` section, so the cases that reach these
+    refusals build one by hand instead of mutating a compiled contract. Dropping them here without
+    reading that file would let the exemption outlive the cases it was granted for, and dropping
+    them by value would quietly take a refusal spelled the same way elsewhere with them.
+    """
+    preflight = rejections_in(functions(VERIFIER)[PREFLIGHT])
+    assert preflight, f"{VERIFIER} no longer builds {PREFLIGHT} as a function of its own"
+    built = rejections(VERIFIER)
+    for rejection in preflight:
+        assert built.count(rejection) == 1, (
+            f"{VERIFIER} spells {rejection.texts} outside {PREFLIGHT} too, so exempting the "
+            f"preflight by value drops a verdict no case would be left driving"
+        )
+    quoted = matched_messages(PREFLIGHT_TESTS)
+    assert quoted, f"{PREFLIGHT_TESTS} holds no refusal to a sentence this reading could find"
+    found = coverage(quoted, preflight)
+    assert not found.unnamed, (
+        f"{PREFLIGHT_TESTS} matches on no sentence of: "
+        + "; ".join(" ".join(rejection.texts) for rejection in found.unnamed)
+    )

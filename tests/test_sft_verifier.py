@@ -5,6 +5,7 @@ import hashlib
 import json
 import logging
 from pathlib import Path
+import re
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -100,11 +101,25 @@ def test_incompatible_baseline_delivery_rejected_locally(tmp_path, for_calibrati
         _load_train_config(write_config(tmp_path, scoring), for_calibration=for_calibration)
 
 
-@pytest.mark.parametrize("name,value", [("driver", "sft_perf_driver.py"), ("nodes", True), ("gpus_per_node", 0)])
-def test_invalid_gate_profile_rejected(tmp_path, name, value):
+@pytest.mark.parametrize(
+    "name,value,match",
+    [
+        ("driver", "sft_perf_driver.py",
+         "gate driver must be train_curve_driver.py, got 'sft_perf_driver.py'"),
+        ("nodes", True, "gate.nodes must be a positive integer"),
+        ("gpus_per_node", 0, "gate.gpus_per_node must be a positive integer"),
+    ],
+)
+def test_invalid_gate_profile_rejected(tmp_path, name, value, match):
+    """A calibration load reads the gate profile of this task under the names it declares them by.
+
+    The sentence is pinned here because calibration admits a contract this task's author is still
+    writing: the driver refusal has to name both the file the gate route runs and the one that was
+    declared instead, and a size refusal has to name the path rather than the kind it failed.
+    """
     scoring = config()["verifier"]["scoring"]
     scoring["experiments"]["gate"][name] = value
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match=re.escape(match)):
         _load_train_config(write_config(tmp_path, scoring), for_calibration=True)
 
 
@@ -143,7 +158,7 @@ def test_rate_scoring_preserves_quality_and_infrastructure_semantics():
         with pytest.raises(RuntimeError, match="cannot be scored"):
             _build_rewards(summary, {"status": status}, 1000)
     for value in (0, True, float("nan")):
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError, match=f"Invalid train summary timed_steps_sec: {value!r}"):
             _build_rewards({**summary, "timed_steps_sec": value}, {"status": "PASS"}, 1000)
 
 
