@@ -31,12 +31,15 @@ TEST_FIXTURE = re.compile(r'tests/fixtures/[\w./-]+')
 EVIDENCE_ENTRY = re.compile(r'[\w-]+\.json(?:\.gz)?|models/[\w.-]+/config\.json'
                             r'|systems/[\w.-]+\.ya?ml')
 REPRICE_SCRIPT = re.compile(r'scripts/analysis/reprice_\w+\.py')
-# A reading the tests guide names, spelled as the call it is: `tests/guide_tables.py:nesting()`,
-# `Guide.phase_nesting()`, or `phases()`. An argument makes the token something else - a production
-# call the prose explains, or a socket operation - so only an empty pair of parentheses is read.
-GUIDE_READING = re.compile(r'(?:(tests/\w+\.py):)?((?:\w+\.)?\w+)\(\)')
+# A helper a document names, spelled as the call it is: `tests/guide_tables.py:nesting()`,
+# `Guide.phase_nesting()`, `phases()`, or `role_pod_names()`. An argument makes the token something
+# else - a production call the prose explains, or a socket operation - so only an empty pair of
+# parentheses is read.
+CALL_REFERENCE = re.compile(r'(?:([\w./-]+\.py):)?((?:\w+\.)?\w+)\(\)')
 # The module holding the readings both route guides are driven through, for a name quoted bare.
 SHARED_READER = 'tests/guide_tables.py'
+# A module a page quotes, which is how a page naming a helper bare states where to look for it.
+PYTHON_MODULE = re.compile(r'[\w./-]+\.py')
 # Rows of the end-to-end walkthrough: `| 1. Install the toolchain | entry point | owner |`.
 STAGE_ROW = re.compile(r'^\|\s*(\d+)\.\s')
 # Rows of the per-task layout table: `| `entry` | owner | contents |`.
@@ -101,6 +104,34 @@ def defined_names(module: str) -> frozenset[str]:
             found.update(f'{node.name}.{child.name}' for child in node.body
                          if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)))
     return frozenset(found)
+
+
+def call_references(text: str) -> set[tuple[str | None, str]]:
+    """Return the helpers a document quotes as calls, as (module stated by the quote, name) pairs.
+
+    The module is `None` where the quote names only the helper, which is how prose names one whose
+    module the page already points at. Code fences are left out, so an example cannot stand in for
+    a sentence.
+    """
+    return {(match.group(1), match.group(2)) for token in BACKTICKED.findall(prose(text))
+            if (match := CALL_REFERENCE.fullmatch(token))}
+
+
+def defines(module: str, name: str) -> bool:
+    """Return whether a module defines a name, which may be written bare for one of its methods.
+
+    Prose names a method the way a reader meets it on the surface it describes - `role_pod_names()`
+    rather than `PatchEnvironment.role_pod_names()` - so a bare name is held to a method as well as
+    to a top-level definition. A name that does state a class is held to that class.
+    """
+    found = defined_names(module)
+    return name in found or ('.' not in name
+                             and any(defined.endswith(f'.{name}') for defined in found))
+
+
+def quoted_modules(text: str) -> set[str]:
+    """Return the tracked modules a document quotes, the search space for a helper it names bare."""
+    return {token for token in mentioned(text, PYTHON_MODULE) if tracked().has_file(token)}
 
 
 def task_directory_entries() -> set[str]:
@@ -262,14 +293,60 @@ def test_tests_guide_names_readings_its_helpers_still_define():
     Only the readings spelled as a call are held this way. A bare identifier cannot be told apart
     from a contract field or a receipt key, and the section quotes plenty of both.
     """
-    named = sorted({(match.group(1) or SHARED_READER, match.group(2))
-                    for token in BACKTICKED.findall(prose(section(guide('tests'),
-                                                                  'Contract boundaries')))
-                    if (match := GUIDE_READING.fullmatch(token))})
+    named = sorted({(module or SHARED_READER, name) for module, name
+                    in call_references(section(guide('tests'), 'Contract boundaries'))})
     assert named, 'the contract boundaries must name the readings a guide binding is driven through'
-    stale = [f'{module}:{name}' for module, name in named
-             if name not in defined_names(module)]
+    stale = [f'{module}:{name}' for module, name in named if not defines(module, name)]
     assert not stale, f'the tests guide names readings its helpers do not define: {stale}'
+
+
+def test_documents_name_helpers_the_modules_they_quote_still_define():
+    """A page explaining a surface by the calls it offers is where a renamed helper rots unseen: no
+    table states the name, and the sentence around it stays readable, so the only thing left to hold
+    it to is the module that defines it.
+
+    Which module that is comes from the quote itself where it names one, and otherwise from the
+    modules the page quotes elsewhere - the search space a reader of that page has. A page-to-module
+    table would go stale the same silent way the sentence does. A name several of those modules
+    define is current either way, a protocol stub beside an implementation being two definitions of
+    one helper, so only a name none of them defines is reported.
+    """
+    pages = sorted(name for name in tracked().tracked if name.endswith('.md'))
+    assert pages, 'the release scan must see tracked documentation pages'
+    quoted, unresolved = 0, []
+    for page in pages:
+        text = tracked().read_text(page)
+        modules = quoted_modules(text)
+        references = sorted(call_references(text), key=lambda quote: (quote[0] or '', quote[1]))
+        for module, name in references:
+            quoted += 1
+            if not any(defines(candidate, name) for candidate in ([module] if module else modules)):
+                unresolved.append(f'{page}: `{name}()` is defined by no module the page names'
+                                  if module is None else f'{page}: {module} does not define {name}')
+    assert quoted, 'the documentation must name the helpers it explains as the calls they are'
+    assert not unresolved, ('documents name helpers their modules no longer define: '
+                            + '; '.join(unresolved))
+
+
+def test_call_reference_reading_reads_a_quoted_call_and_nothing_beside_it():
+    """The reading is narrow on purpose: a bare identifier cannot be told apart from a contract
+    field or a receipt key, and a call written with an argument is one the prose is explaining."""
+    text = ('The provider surface is `role_pod_names()` and `service_endpoint(port)`, read by\n'
+            '`tests/guide_tables.py:nesting()` and `Guide.phase_nesting()`, never by `exec` or\n'
+            '`bind(0)`.\n\n```python\nhidden()\n```\n')
+    assert call_references(text) == {(None, 'role_pod_names'), (None, 'Guide.phase_nesting'),
+                                     ('tests/guide_tables.py', 'nesting')}
+
+
+def test_definition_reading_resolves_a_method_named_bare_but_not_under_another_class():
+    """A page names a method the way the surface offers it, so the bare spelling has to resolve;
+    stating the wrong class, or a module that is gone, is the staleness this reading reports."""
+    assert defines('verify/delivery/patch_eval.py', 'role_pod_names')
+    assert defines('verify/delivery/patch_eval.py', 'PatchEnvironment.role_pod_names')
+    assert not defines('verify/delivery/patch_eval.py', 'ServiceEndpointError.role_pod_names')
+    assert not defines('verify/delivery/patch_eval.py', 'role_pod_name')
+    assert defines(SHARED_READER, 'nesting') and defines(SHARED_READER, 'Guide.phase_nesting')
+    assert defined_names('verify/delivery/withdrawn_helper.py') == frozenset()
 
 
 def test_tests_guide_documents_every_committed_fixture():
