@@ -11,6 +11,9 @@ Check groups:
            tracked file, a tracked directory, or an existing heading in the linked document.
   paths    Every repository path quoted in documentation (runner scripts, configs, evaluators,
            task artifacts) is tracked, either at the repository root or inside `tasks/<task>/`.
+  records  Every versioned record or protocol name quoted in documentation (`service-failure/1`,
+           the span `rl-curve/4..6`) is still declared by a module of this repository, as the
+           `schema` key of a record it builds or as the constant its protocol module binds.
   tasks    Every `tasks/<task>/task.yaml` keeps the public contract: the required task files, a
            digest-pinned public image, a pinned 40-character model revision, frozen asset
            manifests whose digests match `runtimes/`, public mount prefixes, a positive
@@ -27,7 +30,8 @@ Check groups:
            only group that reads every tracked file, whatever else refers to it.
 
 Arguments:
-  --only  Run a single check group (links, paths, tasks, configs, canary, language); default runs all.
+  --only  Run a single check group (links, paths, records, tasks, configs, canary, language);
+          default runs all.
 
 Problems are printed one per line as `<path>[:<line>]: <description>` and the exit code is 1 when
 any group reports a problem, so continuous integration and the contributor checklist can gate on it.
@@ -39,6 +43,7 @@ Example: python scripts/release/check_repo_health.py
 from __future__ import annotations
 
 import argparse
+import ast
 import fnmatch
 import hashlib
 import json
@@ -77,6 +82,18 @@ DOCUMENTED_PATH = re.compile(
     # a compound suffix such as '.json.gz' names neither, so it stays out of this group entirely.
     r"/[\w./-]+\.(?:jsonl|json|py|sh|ya?ml|md|tmpl|toml|cff))(?![\w-]|\.\w)"
 )
+BACKTICKED = re.compile(r"`([^`\n]+)`")
+# A versioned record or protocol name as the code spells one: lowercase words joined by dashes, then
+# the version the record carries. Every schema this repository stamps into a record, and every curve
+# protocol a gate replays, is named this way.
+RECORD_NAME = re.compile(r"[a-z][a-z0-9-]*/\d+")
+# The same name as a document quotes it, which may be the span a page writes where one protocol has
+# several versions: `rl-curve/4..6` states three of them.
+DOCUMENTED_RECORD = re.compile(r"([a-z][a-z0-9-]*)/(\d+)(?:\.\.(\d+))?")
+# The test suite declares nothing. A fixture goes on asserting a schema long after the code that
+# stamped it is gone, which is the rot the records group reports rather than a reason to accept a
+# documented name.
+NOT_DECLARING = "tests/"
 TASK_YAML = re.compile(r"tasks/([^/]+)/task\.yaml$")
 RUN_CONFIG = re.compile(r"configs/harbor-[\w.-]+\.ya?ml$")
 # CJK punctuation, ideographs, compatibility ideographs, and fullwidth forms. Latin-1 punctuation
@@ -367,6 +384,92 @@ def check_documented_paths(repo: Repo) -> list[str]:
             if not documented_path_exists(repo, candidate, task_ids):
                 line = text.count("\n", 0, match.start()) + 1
                 problems.append(f"{name}:{line}: documented path is not tracked by Git: {candidate}")
+    return problems
+
+
+def documented_records(token: str) -> tuple[str, ...]:
+    """Return the record names one quoted token of a document states, or none when it states none.
+
+    The whole token has to be the name. A page also quotes a sample line that begins with one - a
+    gate verdict read back out of a result file - and the record that line came from is already
+    named where the page introduces it, so reading a name out of the middle of a quoted line would
+    add nothing and would report whatever else such a line happens to contain.
+
+    A span is read version by version, in the order the versions run, so a page still listing a
+    retired version of a protocol is reported for that version alone and keeps the ones it has.
+    """
+    match = DOCUMENTED_RECORD.fullmatch(token)
+    if match is None:
+        return ()
+    name, first, last = match.group(1), int(match.group(2)), match.group(3)
+    if last is None:
+        return (f"{name}/{first}",)
+    low, high = sorted((first, int(last)))
+    return tuple(f"{name}/{version}" for version in range(low, high + 1))
+
+
+def declared_records(repo: Repo) -> tuple[set[str], list[str]]:
+    """Return every record name this repository's code declares, with the modules it cannot read.
+
+    A name is declared in one of two places: the `schema` key of a mapping a module builds, which is
+    the record as it reaches a trial, or a module-level constant of the module implementing a
+    protocol, which is what its driver stamps an identity from. A module that only compares a value
+    against a name is a reader of that protocol rather than its author, so what retires a name is
+    deleting the declaration - and accepting every literal instead would keep a retired protocol
+    documented for as long as one caller still listed it. The test suite declares nothing, for the
+    reason given at `NOT_DECLARING`.
+    """
+    declared: set[str] = set()
+    problems: list[str] = []
+    for name in sorted(repo.tracked):
+        if not name.endswith(".py") or name.startswith(NOT_DECLARING):
+            continue
+        text, unreadable = read_tracked_text(repo, name, "tracked module")
+        if unreadable:
+            problems.extend(unreadable)
+            continue
+        try:
+            tree = ast.parse(text)
+        except SyntaxError as exc:
+            problems.append(f"{name}:{exc.lineno or 0}: module does not parse, so the records it"
+                            f" declares cannot be read: {exc.msg}")
+            continue
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Dict):
+                declared.update(
+                    value.value for key, value in zip(node.keys, node.values)
+                    if isinstance(key, ast.Constant) and key.value == "schema"
+                    and isinstance(value, ast.Constant) and isinstance(value.value, str)
+                    and RECORD_NAME.fullmatch(value.value))
+        declared.update(
+            node.value.value for node in tree.body
+            if isinstance(node, (ast.Assign, ast.AnnAssign))
+            and isinstance(node.value, ast.Constant) and isinstance(node.value.value, str)
+            and RECORD_NAME.fullmatch(node.value.value))
+    return declared, problems
+
+
+def check_documented_records(repo: Repo) -> list[str]:
+    """Report versioned record and protocol names quoted in documentation that no module declares.
+
+    A guide names the record an operator is to open and the protocol a gate replays beside the
+    repository paths the `paths` group holds, and such a name rots the same way a renamed file does.
+    The difference is that nothing in the checkout is called `service-failure/1`, so neither the
+    link check nor the path check can see it: a bumped schema version leaves every sentence quoting
+    the old one describing a record no trial has carried since. Reading those names against the
+    declarations themselves is what turns that into a reported problem.
+    """
+    declared, problems = declared_records(repo)
+    for name in repo.markdown_files():
+        text, unreadable = read_tracked_text(repo, name, "tracked document")
+        if unreadable:
+            problems.extend(unreadable)
+            continue
+        for match in BACKTICKED.finditer(text):
+            line = text.count("\n", 0, match.start()) + 1
+            problems.extend(
+                f"{name}:{line}: documented record schema is declared by no module: {record}"
+                for record in documented_records(match.group(1)) if record not in declared)
     return problems
 
 
@@ -686,6 +789,7 @@ def check_language(repo: Repo, exemptions: dict[str, str] | None = None) -> list
 CHECKS = {
     "links": check_links,
     "paths": check_documented_paths,
+    "records": check_documented_records,
     "tasks": check_tasks,
     "configs": check_run_configs,
     "canary": check_canary,

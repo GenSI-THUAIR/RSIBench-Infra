@@ -31,9 +31,11 @@ python scripts/release/check_repo_health.py
 one topic, which fixtures are committed, and which cases skip when an optional dependency is absent.
 
 The health check is the fastest way to catch documentation and contract rot: it resolves every
-relative documentation link, anchor, and quoted repository path, and re-reads each task contract for
-pinned digests, public mount prefixes, a positive baseline denominator, and an intact contamination
-canary. See [docs/development.md](docs/development.md#repository-health-check) for the check groups.
+relative documentation link, anchor, and quoted repository path, holds every versioned record or
+protocol name documentation quotes to the module that declares it, and re-reads each task contract
+for pinned digests, public mount prefixes, a positive baseline denominator, and an intact
+contamination canary. See [docs/development.md](docs/development.md#repository-health-check) for the
+check groups.
 
 ## Task Contract Rules
 

@@ -1,4 +1,4 @@
-"""Offline checks for the repository health tool: markdown links, documented paths, task contracts."""
+"""Offline checks for the repository health tool: links, documented paths and records, task contracts."""
 from __future__ import annotations
 
 from copy import deepcopy
@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 
@@ -23,11 +24,13 @@ from scripts.release.check_repo_health import (
     anchor_slug,
     check_canary,
     check_documented_paths,
+    check_documented_records,
     check_language,
     check_links,
     check_run_configs,
     check_task,
     check_tasks,
+    documented_records,
     heading_anchors,
     main,
     non_english_exemption,
@@ -273,6 +276,115 @@ def test_check_documented_paths_reports_renamed_scripts_and_configs(tmp_path):
     assert len(problems) == 2
     assert all(problem.startswith("docs/running.md:1: documented path is not tracked") for problem in problems)
     assert "scripts/run/removed_runner.py" in problems[0] and "configs/harbor-gone.yaml" in problems[1]
+
+
+# --- Documented record and protocol names ------------------------------------------------------
+
+
+# A module that stamps a record and one that implements a protocol: the two ways a name is declared.
+WATCH_MODULE = """
+def record(rank, code):
+    return {"schema": "service-failure/1", "status": "INFRA_ERROR", "rank": rank, "rc": code}
+"""
+PROTOCOL_MODULE = """
+PROTOCOL = "train-curve/1"
+RESULT_SCHEMA = "train-curve-result/1"
+"""
+# A module that only compares a value against protocol names, which is how a reader of a protocol
+# refers to one. Nothing here declares a version, so none of these names survives the module that
+# does.
+READER_MODULE = """
+def selects(config):
+    return config["gate_policy"]["version"] in {"rl-curve/4", "rl-curve/5", "rl-curve/6"}
+"""
+
+
+def test_check_documented_records_accepts_a_record_and_a_protocol_the_code_declares(tmp_path):
+    repo = docs_repo(tmp_path, {
+        "docs/training.md": ("The watch records `service-failure/1` evidence beside the trial and\n"
+                             "the gate replays the `train-curve/1` protocol.\n"),
+        "verify/grading/service_liveness.py": WATCH_MODULE,
+        "verify/training/train_curve_protocol.py": PROTOCOL_MODULE,
+    })
+    assert check_documented_records(repo) == []
+
+
+def test_check_documented_records_reports_a_schema_version_no_module_declares(tmp_path):
+    """The rot this group exists for: a bumped version leaves every sentence quoting the old one."""
+    repo = docs_repo(tmp_path, {
+        "docs/training.md": ("Read what the verifier recorded.\n\n"
+                             "The watch records `service-failure/2` evidence beside the trial.\n"),
+        "verify/grading/service_liveness.py": WATCH_MODULE,
+    })
+    assert check_documented_records(repo) == [
+        "docs/training.md:3: documented record schema is declared by no module: service-failure/2"]
+
+
+def test_check_documented_records_reads_a_version_span_version_by_version(tmp_path):
+    """A page writing `rl-curve/4..6` states three names, and keeps the two the protocols declare."""
+    repo = docs_repo(tmp_path, {
+        "verify/README.md": "Curve protocols (`rl-curve/4..6`) are replayed by the gate.\n",
+        "verify/training/rl/rl_curve_protocol.py": 'PROTOCOL = "rl-curve/4"\n',
+        "verify/training/rl/rl_ppo_kl_curve_protocol.py": 'PROTOCOL = "rl-curve/6"\n',
+    })
+    assert check_documented_records(repo) == [
+        "verify/README.md:1: documented record schema is declared by no module: rl-curve/5"]
+
+
+def test_check_documented_records_reads_only_a_token_that_is_the_name(tmp_path):
+    """A sample line a page quotes is prose about a record, not a second reference to one."""
+    repo = docs_repo(tmp_path, {
+        "docs/sol-audit.md": ("The reason reads `train-curve/1 status=FAIL failures=1 -> fail`,\n"
+                              "and the job directory is `jobs/2026-01-01/`.\n"),
+    })
+    assert check_documented_records(repo) == []
+
+
+def test_check_documented_records_does_not_accept_a_name_only_a_fixture_spells(tmp_path):
+    repo = docs_repo(tmp_path, {
+        "verify/README.md": "The funnel writes a `verifier-infrastructure-error/1` receipt.\n",
+        "tests/test_grm_verifier_wiring.py": '_INFRA_RECEIPT = "verifier-infrastructure-error/1"\n',
+    })
+    assert check_documented_records(repo) == [
+        "verify/README.md:1: documented record schema is declared by no module:"
+        " verifier-infrastructure-error/1"]
+
+
+def test_check_documented_records_does_not_accept_a_name_a_module_only_reads(tmp_path):
+    """Deleting the module that declares a protocol is what retires it, caller lists or not."""
+    repo = docs_repo(tmp_path, {
+        "docs/training.md": "The preflight covers the frozen `rl-curve/5` assets.\n",
+        "verify/training/rl/rl_perf_driver.py": READER_MODULE,
+    })
+    assert check_documented_records(repo) == [
+        "docs/training.md:1: documented record schema is declared by no module: rl-curve/5"]
+
+
+def test_check_documented_records_reports_a_module_whose_declarations_cannot_be_read(tmp_path):
+    repo = docs_repo(tmp_path, {
+        "docs/training.md": "The gate replays the `train-curve/1` protocol.\n",
+        "verify/training/train_curve_protocol.py": 'PROTOCOL = "train-curve/1"\ndef broken(\n',
+    })
+    problems = check_documented_records(repo)
+    assert len(problems) == 2
+    assert problems[0].startswith(
+        "verify/training/train_curve_protocol.py:2: module does not parse, so the records it"
+        " declares cannot be read: ")
+    assert problems[1].endswith("declared by no module: train-curve/1")
+
+
+@pytest.mark.parametrize("token, records", [
+    ("service-failure/1", ("service-failure/1",)),
+    ("rl-curve/4..6", ("rl-curve/4", "rl-curve/5", "rl-curve/6")),
+    ("rl-curve/6..4", ("rl-curve/4", "rl-curve/5", "rl-curve/6")),
+    ("verify/grading/service_liveness.py", ()),
+    ("tasks/infer-demo-1b", ()),
+    ("rsibench-infra/rsibench-infra-lite", ()),
+    ("RL-CURVE/5", ()),
+    ("train-curve/1 status=FAIL", ()),
+])
+def test_documented_records_reads_the_names_a_token_states(token, records):
+    assert documented_records(token) == records
 
 
 # --- Task contract checks --------------------------------------------------------------------
@@ -818,6 +930,21 @@ def test_from_git_reports_index_modes_of_the_real_repository():
 @pytest.mark.parametrize("group", sorted(CHECKS))
 def test_repository_passes_every_health_check_group(group):
     assert run_checks(Repo.from_git(ROOT), group) == {group: []}
+
+
+def test_the_development_guide_tabulates_every_health_check_group():
+    """A group no guide names is a group nobody runs on purpose, in the order a run reports them."""
+    sections = (ROOT / "docs/development.md").read_text().split("## Repository health check", 1)
+    assert len(sections) == 2, "docs/development.md must keep a Repository health check section"
+    rows = [match.group(1) for line in sections[1].split("\n## ", 1)[0].splitlines()
+            if (match := re.match(r"\|\s*`(\w+)`\s*\|", line))]
+    assert rows == list(CHECKS)
+
+
+def test_the_help_text_names_every_health_check_group():
+    """The `--only` choices come from CHECKS itself, so only the prose beside them can go stale."""
+    groups = check_repo_health.__doc__.split("Check groups:", 1)[1].split("\nArguments:", 1)[0]
+    assert re.findall(r"^  (\w+) ", groups, re.MULTILINE) == list(CHECKS)
 
 
 def test_command_line_reports_a_clean_repository(capsys):

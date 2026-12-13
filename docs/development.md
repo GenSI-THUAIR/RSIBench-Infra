@@ -60,10 +60,20 @@ python scripts/release/check_repo_health.py --only links
 | --- | --- |
 | `links` | Every relative link in tracked `*.md` files resolves to a tracked file or directory, and every `#anchor` matches a heading of the linked document. |
 | `paths` | Every repository path quoted in documentation — runner scripts, configs, evaluators, task artifacts — is tracked, at the root or inside `tasks/<task>/`. |
+| `records` | Every versioned record or protocol name quoted in documentation — `service-failure/1`, or the span `rl-curve/4..6` — is still declared by a module of this repository, as the `schema` key of a record it builds or as the constant its protocol module binds. |
 | `tasks` | Every task keeps the public contract: compiled artifacts present, digest-pinned public image, 40-character model revision, manifest digests matching `runtimes/`, mounts under `/mnt/rsibench`, a positive baseline denominator, and an executable oracle solution that packs the layer artifact. |
 | `configs` | Every `configs/harbor-*.yaml` points at tracked task directories, tracked environment and verifier modules, and a relative jobs directory. |
 | `canary` | The contamination canary stays in `README.md`, `PROVENANCE.md`, the instruction template, and every compiled instruction. |
 | `language` | Every tracked text file keeps the English-only rule: no CJK or fullwidth characters outside the exemptions listed in the script, and no exemption that has stopped covering a file. |
+
+The `records` group covers the names that look like nothing in the checkout: no file is called
+`service-failure/1`, so neither the `links` nor the `paths` group can see a sentence that still
+quotes a schema version a trial stopped carrying. A name counts as declared where a module stamps it
+into a record, under the `schema` key, or where the module implementing a protocol binds it to a
+constant of its own — a module that merely compares a value against the name is a reader of that
+protocol, and the test suite declares nothing, so a fixture that goes on asserting a retired schema
+does not keep it documented. Bumping a version therefore reports every page quoting the old one,
+including a page writing a span of versions, which is read version by version.
 
 The `language` group enforces the English-only rule of [CONTRIBUTING.md](../CONTRIBUTING.md#task-contract-rules)
 without touching the published protocol. `NON_ENGLISH_EXEMPTIONS` in the script maps a path glob to the
