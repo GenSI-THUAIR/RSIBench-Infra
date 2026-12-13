@@ -86,6 +86,20 @@ def score_rewards(scoring: dict, reference: dict, summary: dict) -> dict:
     return add_sol_score(rewards, reference)
 
 
+def rollout_rewards(scoring: dict, reference: dict, summary: dict, *, solved: int = 1,
+                    n_tasks: int = 4, min_solved: int = 3) -> dict:
+    """Produce rollout rewards with the verifier's own scoring and SOL-normalization code."""
+    gate = scoring['gate']
+    verdict = {'solved': solved, 'n_tasks': n_tasks, 'perf': {
+        'output_throughput': summary['performance']['output_throughput'],
+        'requests_200': n_tasks, 'ttft_ms_p50': 80.0, 'ttft_ms_p99': 130.0, 'span_sec': 600.0}}
+    rewards = _build_rollout_rewards(
+        summary['gate'], verdict, float(scoring['performance_baseline']['output_throughput']),
+        float(gate['center']), float(gate['tolerance']), min_solved,
+        gate_comparison=gate.get('comparison', 'two_sided'))
+    return add_sol_score(rewards, reference)
+
+
 def harbor_result(tmp_path: Path, scoring: dict, rewards: dict, summary: object,
                   runtime: dict, task_id: str = LITE_TASK, *,
                   gate_result: object = DERIVED) -> Path:
@@ -151,6 +165,25 @@ def complete_score_run(tmp_path: Path, *, speedup: float = 1.5, hardware: str = 
     return scoring, reference, summary, rewards, runtime
 
 
+def snapshot_root(directory: Path, task_id: str, config: dict) -> Path:
+    """Write a one-task repository snapshot for `--root` to price against.
+
+    A reviewer audits against their own checkout, so a contract the published tasks do not
+    exhibit -- one that pins no GPU type, or a baseline that is not `higher_is_better` --
+    is written here rather than into the repository. The preset catalog is copied verbatim,
+    so whether a task publishes a SOL reference is decided the way it is in the checkout;
+    the evidence and baseline files the catalog cites are not copied, which is how a preset
+    that is published and cannot be read reaches the audit.
+    """
+    (directory / 'assets').mkdir(parents=True, exist_ok=True)
+    (directory / 'assets' / 'sol-presets.json').write_bytes(
+        (ROOT / 'assets' / 'sol-presets.json').read_bytes())
+    task_directory = directory / 'tasks' / task_id
+    task_directory.mkdir(parents=True, exist_ok=True)
+    (task_directory / 'task.yaml').write_text(json.dumps(config))
+    return directory
+
+
 def test_every_published_task_prices_against_its_own_repository_baseline():
     tasks = audit_sol.task_ids()
     assert len(tasks) == 15
@@ -184,6 +217,88 @@ def test_lite_tasks_price_against_the_calibrated_h200_denominator():
     h20_baseline = sol_reference(LITE_TASK, 'H20', root=ROOT)['baseline_throughput']
     assert h20_baseline != sol_reference(LITE_TASK, 'H200', root=ROOT)['baseline_throughput']
     assert 'task.yaml' in audit_sol.audit(LITE_TASK, h20_baseline)['baseline_origin']
+
+
+def test_prices_against_the_hardware_the_task_contract_names(tmp_path):
+    """Hardware selects the denominator, so an unstated one is refused, never guessed.
+
+    Compilation derives the model service allocation from `environment`; the verifier block
+    describes the trusted benchmark driver, which may be CPU-only. A contract that pins the
+    service hardware in the verifier block alone is still priced from it, and one that pins
+    it nowhere names the option a reviewer must supply.
+    """
+    config = load_yaml(ROOT / 'tasks' / H20_TASK / 'task.yaml')
+    baseline = contract_baseline(H20_TASK)
+    del config['environment']['gpu_types']
+    config['verifier']['environment'] = {'gpu_types': ['NVIDIA_H20']}
+    verifier_side = snapshot_root(tmp_path / 'verifier-side', H20_TASK, config)
+    record = audit_sol.audit(H20_TASK, baseline * 2, root=verifier_side)
+    assert record['hardware'] == 'H20' and record['speedup'] == pytest.approx(2.0)
+    assert failures(record) == []
+
+    config['verifier']['environment'] = {'gpu_types': []}
+    silent = snapshot_root(tmp_path / 'silent', H20_TASK, config)
+    with pytest.raises(ValueError, match='declares no GPU type; pass --hardware'):
+        audit_sol.audit(H20_TASK, baseline * 2, root=silent)
+    # The hardware a reviewer names is read in its Harbor spelling and prices the run.
+    priced = audit_sol.audit(H20_TASK, baseline * 2, hardware='NVIDIA_H20', root=silent)
+    assert priced['hardware'] == 'H20' and priced['speedup'] == pytest.approx(2.0)
+
+
+def test_rejects_a_contract_baseline_that_is_not_higher_is_better(tmp_path):
+    """Speedup is measured over baseline, which only scores an optimization when more is better."""
+    config = load_yaml(ROOT / 'tasks' / H20_TASK / 'task.yaml')
+    baseline = config['verifier']['scoring']['performance_baseline']
+    for direction in (False, None):
+        baseline['higher_is_better'] = direction
+        if direction is None:
+            del baseline['higher_is_better']
+        root = snapshot_root(tmp_path / f'direction-{direction}', H20_TASK, config)
+
+        record = audit_sol.audit(H20_TASK, contract_baseline(H20_TASK) * 2, root=root)
+        assert failures(record) == ['baseline_direction']
+        assert details(record)['baseline_direction'] == (
+            'task contract baseline is not higher_is_better')
+        # The measurement is still priced, so a reviewer sees what the contract claimed.
+        assert record['speedup'] == pytest.approx(2.0)
+
+
+def test_names_a_published_sol_reference_this_checkout_cannot_resolve(tmp_path):
+    """A preset that is published and does not resolve is an integrity failure, not an absence.
+
+    Both cases leave the SOL columns unavailable, so they are reported apart: hardware the
+    catalog publishes no preset for is a skip, while a preset whose evidence cannot be read
+    is a finding -- when a reviewer prices by hand, and again when a recorded result carries
+    the frozen reference it was normalized against.
+    """
+    scoring, reference, summary, rewards, runtime = complete_score_run(tmp_path, speedup=1.5)
+    config = load_yaml(ROOT / 'tasks' / LITE_TASK / 'task.yaml')
+    # The snapshot prices against the same calibrated denominator the result was scored on,
+    # so the reference itself is the only thing it cannot reproduce.
+    config['verifier']['scoring']['performance_baseline'] = scoring['performance_baseline']
+    root = snapshot_root(tmp_path / 'snapshot', LITE_TASK, config)
+
+    priced = audit_sol.audit(LITE_TASK, 1.0, hardware='H200', root=root)
+    assert priced['sol_reference_status'].startswith('SOL reference rejected: ')
+    assert failures(priced) == ['sol_reference_resolved']
+    assert details(priced)['sol_evidence_sha256'] == priced['sol_reference_status']
+    assert priced['sol_throughput_estimate'] is None and priced['sol_score'] is None
+
+    directory = harbor_result(tmp_path, scoring, rewards, summary, runtime)
+    [record] = audit_sol.collect_results(directory, root=root)
+    assert sorted(failures(record)) == ['sol_reference_identity', 'sol_reference_resolved']
+    assert details(record)['sol_reference_identity'] == (
+        f'result carries a frozen SOL reference but {record["sol_reference_status"]}')
+    # The measurement is still priced, and the recorded score still reproduces from the
+    # reference the result froze.
+    assert record['speedup'] == pytest.approx(1.5)
+    assert statuses(record)['sol_score_recomputed'] == audit_sol.OK
+
+    # Hardware the catalog publishes no preset for is not an integrity failure.
+    absent = audit_sol.audit(LITE_TASK, 1.0, hardware='A100', root=root)
+    assert absent['sol_reference_status'] == f'no published A100 SOL reference for {LITE_TASK}'
+    assert 'sol_reference_resolved' not in statuses(absent)
+    assert failures(absent) == []
 
 
 def test_correctness_gate_decides_reward_and_sol_score():
@@ -270,6 +385,31 @@ def test_rejects_a_frozen_sol_reference_that_differs_from_the_repository(tmp_pat
     stale = harbor_result(tmp_path / 'stale', scoring, rewards, summary, runtime)
     [record] = audit_sol.collect_results(stale, root=ROOT)
     assert 'sol_reference_sha256' in failures(record)
+
+
+def test_refuses_to_normalize_a_sol_estimate_that_does_not_exceed_the_denominator(tmp_path):
+    """Normalization is defined above the baseline only, so this may never fold into a score."""
+    scoring, reference, summary, rewards, runtime = complete_score_run(tmp_path, speedup=1.5)
+    # A denominator raised to the SOL estimate itself leaves the ratio at exactly one, the
+    # boundary normalization is undefined at.
+    estimate = float(reference['sol_throughput_estimate'])
+    scoring['performance_baseline'] = {**scoring['performance_baseline'],
+                                       'output_throughput': estimate}
+    directory = harbor_result(tmp_path, scoring, rewards, summary, runtime)
+
+    [record] = audit_sol.collect_results(directory, root=ROOT)
+    assert 'sol_ratio_above_baseline' in failures(record)
+    assert details(record)['sol_ratio_above_baseline'] == (
+        f'SOL estimate {estimate:.6f} does not exceed the denominator '
+        f"{estimate:.6f} {record['unit']}")
+    assert record['sol_baseline_ratio'] == pytest.approx(1.0)
+    # No score is computed at all, so the recorded one is reported as unreproducible rather
+    # than compared against a number the audit declined to derive.
+    assert record['sol_score'] is None
+    assert 'sol_score_recomputed' in failures(record)
+    assert details(record)['sol_score_recomputed'] == (
+        f"recomputed None vs recorded {rewards['sol_score']}")
+    assert audit_sol.main(['--result-dir', str(directory)]) == 1
 
 
 def test_rejects_a_recorded_gate_verdict_that_contradicts_the_threshold(tmp_path):
@@ -366,6 +506,24 @@ def test_prices_a_training_result_that_published_no_usable_gate_result(tmp_path)
     [record] = audit_sol.collect_results(broken, root=ROOT)
     assert sorted(failures(record)) == ['correctness_gate', 'gate_failure_count']
     assert 'not a JSON object' in details(record)['correctness_gate']
+
+
+def test_prices_a_training_receipt_that_recorded_no_failure_count(tmp_path):
+    """A count the receipt never published is named as absent, not reconciled against zero."""
+    directory = training_result(tmp_path, gate_result=curve_gate_result(drifted=True))
+    scored = json.loads((directory / 'reward.json').read_text())
+    assert scored['gate_failure_count'] == 1
+    (directory / 'reward.json').write_text(json.dumps(
+        {key: value for key, value in scored.items() if key != 'gate_failure_count'}))
+
+    [record] = audit_sol.collect_results(directory, root=ROOT)
+    assert statuses(record)['gate_failure_count'] == audit_sol.SKIPPED
+    assert details(record)['gate_failure_count'] == (
+        'gate result names 1 failure(s); none recorded')
+    # The verdict itself is still recomputed from the gate result the run published.
+    assert record['gate']['status'] == 'FAIL' and record['gate']['failure_count'] == 1
+    assert statuses(record)['correctness_gate'] == audit_sol.OK
+    assert record['reward'] == 0.0 and failures(record) == []
 
 
 def test_reports_a_curve_gate_by_its_status_and_failure_count(tmp_path):
@@ -653,16 +811,7 @@ def test_smoke_and_compliance_gated_runs_are_not_formal_scores(tmp_path):
 
 def test_rollout_gate_zeroes_the_recomputed_reward(tmp_path):
     scoring, reference, summary, _, runtime = complete_score_run(tmp_path, speedup=1.5)
-    baseline = float(scoring['performance_baseline']['output_throughput'])
-    throughput = summary['performance']['output_throughput']
-    verdict = {'solved': 1, 'n_tasks': 4, 'perf': {
-        'output_throughput': throughput, 'requests_200': 4, 'ttft_ms_p50': 80.0,
-        'ttft_ms_p99': 130.0, 'span_sec': 600.0}}
-    rewards = _build_rollout_rewards(
-        summary['gate'], verdict, baseline, float(scoring['gate']['center']),
-        float(scoring['gate']['tolerance']), 3,
-        gate_comparison=scoring['gate'].get('comparison', 'two_sided'))
-    rewards = add_sol_score(rewards, reference)
+    rewards = rollout_rewards(scoring, reference, summary, solved=1)
     assert rewards['reward'] == 0.0
 
     directory = harbor_result(tmp_path / 'rollout', scoring, rewards, summary, runtime)
@@ -675,6 +824,48 @@ def test_rollout_gate_zeroes_the_recomputed_reward(tmp_path):
     directory = harbor_result(tmp_path / 'claimed', scoring, claimed, summary, runtime)
     [record] = audit_sol.collect_results(directory, root=ROOT)
     assert 'rollout_gate' in failures(record)
+
+
+def test_prices_a_rollout_receipt_that_recorded_only_its_gate_verdict(tmp_path):
+    """The episode counts make the verdict reproducible; without them the recorded one prices.
+
+    Scoring records the solved count, the minimum, and the verdict together, so a receipt
+    carrying the verdict alone cannot be recomputed. It still decides the reward, the way a
+    recorded curve verdict does when no gate result was kept, and no rollout row is reported
+    because there is nothing the audit could hold that verdict to.
+    """
+    scoring, reference, summary, _, runtime = complete_score_run(tmp_path, speedup=1.5)
+    counts = {'rollout_solved', 'rollout_n_tasks', 'rollout_min_solved'}
+    for solved, expected in ((0, 0.0), (4, 1.5)):
+        rewards = rollout_rewards(scoring, reference, summary, solved=solved)
+        kept = {key: value for key, value in rewards.items() if key not in counts}
+        assert kept['rollout_gate_passed'] == int(bool(solved))
+        directory = harbor_result(tmp_path / f'solved-{solved}', scoring, kept, summary, runtime)
+
+        [record] = audit_sol.collect_results(directory, root=ROOT)
+        assert 'rollout_gate' not in statuses(record)
+        assert record['speedup'] == pytest.approx(1.5)
+        assert record['reward'] == pytest.approx(expected)
+        assert statuses(record)['reward_recomputed'] == audit_sol.OK
+        assert failures(record) == []
+
+
+def test_an_incomplete_request_set_is_not_a_formal_score(tmp_path):
+    """A measurement is comparable across submissions only when every request succeeded."""
+    scoring, reference, summary, _, runtime = complete_score_run(tmp_path, speedup=1.5)
+    degraded = benchmark_summary(summary['performance']['output_throughput'],
+                                 float(scoring['gate']['center']), success_rate=0.98)
+    rewards = score_rewards(scoring, reference, degraded)
+    directory = harbor_result(tmp_path, scoring, rewards, degraded, runtime)
+
+    [record] = audit_sol.collect_results(directory, root=ROOT)
+    assert failures(record) == ['formal_score_eligible']
+    assert details(record)['formal_score_eligible'] == 'request_success_rate=0.98'
+    # The speedup is still reported; only the score it would have earned is withheld.
+    assert record['speedup'] == pytest.approx(1.5)
+    assert record['performance_score'] == 0.0 and record['reward'] == 0.0
+    assert statuses(record)['performance_score_recomputed'] == audit_sol.OK
+    assert statuses(record)['reward_recomputed'] == audit_sol.OK
 
 
 def test_deployment_failure_scores_zero_without_a_measurement(tmp_path):
@@ -703,6 +894,19 @@ def test_resolves_the_task_from_a_harbor_trial_result_file(tmp_path):
     (directory.parent / 'result.json').write_text(json.dumps({'task_name': 'other/task'}))
     with pytest.raises(ValueError, match='cannot identify the task'):
         audit_sol.collect_results(tmp_path / 'job', root=ROOT)
+
+
+def test_audits_the_result_directory_a_recorded_file_names(tmp_path):
+    """A reviewer may point at one recorded document; the audit reads the directory holding it."""
+    scoring, reference, summary, rewards, runtime = complete_score_run(tmp_path, speedup=1.5)
+    directory = harbor_result(tmp_path, scoring, rewards, summary, runtime)
+
+    [record] = audit_sol.collect_results(directory / 'reward.json', root=ROOT)
+    assert record['source'] == str(directory)
+    assert record['speedup'] == pytest.approx(1.5) and failures(record) == []
+    # Any document inside the directory names the same result, not only the reward record.
+    assert audit_sol.collect_results(directory / 'verifier-config.json', root=ROOT) == [record]
+    assert audit_sol.main(['--result-dir', str(directory / 'reward.json')]) == 0
 
 
 def test_rejects_unusable_inputs(tmp_path):
@@ -741,6 +945,34 @@ def test_rejects_a_recorded_contract_that_declares_no_denominator_unit(tmp_path)
     contract.write_text(json.dumps(recorded))
     with pytest.raises(ValueError, match='declares no performance_baseline unit'):
         audit_sol.collect_results(directory, root=ROOT)
+
+
+def test_rejects_a_recorded_denominator_that_is_not_positive(tmp_path):
+    """Speedup divides by the frozen denominator, so one at or below zero cannot be audited."""
+    scoring, reference, summary, rewards, runtime = complete_score_run(tmp_path)
+    directory = harbor_result(tmp_path, scoring, rewards, summary, runtime)
+    contract = directory / 'verifier-config.json'
+    recorded = json.loads(contract.read_text())
+
+    for denominator in (0.0, -1.0):
+        recorded['performance_baseline']['output_throughput'] = denominator
+        contract.write_text(json.dumps(recorded))
+        with pytest.raises(ValueError, match='scored baseline must be positive'):
+            audit_sol.collect_results(directory, root=ROOT)
+
+
+def test_a_quantity_the_audit_did_not_derive_is_not_read_as_a_match():
+    """Absent is not zero: the comparison every recomputation is reported through says so.
+
+    The reachable site is `sol_score_recomputed`, which compares a score the audit declined
+    to derive against one the receipt published; an absent quantity on either side is a
+    disagreement, and two absent ones are the same quantity.
+    """
+    assert audit_sol._close(None, None) is True
+    assert audit_sol._close(None, 0.0) is False
+    assert audit_sol._close(0.0, None) is False
+    assert audit_sol._close(1.0, 1.0 + 1e-12) is True
+    assert audit_sol._close(1.0, 1.0001) is False
 
 
 def test_a_rejection_renders_as_the_one_line_a_reviewer_acts_on():
@@ -811,3 +1043,12 @@ def test_cli_requires_one_complete_input_mode(tmp_path):
         assert exit_info.value.code == 2
     assert audit_sol.main(['--task', LITE_TASK, '--hardware', 'H200',
                            '--throughput', '400', '--gate-accuracy', '0.75']) == 0
+
+
+def test_an_input_that_cannot_be_audited_keeps_its_own_exit_code(tmp_path, capsys):
+    """Exit code 1 means a result was audited and did fail, so an unreadable input is apart."""
+    absent = tmp_path / 'absent'
+    assert audit_sol.main(['--result-dir', str(absent)]) == 2
+    streams = capsys.readouterr()
+    assert streams.out == ''
+    assert streams.err == f'error: No such result path: {absent}\n'
