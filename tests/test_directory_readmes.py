@@ -32,10 +32,11 @@ EVIDENCE_ENTRY = re.compile(r'[\w-]+\.json(?:\.gz)?|models/[\w.-]+/config\.json'
                             r'|systems/[\w.-]+\.ya?ml')
 REPRICE_SCRIPT = re.compile(r'scripts/analysis/reprice_\w+\.py')
 # A helper a document names, spelled as the call it is: `tests/guide_tables.py:nesting()`,
-# `Guide.phase_nesting()`, `phases()`, or `role_pod_names()`. An argument makes the token something
-# else - a production call the prose explains, or a socket operation - so only an empty pair of
-# parentheses is read.
+# `Guide.phase_nesting()`, `phases()`, or `role_pod_names()`.
 CALL_REFERENCE = re.compile(r'(?:([\w./-]+\.py):)?((?:\w+\.)?\w+)\(\)')
+# The same, written with the parameters it takes: `start(force_build=False)`, `service_endpoint(port)`.
+# Whether such a token hands over a name or explains a call is settled by `argument_names()`.
+ARGUMENT_REFERENCE = re.compile(r'(?:([\w./-]+\.py):)?((?:\w+\.)?\w+)\(([^()]+)\)')
 # The module holding the readings both route guides are driven through, for a name quoted bare.
 SHARED_READER = 'tests/guide_tables.py'
 # A module a page quotes, which is how a page naming a helper bare states where to look for it.
@@ -86,24 +87,38 @@ def tracked_under(prefix: str) -> set[str]:
 
 
 @lru_cache(maxsize=None)
-def defined_names(module: str) -> frozenset[str]:
-    """Return what one module defines at its top level, a method as `Class.name`.
+def defined_parameters(module: str) -> dict[str, frozenset[str]]:
+    """Return what one module defines at its top level, a method as `Class.name`, with its parameters.
 
-    A missing module yields nothing rather than raising, so a guide pointing at a file that is gone
-    is reported beside the readings it names instead of ending the check with a traceback.
+    A class is mapped to no parameters: a page naming one is naming the type, not a call. A missing
+    module yields nothing rather than raising, so a guide pointing at a file that is gone is
+    reported beside the readings it names instead of ending the check with a traceback.
     """
     path = ROOT / module
     if not path.is_file():
-        return frozenset()
-    found = set()
+        return {}
+    found: dict[str, frozenset[str]] = {}
     for node in ast.parse(path.read_text()).body:
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            found.add(node.name)
+            found[node.name] = parameter_names(node)
         elif isinstance(node, ast.ClassDef):
-            found.add(node.name)
-            found.update(f'{node.name}.{child.name}' for child in node.body
-                         if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)))
-    return frozenset(found)
+            found[node.name] = frozenset()
+            found.update({f'{node.name}.{child.name}': parameter_names(child) for child in node.body
+                          if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef))})
+    return found
+
+
+def parameter_names(node: ast.FunctionDef | ast.AsyncFunctionDef) -> frozenset[str]:
+    """Return every parameter name a definition takes, however a caller is allowed to pass it."""
+    arguments = node.args
+    named = [*arguments.posonlyargs, *arguments.args, *arguments.kwonlyargs,
+             *(slot for slot in (arguments.vararg, arguments.kwarg) if slot is not None)]
+    return frozenset(slot.arg for slot in named)
+
+
+def defined_names(module: str) -> frozenset[str]:
+    """Return what one module defines at its top level, a method as `Class.name`."""
+    return frozenset(defined_parameters(module))
 
 
 def call_references(text: str) -> set[tuple[str | None, str]]:
@@ -129,9 +144,70 @@ def defines(module: str, name: str) -> bool:
                              and any(defined.endswith(f'.{name}') for defined in found))
 
 
+def argument_names(arguments: str) -> tuple[str, ...] | None:
+    """Return the parameters an argument list writes, or `None` where it writes something else.
+
+    A page points at a member of a surface by writing that member's own parameters - `port`,
+    `force_build=False` - so an argument list of keywords and bare names is read as a quote of a
+    definition, and every other shape is a call the prose is explaining rather than a name it hands
+    over: a value (`bind(0)`), an elision (`phase(...)`), a splat, or a formula that is not Python at
+    all. A value passed to a parameter the quote names is not read, since `force_build=False` and
+    `force_build=True` name the same parameter of the same definition.
+    """
+    try:
+        call = ast.parse(f'_({arguments})', mode='eval').body
+    except SyntaxError:
+        return None
+    if not isinstance(call, ast.Call):
+        return None
+    if any(not isinstance(argument, ast.Name) for argument in call.args):
+        return None
+    if any(keyword.arg is None for keyword in call.keywords):
+        return None
+    return (*(argument.id for argument in call.args),
+            *(keyword.arg for keyword in call.keywords))
+
+
+def argument_references(text: str) -> set[tuple[str | None, str, tuple[str, ...]]]:
+    """Return the quoted calls that write their parameters, as (module, name, parameters) triples.
+
+    The module is `None` where the quote names only the helper, as in `call_references()`, and code
+    fences are left out the same way.
+    """
+    found = set()
+    for token in BACKTICKED.findall(prose(text)):
+        match = ARGUMENT_REFERENCE.fullmatch(token)
+        if match and (written := argument_names(match.group(3))) is not None:
+            found.add((match.group(1), match.group(2), written))
+    return found
+
+
+def takes(module: str, name: str, arguments: tuple[str, ...]) -> bool:
+    """Return whether a module defines the name a quote states and the parameters it writes beside it.
+
+    Resolution follows `defines()`: a bare name is held to a method as well as to a top-level
+    definition, and a name stating a class is held to that class. Where a bare name resolves to
+    several definitions - a protocol stub beside its implementation - the quote is current if any
+    one of them takes the parameters, because the page is naming the surface and not the module.
+    """
+    table = defined_parameters(module)
+    resolved = [table[name]] if name in table else (
+        [] if '.' in name else [parameters for defined, parameters in table.items()
+                                if defined.endswith(f'.{name}')])
+    return any(set(arguments) <= parameters for parameters in resolved)
+
+
 def quoted_modules(text: str) -> set[str]:
     """Return the tracked modules a document quotes, the search space for a helper it names bare."""
     return {token for token in mentioned(text, PYTHON_MODULE) if tracked().has_file(token)}
+
+
+@lru_cache(maxsize=1)
+def documentation_pages() -> tuple[str, ...]:
+    """Return every tracked documentation page, the search space of a repository-wide reading."""
+    pages = tuple(sorted(name for name in tracked().tracked if name.endswith('.md')))
+    assert pages, 'the repository must track documentation pages'
+    return pages
 
 
 def task_directory_entries() -> set[str]:
@@ -311,10 +387,8 @@ def test_documents_name_helpers_the_modules_they_quote_still_define():
     define is current either way, a protocol stub beside an implementation being two definitions of
     one helper, so only a name none of them defines is reported.
     """
-    pages = sorted(name for name in tracked().tracked if name.endswith('.md'))
-    assert pages, 'the release scan must see tracked documentation pages'
     quoted, unresolved = 0, []
-    for page in pages:
+    for page in documentation_pages():
         text = tracked().read_text(page)
         modules = quoted_modules(text)
         references = sorted(call_references(text), key=lambda quote: (quote[0] or '', quote[1]))
@@ -328,9 +402,81 @@ def test_documents_name_helpers_the_modules_they_quote_still_define():
                             + '; '.join(unresolved))
 
 
+def test_documents_name_call_arguments_the_definitions_still_take():
+    """A page explaining a surface writes the parameters a member takes - `start(force_build=False)`
+    - and a renamed parameter rots there the same silent way a renamed helper does: the sentence
+    stays readable and no table states the name. Each parameter a quote writes is therefore held to
+    the definition the page resolves the name to, which holds the name itself along the way, a
+    parameter list being worth nothing once nothing of that name takes it.
+
+    Resolution is the one `test_documents_name_helpers_the_modules_they_quote_still_define` uses.
+    What separates a quote of a definition from a call the prose is explaining is the shape of the
+    argument list, read by `argument_names()`.
+    """
+    quoted, unresolved = 0, []
+    for page in documentation_pages():
+        text = tracked().read_text(page)
+        modules = sorted(quoted_modules(text))
+        references = sorted(argument_references(text),
+                            key=lambda quote: (quote[0] or '', quote[1], quote[2]))
+        for module, name, arguments in references:
+            quoted += 1
+            candidates = [module] if module else modules
+            written = f'{name}({", ".join(arguments)})'
+            if not any(takes(candidate, name, arguments) for candidate in candidates):
+                unresolved.append(f'{page}: `{written}` is taken by no definition the page names'
+                                  if module is None else
+                                  f'{page}: {module} defines no {written}')
+                continue
+            for index, argument in enumerate(arguments):
+                renamed = (*arguments[:index], f'{argument}_renamed', *arguments[index + 1:])
+                assert not any(takes(candidate, name, renamed) for candidate in candidates), (
+                    f'{page}: `{written}` stays current with `{argument}` renamed, so the reading '
+                    'is answering from the name alone')
+    assert quoted >= 3, ('the documentation must name surface members with the parameters they '
+                         f'take; the reading found {quoted}')
+    assert not unresolved, ('documents write parameters their definitions no longer take: '
+                            + '; '.join(unresolved))
+
+
+def test_argument_reference_reading_separates_a_quoted_member_from_a_call_the_prose_explains():
+    """Only an argument list written as parameter names hands a name over; a value, an elision, a
+    splat, and a formula are all a call a page is explaining, and a code fence is never read."""
+    text = ('The provider offers `start(force_build=False)`, `service_endpoint(port)` and\n'
+            '`stop(delete=True)`, grouped by `tests/guide_tables.py:phases(module)`. Prose explaining\n'
+            'a call writes `bind(0)`, `phase(...)`, `failures.append(...)`, `start(**options)` or\n'
+            '`mean(3600 / seconds_i + 1)`, and `role_pod_names()` is read without an argument.\n'
+            '\n```python\nhidden(port)\n```\n')
+    assert argument_references(text) == {(None, 'start', ('force_build',)),
+                                         (None, 'service_endpoint', ('port',)),
+                                         (None, 'stop', ('delete',)),
+                                         ('tests/guide_tables.py', 'phases', ('module',))}
+    assert argument_names('seconds, workers=4') == ('seconds', 'workers')
+    assert argument_names('3600 × 4 / seconds_i') is None
+    # A page writing the signature rather than a call of it - a keyword-only marker, an annotation -
+    # is not read. The direction is safe: such a quote goes unbound, it is never read as stale.
+    assert argument_names('*, force_build=False') is None
+    assert argument_names('port: int') is None
+
+
+def test_parameter_reading_holds_a_quoted_parameter_to_the_definition_the_quote_names():
+    """A quote is current when the name resolves and the definition takes every parameter beside it;
+    a parameter that was renamed, or a class the surface does not offer it on, is the staleness."""
+    platform = 'harbor_envs/abstract_mlplat/mlplatform_base.py'
+    assert takes(platform, 'start', ('force_build',))
+    assert takes(platform, 'MLPlatformEnvironment.start', ('force_build',))
+    assert takes(platform, 'service_endpoint', ('port',)) and takes(platform, 'stop', ('delete',))
+    assert not takes(platform, 'start', ('force_rebuild',))
+    assert not takes(platform, 'MLPlatformEnvironment.service_endpoint', ('force_build',))
+    assert not takes(platform, 'ExecResult.start', ('force_build',))
+    assert not takes('harbor_envs/abstract_mlplat/withdrawn_platform.py', 'start', ('force_build',))
+    assert takes(SHARED_READER, 'nesting', ('module', 'entry', 'enclosing'))
+
+
 def test_call_reference_reading_reads_a_quoted_call_and_nothing_beside_it():
     """The reading is narrow on purpose: a bare identifier cannot be told apart from a contract
-    field or a receipt key, and a call written with an argument is one the prose is explaining."""
+    field or a receipt key. A call written with an argument is left to `argument_references()`,
+    which holds the parameters beside the name as well, so this reading takes no position on it."""
     text = ('The provider surface is `role_pod_names()` and `service_endpoint(port)`, read by\n'
             '`tests/guide_tables.py:nesting()` and `Guide.phase_nesting()`, never by `exec` or\n'
             '`bind(0)`.\n\n```python\nhidden()\n```\n')

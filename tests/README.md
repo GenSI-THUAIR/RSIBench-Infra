@@ -319,10 +319,21 @@ import below except PyAV.
   guide quotes bare - because a name spelled that way is stated by no table and goes on reading as
   current long after the helper is gone. Where such a quote names no module, the modules the page
   quotes elsewhere are the search space, since those are what its reader has to look through; a
-  page-to-module table kept in a check would go stale the same silent way the sentence does. Only a
-  call written with an empty pair of parentheses is read either way, and a method is held to the
-  class a quote states where it states one: an argument makes the token a production call the prose
-  is explaining rather than a name it hands over.
+  page-to-module table kept in a check would go stale the same silent way the sentence does. A
+  method is held to the class a quote states where it states one.
+- A page that writes a member's parameters beside its name — the provider surface the training
+  guide hands over includes `harbor_envs/abstract_mlplat/mlplatform_base.py:start(force_build=False)`,
+  which that guide quotes bare — is held to those parameters too, by
+  `tests/test_directory_readmes.py:takes()` against the same resolved definition, since a renamed
+  parameter rots in a sentence exactly the way a renamed helper does.
+  What makes such a token a name handed over rather than a call the prose is explaining is the
+  shape of its argument list, read by `tests/test_directory_readmes.py:argument_names(arguments)`:
+  keywords and bare names are the member's own parameters, while a value (`bind(0)`), an elision
+  (`phase(...)`), a splat, a formula, and a signature written with a keyword-only marker or an
+  annotation are all left unread rather than reported, so a page explaining one call is never held
+  to a definition of it. The value a keyword carries is not read either — `force_build=False` and
+  `force_build=True` name the same parameter of the same definition, and which one a sentence
+  chooses is its own business.
 - A check that must keep a TCP port to itself either holds the socket for as long as it needs the
   port, or reserves one outside the window `/proc/sys/net/ipv4/ip_local_port_range` names. A port
   read back from a `bind(0)` that was then closed is not reserved: on a busy host the kernel hands
