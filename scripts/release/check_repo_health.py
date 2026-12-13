@@ -512,14 +512,22 @@ def check_documented_records(repo: Repo) -> list[str]:
 def module_field_names(tree: ast.Module) -> tuple[set[str], set[str], set[str]]:
     """Return the keys a module handles, the names it binds, and the module heads it imports.
 
-    A key is a name the module reaches a value by: a mapping subscript, an attribute, the first
-    argument of `get`/`pop`/`setdefault`, a key of a mapping it builds, a member of a literal
+    A key is a name the module reaches a value by: a mapping subscript, an attribute it reads, the
+    first argument of `get`/`pop`/`setdefault`, a key of a mapping it builds, a member of a literal
     collection - which is how a validator enumerates the keys a section accepts - or a key it spells
     into a record it writes as text rather than as a mapping. A bound name is a name the module
     assigns or takes as a parameter, which is how a section reaches the function that validates it:
     `sft_performance_contract.py` is handed the `summary` block and reads `warmup_step_count` out of
     it, and the section name appears nowhere else in the module.
+
+    An attribute in the `func` position of a call is the method a module calls, not a key it reaches,
+    so `failures.append(...)` answers for no field named `append`. Dropping those names is what keeps
+    the reading from answering for a path whose leaf is a method of anything; the key a
+    `get`/`pop`/`setdefault` call reads is its first argument, which the call branch below takes, so
+    the narrowing leaves that branch whole.
     """
+    called = {node.func for node in ast.walk(tree)
+              if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)}
     keys: set[str] = set()
     bound: set[str] = set()
     imported: set[str] = set()
@@ -528,7 +536,8 @@ def module_field_names(tree: ast.Module) -> tuple[set[str], set[str], set[str]]:
             if isinstance(node.slice, ast.Constant) and isinstance(node.slice.value, str):
                 keys.add(node.slice.value)
         elif isinstance(node, ast.Attribute):
-            keys.add(node.attr)
+            if node not in called:
+                keys.add(node.attr)
         elif isinstance(node, ast.Call):
             if (isinstance(node.func, ast.Attribute) and node.func.attr in KEY_CALLS and node.args
                     and isinstance(node.args[0], ast.Constant)

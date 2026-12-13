@@ -423,6 +423,13 @@ def settings(runtime):
         raise ValueError("runtime.training only accepts task_env/driver_env")
     return block
 """
+# A reader whose only mention of two names is the method it calls: the diagnostic it reaches is a
+# field of the trial, while `append` and `splitlines` are methods of whatever it holds.
+METHOD_MODULE = """
+def record(trial, failures):
+    failures.append(trial.verifier.diagnostics.splitlines()[0])
+    return failures
+"""
 # A probe that prints its record from a format string, so the keys of that record appear in no
 # Python mapping of the module that writes it.
 PROBE_MODULE = """
@@ -552,10 +559,49 @@ def reader_names() -> tuple[set[str], set[str]]:
     ("summary.timed_steps_sec", False),
     ("summary.trial", False),
     ("workload.warmup_steps", True),
+    ("summary.append", False),
+    ("summary.get", False),
 ])
 def test_field_read_requires_the_leaf_as_a_key_and_the_sections_as_names(path, answered):
-    """A bound name answers for a section but never for the key a path ends in."""
+    """A bound name answers for a section but never for the key a path ends in.
+
+    A method the module calls is no key either: the fixture spells both `failures.append` and
+    `summary.get`, so a path ending in one of those names is answered by nothing even though the
+    section above it is a parameter the module takes.
+    """
     assert field_read(path, *reader_names()) is answered
+
+
+def test_module_field_names_reads_an_attribute_under_a_method_but_not_the_method():
+    """The attribute below a call is still a key: only the name in the `func` position is dropped.
+
+    `trial.verifier.diagnostics.splitlines()` reaches a field of the trial through two attributes
+    and then calls a method of the string it ends at, so both sections and the leaf stay readable
+    while the method name answers for nothing.
+    """
+    keys, bound, _ = module_field_names(ast.parse(METHOD_MODULE))
+    assert {"verifier", "diagnostics"} <= keys
+    assert not {"splitlines", "append"} & keys
+    assert {"trial", "failures"} <= bound
+
+
+def test_module_field_names_still_reads_the_key_a_get_call_names():
+    """The narrowing drops `get` itself, not the key the call reads through it."""
+    keys, _, _ = module_field_names(ast.parse(CONTRACT_MODULE))
+    assert {"warmup_step_count", "warmup_steps"} <= keys
+    assert "get" not in keys
+
+
+def test_check_documented_fields_does_not_accept_a_field_named_after_a_called_method(tmp_path):
+    """A sentence whose leaf is a method of something is reported, not answered by every caller."""
+    repo = docs_repo(tmp_path, {
+        "docs/evaluation.md": ("The verdict carries `verifier.diagnostics`, trimmed by\n"
+                               "`verifier.splitlines` and collected into `summary.append`.\n"),
+        "verify/grading/grm_verifier.py": METHOD_MODULE,
+    })
+    assert check_documented_fields(repo) == [
+        "docs/evaluation.md:2: documented contract field is read by no module: verifier.splitlines",
+        "docs/evaluation.md:2: documented contract field is read by no module: summary.append"]
 
 
 @pytest.mark.parametrize("path", ["timeout_sec.verifier", "trial.override_timeout_sec"])
@@ -1273,6 +1319,31 @@ def test_the_real_documentation_quotes_contract_fields_this_group_reads():
         assert any(field_read(path, keys, bound) for keys, bound in readers), path
         renamed = f"{sections}.retired_{leaf}"
         assert not any(field_read(renamed, keys, bound) for keys, bound in readers), renamed
+
+
+def test_a_method_the_real_modules_call_is_read_as_a_field_by_none_of_them():
+    """The narrowing held against the checkout: a method name answers for no documented field.
+
+    Reading every attribute as a key would let any module that calls `append` answer for a sentence
+    quoting `verifier.append`, which is the way this group fails quietly: it would report nothing
+    while binding nothing. Each probe is first shown to really be called somewhere in the checkout,
+    so the assertion cannot pass by naming a method the code never spells, and the section above it
+    is a name the modules do reach, so the leaf is what the answer turns on.
+    """
+    repo = Repo.from_git(ROOT)
+    readers, _, problems = field_readers(repo)
+    assert problems == []
+    called = set()
+    for name in sorted(repo.tracked):
+        if name.endswith(".py") and not name.startswith("tests/"):
+            for node in ast.walk(ast.parse(repo.read_text(name))):
+                if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+                    called.add(node.func.attr)
+    assert {"append", "splitlines", "startswith"} <= called
+    assert any(field_read("verifier.timeout_sec", keys, bound) for keys, bound in readers)
+    for method in ("append", "splitlines", "startswith"):
+        path = f"verifier.{method}"
+        assert not any(field_read(path, keys, bound) for keys, bound in readers), path
 
 
 def test_the_real_documentation_quotes_module_constants_this_group_reads():
