@@ -48,14 +48,17 @@ import pytest
 from tests.guide_tables import (
     Guide,
     Note,
+    artifact_names,
     budget_figures,
     calls_to,
     command_entry_points,
     coverage,
     dispatched_names,
     imported_names,
+    names_artifact,
     nesting,
     opened_phases,
+    path_segments,
     phases,
     raised_texts,
     reachable_rejections,
@@ -1125,6 +1128,105 @@ def test_a_piece_the_sentence_marks_is_read_and_a_token_beside_it_is_not(tmp_pat
         ("probe failed:", "probe.py", "HARBOR_RAY_STATUS="),
         ("probe failed:", "probe.py", "Ray rank-"),
     ]
+
+
+def test_a_name_a_module_writes_is_read_as_the_segments_around_its_gaps(tmp_path):
+    """A run names an artifact partly in code and partly from the trial it is scoring, and assembles
+    the path a directory at a time, so the names are read segment by segment: a directory joined on
+    one line stands beside a file an f-string spells, and what the run fills in is a gap a guide may
+    write a placeholder or the concrete value into."""
+    module = written(tmp_path, """
+        def collect(self, rank, tag):
+            self.download(f"/workspace/deploy/rank-{rank}.log", self.verifier_dir / "phases")
+            return self.verifier_dir / "curve-assets" / f"{tag}-driver.log"
+    """)
+    names = artifact_names([module])
+
+    assert names.unwritten("/workspace/deploy/rank-<n>.log") == ()
+    assert names.unwritten("/workspace/deploy/rank-0.log") == ()
+    assert names.unwritten("<trial>/verifier/curve-assets/") == ("verifier",)
+    assert names.names("phases") and names.names("curve-assets")
+    assert not names.names("rank-<n>.rc"), "a module writing no such name must not answer for one"
+    assert not names.names("rank-<n>.log.gz"), "a name is the whole segment, not a prefix of one"
+
+
+def test_a_name_one_module_tags_and_another_completes_is_read_as_both_halves(tmp_path):
+    """A driver decides the tag its log is named after and the helper that ships the log appends the
+    extension, so a guide naming that file names a composition of two modules and reading only the
+    first would report a documented artifact as missing. What may be appended is an extension: text
+    a helper interpolates into a message would otherwise compose a name out of its own tail."""
+    module = written(tmp_path, """
+        def tail_log(logs_dir, tag):
+            return f"{logs_dir}/{tag}.log"
+
+        def driver(kind, branch):
+            return launch(tag=f"{kind}-{branch}-driver", note=f"{kind}-trial")
+    """)
+    names = artifact_names([module])
+
+    assert names.appended == frozenset({".log"})
+    assert names.unwritten("<trial>/<branch>/<kind>-<branch>-driver.log") == ()
+    assert not names.names("<kind>-<branch>-driver.rc"), \
+        "nothing here appends that extension, so the composed name is one no run writes"
+    assert not names.names("<kind>-trial-driver"), \
+        "only an extension may be appended; a name is otherwise the one a module spells"
+
+
+def test_a_segment_that_spells_no_name_of_its_own_answers_for_nothing(tmp_path):
+    """A text the module leaves entirely to the run names no file: were it read as a segment, its
+    separators alone would match whatever an operator was sent to read, and every documented name
+    would pass without a module writing any of it."""
+    module = written(tmp_path, """
+        def label(kind, branch, rank):
+            return f"{kind}-{branch}", f"{rank}", f"{kind}/{branch}"
+    """)
+    names = artifact_names([module])
+
+    assert names.written == frozenset()
+    assert names.unwritten("gate-result.json") == ("gate-result.json",)
+    assert names.unwritten("<trial>/verifier/") == ("verifier",)
+
+
+def test_only_a_value_the_run_fills_in_stands_in_the_gap_of_a_name(tmp_path):
+    """A gap holds a rank or an attempt, which a guide writes as a placeholder or as the number an
+    operator is holding. Letting any text stand there would let one gap-led name answer for every
+    file of a run: the name a driver is tagged with would match a receipt it never writes."""
+    module = written(tmp_path, """
+        def paths(rank):
+            return f"serve-rank-{rank}.tail.log"
+    """)
+    names = artifact_names([module])
+
+    assert names.names("serve-rank-<n>.tail.log") and names.names("serve-rank-0.tail.log")
+    assert not names.names("serve-rank-head.tail.log"), \
+        "a gap stands for a value the run fills in, not for a word a guide invents"
+    assert not names.names("serve-rank-<n>.log"), "the text around a gap is the module's own"
+    assert not names.names("serve-rank-") and not names.names(".tail.log"), \
+        "the text beside a gap is part of one name, not a name the module writes by itself"
+
+
+def test_a_fix_is_read_for_the_files_it_names_and_not_for_what_is_quoted_beside_them(tmp_path):
+    """A fix quotes fields, flags and messages next to the artifact it sends an operator to, and
+    each of those has a reading of its own, so what is read here is stated: a path inside the job or
+    the trial, a directory, or a file carrying an extension a run leaves behind. A path of the
+    repository is left out as well - it is in the checkout for anyone to open, and the repository's
+    own link check already holds it."""
+    guide = tmp_path / "guide.md"
+    guide.write_text(
+        "# Run\n\n## Troubleshooting\n\n| Message | Raised by | Cause and fix |\n"
+        "| --- | --- | --- |\n"
+        "| `gate replay failed` | `gate.py` | The replayed gate reports no `gate.kind`, so read "
+        "`<trial>/verifier/curve-assets/curve-preflight.log` and the `/logs/verifier` directory it "
+        "was written beside. The baseline itself is pinned in `assets/modal-images.json` |\n")
+
+    assert Guide(str(guide)).named_artifacts("Troubleshooting") == [
+        ("gate replay failed", "gate.py", "<trial>/verifier/curve-assets/curve-preflight.log"),
+        ("gate replay failed", "gate.py", "/logs/verifier"),
+    ]
+    assert path_segments("<trial>/verifier/curve-assets/curve-preflight.log") == (
+        "verifier", "curve-assets", "curve-preflight.log"), \
+        "a segment the run names after a trial or a branch is no claim a module could answer"
+    assert not names_artifact("step/hour"), "a rate is not a path, however it is written"
 
 
 def test_a_budget_is_read_for_the_figures_the_module_arrives_at_it_with(tmp_path):

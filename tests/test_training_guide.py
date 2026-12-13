@@ -35,7 +35,10 @@ branch builds is reported rather than credited with whichever rejection no longe
 What a row writes in its fix is held the same way, because the piece it quotes goes on matching
 whatever the rest of the text becomes: a row spelling the whole failure out there is held to the
 shape the statement builds, and one marking a piece of some other text to the module still writing
-that piece.
+that piece. Where a fix names the file to open instead, that name is held against what this route
+still writes - the verification tree together with the platform adapters that create a job's
+directories - so a driver log or a trial directory renamed in the code is reported rather than left
+documented, and nobody is sent to a file nothing produces.
 """
 from __future__ import annotations
 
@@ -59,6 +62,7 @@ from tests.guide_tables import (
     ROOT,
     Coverage,
     Guide,
+    artifact_names,
     budget_figures,
     calls_to,
     command_entry_points,
@@ -99,6 +103,13 @@ OTHER_ROUTE = "verify/inference/infer_verifier.py"
 # row by that call, and the verifier is only reachable from here, so this is where such a call
 # would have to be made from.
 ROUTE = tuple(sorted(str(path.relative_to(ROOT)) for path in (ROOT / "verify").rglob("*.py")))
+# Every module that can put a name in a run's own tree: the verification tree above, and the
+# platform adapters it drives, which create the job and trial directories a run's output is
+# collected into. An artifact a row quotes is resolved against these and against nothing else,
+# because a tool or a test fixture spelling the same name would otherwise answer for a file this
+# route never writes.
+WRITERS = ROUTE + tuple(
+    sorted(str(path.relative_to(ROOT)) for path in (ROOT / "harbor_envs").rglob("*.py")))
 # The host verifier's own factory for a failed remote command. Like the exception the delivery
 # helpers select from remote evidence, it fails a run only while the class it builds is one.
 EXEC_FAILURE = "_exec_failure"
@@ -982,6 +993,27 @@ def test_every_marked_piece_of_a_text_is_still_written_by_the_module_named():
         assert any(piece in text for text in string_literals(parsed(module))), (
             f"docs/training.md sends an operator reading {message!r} looking for {piece!r}, "
             f"but {module} no longer writes it"
+        )
+
+
+def test_every_artifact_a_fix_names_is_one_this_route_still_writes():
+    """A branch of this route leaves its evidence in several places - a driver log under the job's
+    own log directory, a preflight log beside the trial, the frozen dataset the job mounts - and a
+    fix ends by naming the one to open. That name is the part an operator has to be able to find,
+    so each is read against what the route still spells, segment by segment, with the branch, the
+    kind or the profile standing where the code interpolates it; a log a driver tags and a delivery
+    helper gives its extension to is read as the two halves its name really has."""
+    names = artifact_names(WRITERS)
+    read = [*GUIDE.named_artifacts("Troubleshooting"),
+            *GUIDE.named_artifacts("Performance contract failures")]
+    assert len(read) >= 12, \
+        "docs/training.md must keep naming the artifacts an operator triages a failed trial from"
+    for message, _, token in read:
+        unwritten = names.unwritten(token)
+        assert not unwritten, (
+            f"docs/training.md sends an operator reading {message!r} to {token!r}, but no module "
+            f"of this route writes {', '.join(unwritten)}; name the file the run really produces, "
+            "or drop the name rather than leaving one nothing writes"
         )
 
 

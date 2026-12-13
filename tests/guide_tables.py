@@ -51,6 +51,18 @@ in hand, but may not differ from it where the message is fixed. A sentence that 
 text instead - the prefix a line carries, the line itself - states only that the module builds that
 piece, and is held to exactly that.
 
+A row also tells an operator which file to open, and a name no run writes any more is worse than no
+name at all: someone reading it cannot tell an artifact the run never produced from one they failed
+to find. The files and directories a fix quotes are therefore held against the names the route still
+writes, read path segment by path segment off the literals and f-strings of the modules that can put
+a name in a run's tree. A segment is matched the way a message is matched against a shape, with the
+run's own values - a rank, a branch, a tag - standing in the gaps, so a guide writes a placeholder
+there and is held to the text around it. Two modules often name one file between them, because the
+delivery helpers append the extension to a tag a driver chose, so a name is also read as a stem one
+of them spells plus text another appends - an extension and nothing else, or the tail of a message
+would compose a name. Which modules may answer is passed in by the guide being held, since a name
+resolved against the whole repository would let a tool or a fixture stand in for the run.
+
 Coverage is read by specificity rather than by bare containment, because a row quotes only the
 fixed part of a message: a short quote also matches the longer message of a different rejection,
 which would let the row covering it stand in for a rejection that has no row of its own. It is
@@ -101,6 +113,27 @@ FIGURE = re.compile(r"(?<![\w.-])\d+(?![\w-])")
 # with one of these is read through its arguments, because the figures a guide explains a derivation
 # with are the ones written at the call site and not inside the builtin.
 COMBINING_CALLS = frozenset({"abs", "ceil", "float", "floor", "int", "max", "min", "round", "sum"})
+# The extensions a guide's artifact names carry: what a run leaves beside a trial or inside a job
+# for an operator to open. Stating them is what keeps this reading to artifacts, since a token with
+# any other extension names something that has a reading of its own - a module of the repository is
+# held by the column crediting it, a compiled contract by the build check.
+ARTIFACT_SUFFIX = (".json", ".jsonl", ".log", ".mp4", ".pid", ".rc", ".sh", ".tar.gz", ".txt")
+# What may stand where a module interpolates a value into a name: the placeholder a guide writes for
+# what only the run knows, or the concrete value an operator is holding, which for these names is a
+# number - a rank, an attempt. Letting anything stand there would let a name led by a gap match
+# whatever file an operator was sent to read, which is the one way this reading could pass vacuously.
+STANDS_IN = r"(?:<[^>]*>|\d+)"
+# A path segment that is nothing but a placeholder: the trial directory, the branch, the profile.
+# The run names it after something no module spells, so it carries no claim for this reading.
+PLACEHOLDER = re.compile(r"<[^>]*>")
+# What may be read as text one module appends to a name another chose: an extension chain. The
+# delivery helpers turn a driver's tag into `{tag}.log` and `{tag}.rc`, so a guide naming either
+# file names a composition of two modules; reading any text that follows a gap the same way would
+# compose a name out of the tail of a message instead.
+APPENDED_TEXT = re.compile(r"(?:\.\w+)+")
+# What makes a spelled piece a name rather than a separator. A segment spelling only punctuation
+# around a gap - `-`, `.` - would name whatever it was compared against.
+A_NAME = re.compile(r"\w")
 
 
 # The annotations a function uses to promise a container of failure texts to its caller.
@@ -547,6 +580,143 @@ def shapes(module: str) -> list[Shape]:
             part.value if isinstance(part, ast.Constant) and isinstance(part.value, str) else None
             for part in node.values)))
     return found
+
+
+def names_artifact(token: str) -> bool:
+    """Say whether one quoted token of a guide names a file or directory a run produces.
+
+    A fix quotes fields, flags, constants and messages beside the artifacts it sends an operator to,
+    so what is read as an artifact is stated rather than guessed: a path inside the job or the
+    trial, a directory, or a file carrying one of the extensions this reading covers. A token
+    naming a path of the repository itself is left out, because it is in the checkout for anyone to
+    open and the repository's own link check already holds it.
+    """
+    if not token or any(character.isspace() for character in token):
+        return False
+    if token.startswith("/"):
+        return True
+    if (ROOT / token).exists():
+        return False
+    return token.endswith("/") or token.endswith(ARTIFACT_SUFFIX)
+
+
+def path_segments(token: str) -> tuple[str, ...]:
+    """Return the segments of one documented path that a module has to have named.
+
+    A path is held segment by segment, because a run assembles one a directory at a time and a
+    guide writes the whole of it. A segment that is only a placeholder is dropped: it stands for a
+    directory the run names after a trial or a branch, which no module spells.
+    """
+    return tuple(segment for segment in token.split("/")
+                 if segment and not PLACEHOLDER.fullmatch(segment))
+
+
+@dataclass(frozen=True)
+class Segment:
+    """One path segment a module writes: the text it spells, with `None` where it interpolates.
+
+    An artifact is named partly by the module and partly by the run - the rank, the branch a trial
+    is scoring, the tag a driver was dispatched under - so a segment is read the way a message is
+    read as a shape. What a guide is held to is the text the module spells; what stands in a gap is
+    a value, which a guide may write as a placeholder or as the concrete one an operator will have.
+    """
+
+    pieces: tuple[str | None, ...]
+
+    def fixed(self) -> str:
+        """Return the text the module spells, which is what makes this segment a name at all."""
+        return "".join(piece for piece in self.pieces if piece is not None)
+
+    def names(self, segment: str) -> bool:
+        """Say whether one segment of a documented path is this one with a value in each gap."""
+        pattern = "".join(STANDS_IN if piece is None else re.escape(piece) for piece in self.pieces)
+        return re.fullmatch(pattern, segment) is not None
+
+
+def written_segments(module: str) -> set[Segment]:
+    """Return every path segment one module writes, read off its literals and its f-strings.
+
+    Which call writes a name is not what a row's reader needs: the claim a fix makes is that the
+    name is still one the run produces, so the whole module is read. Splitting on `/` is what lets
+    a path assembled one directory at a time be read beside one written whole, and a segment whose
+    spelled text carries no name at all is dropped for the reason given at `A_NAME`.
+
+    The text beside a gap is read only as part of the segment holding it, never on its own: the
+    chunk an f-string spells next to what the run fills in is not a name the module writes, and
+    reading it as one would let a documented `rank.log` be answered by code that only ever writes
+    `rank-{n}.log`.
+    """
+    found: set[Segment] = set()
+
+    def keep(pieces: list[str | None]) -> None:
+        segment = Segment(tuple(pieces))
+        if pieces and A_NAME.search(segment.fixed()):
+            found.add(segment)
+
+    tree = parsed(module)
+    interpolated = {id(part) for node in ast.walk(tree) if isinstance(node, ast.JoinedStr)
+                    for part in node.values}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            if id(node) in interpolated:
+                continue
+            for piece in node.value.split("/"):
+                keep([piece])
+        elif isinstance(node, ast.JoinedStr):
+            pieces: list[str | None] = []
+            for part in node.values:
+                if not (isinstance(part, ast.Constant) and isinstance(part.value, str)):
+                    pieces.append(None)
+                    continue
+                for index, chunk in enumerate(part.value.split("/")):
+                    if index:
+                        keep(pieces)
+                        pieces = []
+                    if chunk:
+                        pieces.append(chunk)
+            keep(pieces)
+    return found
+
+
+@dataclass(frozen=True)
+class ArtifactNames:
+    """The names a set of modules writes, and the text one of them appends to a name another chose.
+
+    A run names its artifacts in two steps often enough that reading only the first would report a
+    documented file as missing: a driver decides a tag, and the helper shipping its log appends the
+    extension. The composition is kept apart from the segments themselves, so that what it may add
+    is an extension and nothing more.
+    """
+
+    written: frozenset[Segment]
+    appended: frozenset[str]
+
+    def names(self, segment: str) -> bool:
+        """Say whether some module writes this segment, whole or as a stem another one extends."""
+        if any(found.names(segment) for found in self.written):
+            return True
+        return any(stem and stem != segment and any(found.names(stem) for found in self.written)
+                   for stem in (segment.removesuffix(suffix) for suffix in self.appended))
+
+    def unwritten(self, token: str) -> tuple[str, ...]:
+        """Return the segments of one documented path that no module of the set writes."""
+        return tuple(segment for segment in path_segments(token) if not self.names(segment))
+
+
+def artifact_names(modules: Iterable[str]) -> ArtifactNames:
+    """Read the file and directory names one set of modules can put in a run's tree.
+
+    The modules are passed in rather than collected here, because which code names a file of a run
+    is a fact about the route being documented: a name resolved against the whole repository would
+    let a tool or a fixture answer for a file the run never writes.
+    """
+    written = frozenset(segment for module in modules for segment in written_segments(module))
+    return ArtifactNames(written, frozenset(
+        segment.fixed() for segment in written
+        if segment.pieces[0] is None and len(segment.pieces) > 1
+        and all(piece is not None for piece in segment.pieces[1:])
+        and APPENDED_TEXT.fullmatch(segment.fixed())
+        and segment.fixed().endswith(ARTIFACT_SUFFIX)))
 
 
 @dataclass(frozen=True)
@@ -1313,3 +1483,16 @@ class Guide:
         return [(message, module, first or rest)
                 for message, module, cell in self.explained_rows(title)
                 for first, rest in MARKED_PIECE.findall(cell)]
+
+    def named_artifacts(self, title: str) -> list[tuple[str, str, str]]:
+        """Return every file and directory the fixes of one failure table send a reader to.
+
+        A fix is where an operator is told what to open, and the artifacts it quotes are the part
+        of that sentence someone has to be able to find: a name no module writes leaves them unable
+        to tell a file the run never produced from one they looked for in the wrong place. What
+        counts as such a name is decided by `names_artifact`, so the fields, flags and messages
+        quoted beside it carry no claim here - each of those has a reading of its own.
+        """
+        return [(message, module, token)
+                for message, module, cell in self.explained_rows(title)
+                for token in self.quotes(cell) if names_artifact(token)]

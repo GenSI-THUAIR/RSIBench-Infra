@@ -201,7 +201,8 @@ operator through `Patched Serve job failed to start controller:`, and the
 benchmark driver's through `Clean Benchmark job failed (rc=`; both are rows of
 [Troubleshooting](#troubleshooting) above. Messages from the launched engine
 itself are not here: those are the submission's own output, and they land in
-`serve-rank-<n>.log`.
+`serve-rank-0.log` on a single-node trial, or in one bounded
+`serve-rank-<n>.tail.log` per pod once the task serves on more than one.
 
 | Message | Raised by | Cause and fix |
 | --- | --- | --- |
@@ -212,7 +213,7 @@ itself are not here: those are the submission's own output, and they land in
 | `OCI layer applier reported layer_sha256 mismatch:` | `verify/delivery/serve_controller.py` | The applier read a different layer archive than the metadata pins |
 | `OCI layer diff_id mismatch: expected=` | `verify/delivery/serve_controller.py` | The applied layer's uncompressed digest is not the submitted one, so the extracted files are not the submitted files |
 | `Submission did not provide launch script:` | `verify/delivery/serve_controller.py` | The layer applied but carries no launch script at the declared path. The service is started only through that script |
-| `Service process failed to start:` | `verify/delivery/serve_controller.py` | The launch script was executed and the process was gone when the controller checked. The quoted record holds the rank and its evidence paths; the engine's own output is in `serve-rank-<n>.log` |
+| `Service process failed to start:` | `verify/delivery/serve_controller.py` | The launch script was executed and the process was gone when the controller checked. The quoted record holds the rank and its evidence paths; the engine's own output is collected beside the trial as `serve-rank-0.log`, or as `serve-rank-<n>.tail.log` for the rank the record names when the task serves on more than one pod |
 | `launch_env cannot override trusted dynamic port:` | `verify/delivery/serve_controller.py` | A task declared `HARBOR_SERVICE_PORT`, `HARBOR_DIST_PORT`, or `RAY_PORT` in `launch_env`. Those are allocated per trial; a static value would collide or point at another trial's service |
 | `HARBOR_SERVICE_PORT must be injected by head` | `verify/delivery/serve_controller.py` | A worker rank started without the port the head allocated. The neighbouring message rejects a missing `HARBOR_DIST_PORT` the same way, rather than guessing a port |
 | `Ray GCS did not become ready within 15 minutes:` | `verify/delivery/serve_controller.py` | The head's Ray GCS never accepted a connection, so no worker could join |

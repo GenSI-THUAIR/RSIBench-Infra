@@ -27,6 +27,12 @@ piece of some other text - the prefix a rank's tail arrives under - to the modul
 piece. Both are where a reworded message rots unseen, since the piece in the first column goes on
 matching whatever the rest of it becomes.
 
+A fix also says which file to open, so every artifact a row quotes is held against the names this
+route still writes: the modules of the verification tree, together with the platform adapters that
+create the directories a job's output is collected into. A name the run fills in - the rank, the
+driver's tag - is matched piece by piece around what the code interpolates, so a renamed receipt is
+reported rather than left documented, and an operator is never sent to a file nothing produces.
+
 One row is held against more than its own text. The note a silent process leaves cannot be
 explained by the log it did not write, so its row names what that process was handed instead: the
 receipts it sends an operator to are bound to the modules that write them, and the two processes it
@@ -57,6 +63,7 @@ from tests.guide_tables import (
     ROOT,
     Coverage,
     Guide,
+    artifact_names,
     budget_figures,
     calls_to,
     coverage,
@@ -98,6 +105,13 @@ OTHER_ROUTE = "verify/training/train_verifier.py"
 # row by that call, and the verifier is only reachable from here, so this is where such a call
 # would have to be made from.
 ROUTE = tuple(sorted(str(path.relative_to(ROOT)) for path in (ROOT / "verify").rglob("*.py")))
+# Every module that can put a name in a run's own tree: the verification tree above, and the
+# platform adapters it drives, which create the job and trial directories a run's output is
+# collected into. An artifact a row quotes is resolved against these and against nothing else,
+# because a tool or a test fixture spelling the same name would otherwise answer for a file this
+# route never writes.
+WRITERS = ROUTE + tuple(
+    sorted(str(path.relative_to(ROOT)) for path in (ROOT / "harbor_envs").rglob("*.py")))
 # The two host messages that quote a job-side failure, so the job table has a way to the operator.
 CARRIERS = ("Patched Serve job failed to start controller:", "Clean Benchmark job failed (rc=")
 LIVENESS = "verify/grading/service_liveness.py"
@@ -500,6 +514,26 @@ def test_every_marked_piece_of_a_text_is_still_written_by_the_module_named():
         assert any(piece in text for text in string_literals(parsed(module))), (
             f"docs/evaluation.md sends an operator reading {message!r} looking for {piece!r}, "
             f"but {module} no longer writes it"
+        )
+
+
+def test_every_artifact_a_fix_names_is_one_this_route_still_writes():
+    """Most fixes end by naming the file to open, and that name is the part an operator has to be
+    able to find: a receipt renamed in the code leaves the row sending someone to a file that is
+    never written, which reads exactly like an artifact the run failed to produce. Each name is
+    therefore read against what the route still spells, segment by segment, with the rank or the
+    tag standing where the code interpolates it - and a file a driver tags and a helper gives its
+    extension to is read as the two halves its name really has."""
+    names = artifact_names(WRITERS)
+    read = [*GUIDE.named_artifacts(HOST), *GUIDE.named_artifacts(JOB)]
+    assert len(read) >= 20, \
+        "docs/evaluation.md must keep naming the artifacts an operator triages a failed trial from"
+    for message, _, token in read:
+        unwritten = names.unwritten(token)
+        assert not unwritten, (
+            f"docs/evaluation.md sends an operator reading {message!r} to {token!r}, but no module "
+            f"of this route writes {', '.join(unwritten)}; name the file the run really produces, "
+            "or drop the name rather than leaving one nothing writes"
         )
 
 
