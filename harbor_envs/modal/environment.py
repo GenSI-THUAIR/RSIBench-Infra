@@ -152,8 +152,17 @@ class ModalEnvironment(MLPlatformEnvironment, HarborModalEnvironment):
             )
             result = await self.exec(cmd, cwd='/tmp', timeout_sec=120)
             if result.return_code:
+                # A staged path is named by nothing the task declared, so the verdict has to carry
+                # the pair it was populating; and a linker that fails without printing must still
+                # carry its exit code, or the message ends at the colon where its reason belongs.
+                # harbor_envs depends on nothing under verify/, so that last wording is mirrored
+                # from verify/delivery/patch_eval.py:exec_detail rather than imported.
+                staged = ', '.join(f'{stage} -> {mount}'
+                                   for mount, stage in self._linked_readonly_mounts)
+                detail = ((result.stderr or result.stdout or '').strip()
+                          or f'rc={result.return_code}, no output')
                 raise RuntimeError(
-                    f'Failed to link staged read-only data mounts: {result.stderr or result.stdout}'
+                    f'Failed to link staged read-only data mounts ({staged}): {detail}'
                 )
 
     async def terminal_state_reason(self):

@@ -1,16 +1,21 @@
 """Rejections and side paths of the Modal adapter, its network conventions, and the Lite launcher.
 
 Arguments: none. Example: PYTHONPATH=. .venv/bin/python3 -m pytest tests/test_modal_platform_branches.py -q
-Covers the branches the lifecycle suite does not reach: the read-only mount plan, the evaluation
-factory, the single execution target, trusted input preparation, the service network contract, the
-video calibration guards, and the configuration each launcher mode selects. Every platform call is
-replaced by a local double and the launcher never reaches its exec, so no cloud resource is used.
+Covers the branches the lifecycle suite does not reach: the read-only mount plan and the links that
+complete a staged one, the evaluation factory, the single execution target, trusted input
+preparation, the service network contract, the video calibration guards, and the configuration each
+launcher mode selects. Every platform call is replaced by a local double, the linker runs against a
+temporary tree, and the launcher never reaches its exec, so no cloud resource is used.
 """
 from __future__ import annotations
 
 import importlib.util
 import json
+import os
 from pathlib import Path
+import shlex
+import shutil
+import subprocess
 import sys
 import tempfile
 from types import SimpleNamespace
@@ -26,6 +31,7 @@ from harbor_envs.modal.network import (SERVICE_HOST_ENV, configure_job_network, 
                                        modal_network_env)
 from harbor_envs.modal.video_calibration import apply_video_calibration
 from scripts.run import run_modal_lite
+from verify.delivery.patch_eval import exec_detail
 
 HAS_MODAL = importlib.util.find_spec('modal') is not None
 if HAS_MODAL:
@@ -355,6 +361,131 @@ class ModalAdapterBranchTest(unittest.IsolatedAsyncioTestCase):
             '/logs/verifier/inputs.json', self.env.trial_paths.verifier_dir / 'inputs.json')
         self.assertEqual(self.env.exec.await_args.kwargs['env'],
                          {'MODAL_TOKEN_ID': 'value', 'MODAL_TOKEN_SECRET': 'value'})
+
+
+# --- Staged read-only data links -------------------------------------------------------------
+
+
+@unittest.skipUnless(HAS_MODAL, 'requires Modal extra')
+class StagedReadonlyLinkTest(unittest.IsolatedAsyncioTestCase):
+    """Run the linker the adapter sends into a started sandbox, against a local tree.
+
+    The plan above decides which data mount is staged; these links are what an agent then reads at
+    the path its contract declares, and they are written by a program this module builds as one
+    command string. Asserting on that string holds almost nothing - it reads the same whichever
+    direction the pairs are unpacked in and whichever entries are skipped - so every case here
+    executes the command the adapter built, with this interpreter standing in for the sandbox's
+    `python3`, and reads back the tree it left behind.
+    """
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(dir=ROOT / '.agents/workdir')
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.env = build_environment(self.root)
+        self.commands: list[str] = []
+
+    def stage(self, *names, mount='mnt/rsibench', staged='mnt/.staged-data'):
+        """Publish files *names* in a staged read-only directory, declared for the mount path."""
+        source = self.root / staged
+        source.mkdir(parents=True)
+        for name in names:
+            (source / name).write_text(f'{name} bytes\n')
+        destination = self.root / mount
+        self.env._linked_readonly_mounts = [(str(destination), str(source))]
+        return destination, source
+
+    async def link(self, result=None):
+        """Drive `_ensure_job`, running the linker locally unless a canned *result* replaces it."""
+        async def exec_locally(command, **kwargs):
+            self.commands.append(command)
+            if result is not None:
+                return result
+            argv = shlex.split(command)
+            self.assertEqual(argv[0], 'python3')
+            # The adapter runs the linker from a directory of the sandbox image, so it is driven
+            # from one here too: every path it touches has to come from the pairs it was handed.
+            finished = subprocess.run([sys.executable, *argv[1:]], cwd=kwargs['cwd'],
+                                      capture_output=True, text=True)
+            return SimpleNamespace(return_code=finished.returncode,
+                                   stdout=finished.stdout, stderr=finished.stderr)
+
+        self.env.exec = exec_locally
+        with patch('harbor.environments.modal.ModalEnvironment.start', new=AsyncMock()):
+            await self.env._ensure_job()
+
+    async def test_staged_entries_are_linked_beside_the_model_mount_mounted_under_them(self):
+        destination, source = self.stage('prompts.json', '.rsibench-ready.json', 'wan22-model')
+        (source / 'videos').mkdir()
+        (source / 'videos' / 'clip.mp4').write_bytes(b'media')
+        (destination / 'wan22-model').mkdir(parents=True)
+        (destination / 'wan22-model' / 'config.json').write_text('{}\n')
+        await self.link()
+        # Each link points from the declared path into the staged volume, never the other way.
+        self.assertEqual(os.readlink(destination / 'videos'), str(source / 'videos'))
+        self.assertEqual((destination / 'videos' / 'clip.mp4').read_bytes(), b'media')
+        self.assertEqual((destination / 'prompts.json').read_text(), 'prompts.json bytes\n')
+        # The readiness marker belongs to the asset volume, not to the data tree a task reads.
+        self.assertFalse((destination / '.rsibench-ready.json').exists())
+        self.assertFalse((destination / '.rsibench-ready.json').is_symlink())
+        # The model Volume Modal mounted under the declared path keeps its own contents, even
+        # though the staged volume carries an entry of that name for the linker to trip over.
+        self.assertFalse((destination / 'wan22-model').is_symlink())
+        self.assertEqual((destination / 'wan22-model' / 'config.json').read_text(), '{}\n')
+
+    async def test_a_declared_path_nothing_mounted_is_created_and_relinking_changes_nothing(self):
+        destination, source = self.stage('prompts.json')
+        self.assertFalse(destination.exists())
+        await self.link()
+        await self.link()
+        self.assertEqual(len(self.commands), 2)
+        self.assertEqual(sorted(entry.name for entry in destination.iterdir()), ['prompts.json'])
+        self.assertEqual(os.readlink(destination / 'prompts.json'), str(source / 'prompts.json'))
+
+    async def test_a_failed_link_pass_names_the_staged_pair_it_was_populating(self):
+        destination, source = self.stage('prompts.json')
+        shutil.rmtree(source)
+        with self.assertRaises(RuntimeError) as caught:
+            await self.link()
+        message = str(caught.exception)
+        self.assertIn(f'({source} -> {destination})', message)
+        self.assertIn('FileNotFoundError', message)
+        # The declared directory is created before the staged volume is read, so a failed pass
+        # leaves it empty rather than half-linked - and the raised verdict is what aborts the run.
+        self.assertEqual(list(destination.iterdir()), [])
+
+    async def test_a_silent_linker_is_still_named_by_its_exit_code(self):
+        destination, source = self.stage('prompts.json')
+        for stdout, stderr, code, expected in [
+                ('ignored\n', 'permission denied\n', 1, 'permission denied'),
+                ('read-only file system\n', '', 1, 'read-only file system'),
+                ('', '   \n', 137, 'rc=137, no output')]:
+            with self.subTest(expected=expected):
+                result = SimpleNamespace(return_code=code, stdout=stdout, stderr=stderr)
+                with self.assertRaises(RuntimeError) as caught:
+                    await self.link(result=result)
+                message = str(caught.exception)
+                self.assertIn(f'({source} -> {destination})', message)
+                self.assertIn(expected, message)
+                # harbor_envs imports nothing from verify/, so the wording of a failed exec is
+                # mirrored there; this holds the copy to the helper every verifier reads it through.
+                self.assertTrue(message.endswith(f': {exec_detail(result)}'), message)
+
+    async def test_nothing_is_executed_when_no_data_mount_had_to_be_staged(self):
+        self.env._linked_readonly_mounts = []
+        await self.link()
+        self.assertEqual(self.commands, [])
+
+    def test_the_environment_guide_names_the_staged_path_an_operator_will_meet(self):
+        """A staged path is in no contract: an operator meets it in a mount listing and in a failed
+        link pass, so the adapter guide is the only place to look it up. Holding that sentence to
+        the path the plan builds is what keeps a renamed stage from outliving its explanation."""
+        guide = (ROOT / 'harbor_envs' / 'README.md').read_text()
+        _, linked = _plan_agent_readonly_volumes(
+            [{'kind': 'model', 'mount': '/mnt/rsibench/model', 'volume': 'vol-model'},
+             {'kind': 'data', 'mount': '/mnt/rsibench', 'volume': 'vol-data'}])
+        staged_prefix = linked[0][1].rsplit('-', 1)[0] + '-'
+        self.assertIn(staged_prefix, guide)
 
 
 if __name__ == '__main__':

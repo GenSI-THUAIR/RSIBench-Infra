@@ -12,6 +12,19 @@ to the Harbor CLI as the same import path, because a bare type clears `import_pa
 the run to the upstream provider without the read-only Volumes or the service network convention.
 See [Environment selection](../configs/README.md#environment-selection).
 
+`harbor_envs/modal/environment.py` also decides where an Agent sandbox mounts the read-only
+Volumes a task declares, because Modal refuses to mount one Volume inside another: a task whose
+evaluation data is declared at an ancestor of a model mount cannot have both mounted where its
+contract names them. `_plan_agent_readonly_volumes()` keeps every model mount at its exact path
+and mounts such a data volume at a sibling path instead (`/mnt/.rsibench-readonly-data-<n>`,
+read-only like the rest); `_ensure_job()` then links each staged entry into the declared directory
+once the sandbox is up, leaving out the readiness marker each asset volume carries and any name the
+model mount already provides, so an agent reads the data at the path its contract declares and the
+model weights stay where they were mounted. A data mount that collides with a model mount any
+other way is rejected while the plan is built, before a sandbox exists; a link pass that fails is
+reported with the staged pair it was populating, because that path is named by nothing the task
+declared.
+
 `modal/sandbox_bootstrap.py` runs during each task image build, before any task file is injected: it
 gives an engine source tree that carries no history of its own a fixed-identity commit so two builds
 of the same sources freeze the same tree, records the clean work tree through a scratch index so the
