@@ -75,6 +75,12 @@ where the run puts it - absolute, or spelling a segment only the run can fill in
 standing alone under the name its receipt carries. A relative path of two segments or more names a
 tree the guide is describing rather than a place in a run, and a directory of the repository stays
 out as it does everywhere else, including where a guide writes a placeholder for the task inside it.
+A name standing alone is a run's only while the checkout publishes no file of that name: a page
+quoting the `launch.sh` a task ships with no path around it is naming a file the repository itself
+publishes, and asking a route for a writer of it would report a sentence that is right. The index
+is consulted by name alone, so a record the harness leaves whose name a file of the tree happens to
+share is left unread as well - under-reporting a name rather than reporting a correct sentence,
+which is the direction every reading here is written to fail in.
 
 Coverage is read by specificity rather than by bare containment, because a row quotes only the
 fixed part of a message: a short quote also matches the longer message of a different rejection,
@@ -95,8 +101,11 @@ from __future__ import annotations
 import ast
 from collections.abc import Iterable
 from dataclasses import dataclass
-from pathlib import Path
+from functools import lru_cache
+from pathlib import Path, PurePosixPath
 import re
+
+from scripts.release.check_repo_health import Repo
 
 ROOT = Path(__file__).resolve().parents[1]
 BACKTICKED = re.compile(r"`([^`]+)`")
@@ -621,6 +630,26 @@ def names_artifact(token: str) -> bool:
     return token.endswith("/") or token.endswith(ARTIFACT_SUFFIX)
 
 
+@lru_cache(maxsize=1)
+def published_file_names() -> frozenset[str]:
+    """Return the name under which the checkout publishes each of its files, however deep it sits.
+
+    A page quotes a file of the tree with no path around it as readily as it quotes one a run
+    leaves - the `launch.sh` a task ships, the receipt an evidence directory freezes - and the two
+    read alike, so the index is consulted for the name itself. Reading the index rather than the
+    worktree is what keeps a compiled contract on the artifact side: `verifier-config.json` and the
+    rest of what the compiler writes stay untracked by design, and a page naming one is naming what
+    a build or a run put there.
+
+    Only the name is matched, not where the file sits, so a name the harness leaves beside a trial
+    is unread too wherever some asset of the tree carries it - `config.json` names both the record
+    a Harbor job is started from and the model configuration each SOL evidence directory freezes.
+    Such a sentence is then held by nothing, as it was before this reading existed; the alternative
+    is reporting the pages that correctly name a file this repository ships.
+    """
+    return frozenset(PurePosixPath(name).name for name in Repo.from_git(ROOT).tracked)
+
+
 def names_run_artifact(token: str) -> bool:
     """Say whether one quoted token of a guide's sentence names a file or directory a run leaves.
 
@@ -630,9 +659,11 @@ def names_run_artifact(token: str) -> bool:
     kind this reading covers, or a directory, named where the run puts it. What places a name in a
     run's tree is the token itself: an absolute path, a segment only the run can fill in, or, for a
     file, standing alone, since a file named with no path around it is named by the name its receipt
-    carries. A relative path of two segments or more names a tree the guide is describing - a task,
-    the payloads a bundle ships - and a directory of the repository is left out as `names_artifact`
-    leaves one out, including where the guide writes a placeholder for the task inside it.
+    carries - unless the checkout publishes a file of that name, which a page quotes the same way
+    and which no route has any reason to write, as `published_file_names` explains. A relative path
+    of two segments or more names a tree the guide is describing - a task, the payloads a bundle
+    ships - and a directory of the repository is left out as `names_artifact` leaves one out,
+    including where the guide writes a placeholder for the task inside it.
     """
     if not names_artifact(token) or not token.endswith(("/", *ARTIFACT_SUFFIX)):
         return False
@@ -640,7 +671,9 @@ def names_run_artifact(token: str) -> bool:
     if not segments or (ROOT / segments[0]).is_dir():
         return False
     placed = token.startswith("/") or any(PLACEHOLDER.fullmatch(part) for part in segments)
-    return placed if token.endswith("/") else placed or len(segments) == 1
+    if token.endswith("/"):
+        return placed
+    return placed or (len(segments) == 1 and segments[0] not in published_file_names())
 
 
 def path_segments(token: str) -> tuple[str, ...]:

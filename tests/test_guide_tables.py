@@ -43,14 +43,16 @@ drop a text, and a message assembled around a measurement stays coverable by one
 """
 from __future__ import annotations
 
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from textwrap import dedent
 
 import pytest
 
+from scripts.release.check_repo_health import Repo
 from tests.guide_tables import (
     Guide,
     Note,
+    ROOT,
     artifact_names,
     budget_figures,
     calls_to,
@@ -64,6 +66,7 @@ from tests.guide_tables import (
     opened_phases,
     path_segments,
     phases,
+    published_file_names,
     raised_texts,
     reachable_rejections,
     receipt,
@@ -1283,6 +1286,41 @@ def test_a_sentence_is_read_for_the_artifacts_it_places_in_a_run_tree(tmp_path):
         "a relative path of two segments is a tree the guide describes, not a place in a run"
     assert not names_run_artifact("tasks/<task>/runtimes/"), \
         "a directory of the repository stays out even with a placeholder for the task inside it"
+
+
+def test_a_file_the_checkout_publishes_is_not_read_as_one_a_run_leaves(tmp_path):
+    """A page quotes a file this repository ships with no path around it exactly as it quotes a
+    receipt - the launcher a task ships, the evidence an audit freezes - so the allowance that
+    reads a name standing alone is cut back by the index: asking a route for a writer of a file the
+    checkout publishes would report a sentence that is right. What stays read is the name nothing
+    in the tree is filed under, which is what a receipt of a run is, the contracts the compiler
+    generates among them, since those stay untracked by design.
+
+    The index is matched by name alone, so the cut-back also reaches a record the harness leaves
+    whose name some asset of the tree carries: `config.json` names both what a job was started
+    from and the model configuration each evidence directory freezes, and a sentence quoting the
+    first is then held by nothing. That is the side this reading fails on deliberately - it is
+    where the name was before any of this was read - and it is why the one name a page may credit
+    to the harness is held by `tests/test_prose_artifacts.py` instead."""
+    guide = tmp_path / "guide.md"
+    guide.write_text(
+        "# Review\n\n## What to attach\n\n"
+        "Attach the job directory whole: the `config.json` it was started from, its `result.json`,\n"
+        "the per-trial `lock.json`, and the `launch.sh` the task ships.\n")
+
+    assert Guide(str(guide)).prose_artifacts() == ("result.json", "lock.json")
+    assert {"config.json", "launch.sh"} <= published_file_names(), \
+        "this reading is only cut back where the checkout really publishes a file of that name"
+    assert not names_run_artifact("config.json") and names_artifact("config.json"), \
+        "a name the checkout publishes is a file of the tree, whatever a fix may quote it for"
+    assert names_run_artifact("result.json"), \
+        "a name nothing in the tree is filed under is still read as the receipt it names"
+    assert "verifier-config.json" not in published_file_names() \
+        and names_run_artifact("verifier-config.json"), \
+        "a contract the compiler generates is untracked, so a page naming one names what a build left"
+    assert [name for name in Repo.from_git(ROOT).tracked
+            if PurePosixPath(name).name == "config.json"], \
+        "the cut-back on `config.json` rests on the asset of the tree that happens to carry the name"
 
 
 def test_a_name_a_guide_only_quotes_is_not_read_as_one_its_sentences_give(tmp_path):
