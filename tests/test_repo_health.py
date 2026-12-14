@@ -60,7 +60,16 @@ from scripts.release.check_repo_health import (
     version_satisfies,
     workflow_triggers,
 )
-from tests.guide_tables import exercised, groups, reports, unregistered
+from tests.guide_tables import (
+    driven,
+    exercised,
+    groups,
+    named_cases,
+    rejections,
+    reports,
+    stem,
+    unregistered,
+)
 
 ROOT = Path(__file__).resolve().parents[1]
 TOOL = "scripts/release/check_repo_health.py"
@@ -1853,13 +1862,17 @@ def git(root: Path, *args: str, stdin: str | None = None) -> None:
 
 
 def test_from_git_refuses_a_directory_that_is_not_a_checkout(tmp_path):
-    with pytest.raises(ValueError, match="not a Git checkout"):
+    # The sentence is pinned up to the bracket git's own last line arrives in, which is the one part
+    # of the refusal this repository does not write and no version of git owes a fixed wording for.
+    with pytest.raises(ValueError, match=re.escape(
+            "not a Git checkout; the health check reads the index (")):
         Repo.from_git(tmp_path)
 
 
 def test_from_git_refuses_a_checkout_with_an_empty_index(tmp_path):
     git(tmp_path, "init", "-q", "-b", "main")
-    with pytest.raises(ValueError, match="No Git-tracked files found"):
+    with pytest.raises(ValueError, match=re.escape(
+            "No Git-tracked files found; run the health check inside a checkout")):
         Repo.from_git(tmp_path)
 
 
@@ -1872,8 +1885,30 @@ def test_from_git_refuses_an_unmerged_index(tmp_path):
     stages = "".join(f"{mode} {blob} {stage}\tsolve.sh\n"
                      for stage, mode in enumerate(("100644", "100644", "100755"), start=1))
     git(tmp_path, "update-index", "--index-info", stdin=stages)
-    with pytest.raises(ValueError, match="solve.sh: unmerged index entry"):
+    with pytest.raises(ValueError, match=re.escape(
+            "solve.sh: unmerged index entry; resolve the merge before checking")):
         Repo.from_git(tmp_path)
+
+
+def test_every_refusal_of_the_health_check_is_driven_by_a_named_case():
+    """The groups report what a checkout gets wrong; these refusals turn the checkout itself down.
+
+    A tree whose index cannot be judged as published has no health to report - every group reads its
+    paths and modes out of that index - so the input layer raises where a group would file a problem,
+    and the command line prints the sentence and exits 2 rather than counting it among the findings.
+    The reading by group accounts for none of these, which is how a refusal added beside them ships
+    driven by nothing: the case that runs the whole tool over this checkout stays green, because a
+    readable checkout never reaches one. The entry point spells no sentence of its own - it raises
+    the status `main` returns - so it is a refusal no case could name and no reading owes one.
+    """
+    found = driven(rejections(TOOL), named_cases(SUITE))
+
+    assert found.read, f"{TOOL} must build the refusals this suite drives"
+    assert [stem(built) for built in found.undriven()] == []
+    # A refusal of the input layer is met by whoever ran the tool in the wrong tree, so the case for
+    # it has to carry a name they, or whoever rewords it next, can cite.
+    assert [stem(built) for built in found.positional()] == []
+    assert found.unspecific() == {}
 
 
 def test_command_line_reports_each_problem_of_a_failing_group(tmp_path, monkeypatch, capsys):
