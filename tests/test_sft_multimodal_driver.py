@@ -40,7 +40,7 @@ from types import ModuleType, SimpleNamespace
 import pytest
 
 from verify.resources import payload_dir
-from verify.training.sft.sft_performance_contract import validate_sft_performance_manifest
+from verify.training.sft.sft_performance_contract import IMAGE_FIELDS, validate_sft_performance_manifest
 
 sys.path.insert(0, str(payload_dir()))
 
@@ -453,6 +453,25 @@ def test_host_contract_rejects_tampered_image_counts(sdk, tmp_path, key, offset)
 
     failures = validate_sft_performance_manifest(summary, config, PATCH)
     assert len(failures) == 1 and failures[0].startswith(f"execution_manifest.{key}:"), failures
+
+
+@pytest.mark.parametrize("key", list(IMAGE_FIELDS))
+def test_a_processor_rendered_dataset_that_freezes_no_image_count_is_named(sdk, tmp_path, key):
+    """These two counts are required of a dataset that selects this renderer and of no other.
+
+    A text-rendered contract declares neither - the shipping SFT task is one, and the comparison
+    accepts it - so they cannot be asked of every contract, and nothing the branch itself does
+    reads them: the driver measures the images it rendered and publishes its own counts. The frozen
+    total is what those are measured against, so a processor-rendered dataset that freezes neither
+    reached this comparison as a bare key error, raised in the host process once the branch had
+    already run, naming no document and no section.
+    """
+    config = freeze_dataset(shipping_config(tmp_path))
+    summary = run_driver(tmp_path, config)
+    config["dataset"].pop(key)
+
+    assert validate_sft_performance_manifest(summary, config, PATCH) == [
+        f"profile config dataset is missing the fields this comparison reads: [{key!r}]"]
 
 
 @pytest.mark.parametrize("key", ["image_count", "image_token_count"])

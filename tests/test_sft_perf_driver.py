@@ -21,13 +21,19 @@ from types import ModuleType, SimpleNamespace
 import pytest
 
 from verify.resources import payload_dir
-from verify.training.sft.sft_performance_contract import validate_sft_performance_manifest
+from verify.training.sft.sft_performance_contract import (
+    CONFIG_FIELDS,
+    DATASET_FIELDS,
+    WORKLOAD_FIELDS,
+    validate_sft_performance_manifest,
+)
 
 sys.path.insert(0, str(payload_dir()))
 
 import sft_perf_driver
 from sft_train_driver import HFChatRenderer, SFTDriver, scheduled_adam_params, sha256_file
 
+from test_sft_driver_inputs import section_fields
 from test_sft_multimodal import SDK
 from test_sft_train_driver import ADAM, FakeTrainingClient, fake_modules, messages
 
@@ -40,6 +46,7 @@ RECORD_COUNT = BATCH_SIZE * VALIDATION_STEPS
 ENDPOINT = "http://[::1]:8000"
 PATCH = "layer-sha256"
 FINGERPRINT = "candidate-config-fingerprint"
+HOST_CONTRACT = "verify/training/sft/sft_performance_contract.py"
 
 SYSTEM_TOKENS = [1, 2]
 ROLE_HEADER = {"system": 12, "user": 10, "assistant": 11}
@@ -305,6 +312,56 @@ def test_host_contract_rejects_tampered_step_timing(sdk, tmp_path, overrides, er
 ])
 def test_host_contract_refuses_a_summary_or_profile_it_cannot_read(summary, profile, error):
     assert validate_sft_performance_manifest(summary, profile, PATCH) == [error]
+
+
+@pytest.mark.parametrize("section,field", [
+    (None, "model_path"),
+    (None, "model_config_sha256"),
+    ("dataset", "datum_sha256"),
+    ("dataset", "input_token_count"),
+    ("dataset", "supervised_token_count"),
+    ("workload", "timed_steps"),
+    ("workload", "precision"),
+    ("workload", "adam"),
+], ids=["model-path", "model-config-digest", "datum-digest", "frozen-input-tokens",
+        "frozen-supervised-tokens", "timed-steps", "precision", "adam"])
+def test_a_profile_section_that_owes_this_comparison_a_field_is_named(sdk, tmp_path, section, field):
+    """This comparison runs in the host process, once the branch it is scoring has already run.
+
+    The trusted driver refuses a contract that owes its own route a field before the first step, so
+    most of these are reached here only by a contract whose performance driver is some other
+    module - but the two frozen token counts are read by nothing else at all, and a contract
+    declaring neither is one every route of the branch accepts. Read as a bare key error, such a
+    contract ends the trial from inside the verifier, after a whole timed window has been paid for,
+    as an infrastructure error naming neither the document nor the section; and `max_length`,
+    `warmup_steps` and `reduction` are each declared under more than one section of it, so the
+    section is named as well as the field.
+    """
+    config = freeze_dataset(shipping_config(tmp_path))
+    summary = run_driver(tmp_path, config)
+    (config if section is None else config[section]).pop(field)
+    where = "profile config" if section is None else f"profile config {section}"
+
+    assert validate_sft_performance_manifest(summary, config, PATCH) == [
+        f"{where} is missing the fields this comparison reads: [{field!r}]"]
+
+
+def test_no_field_the_host_contract_reads_off_a_profile_section_is_one_it_lets_through():
+    """What the required sets are for, read over the module that is handed the compiled contract
+    rather than the one that loads it: a field read off a section without a default is a field the
+    contract owes, and this is the last reader of it - a run is already paid for by the time a
+    missing one is reached, so the check that names it is all the operator gets.
+
+    Read in both directions, so a required field is one this comparison still reads rather than one
+    the tuples have outlived. The two image counts are left out of the reading: they are read
+    through the same tuple that requires them, under a key this reading cannot resolve, and the
+    processor-rendered branch drives them in tests/test_sft_multimodal_driver.py.
+    """
+    required = {"profile_config": set(CONFIG_FIELDS), "dataset": set(DATASET_FIELDS),
+                "workload": set(WORKLOAD_FIELDS)}
+
+    assert {section: sorted(section_fields(HOST_CONTRACT, section)) for section in required} == \
+        {section: sorted(fields) for section, fields in required.items()}
 
 
 def test_optimizer_learning_rate_must_match_the_trusted_schedule(sdk, tmp_path):
