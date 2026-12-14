@@ -15,9 +15,11 @@ together with the absence of the marker that downstream steps read. All three ar
 per asset, so the sentence a refusal leads with is the whole of what their operator is given: each
 one is driven by a case named for the listing, contract, or input defect it plants, and read back
 against the module so a reworded or newly added refusal cannot ship undriven. The stream
-verification that earns that marker lives in `harbor_envs/modal/asset_verify.py` and is covered
-here too, because the model publisher copies that one file into its sandbox and runs it there
-against the frozen manifest.
+verification that earns that marker lives in `harbor_envs/modal/asset_verify.py` and is held to the
+same reading here, because the model publisher copies that one file into its sandbox and runs it
+there against the frozen manifest: its refusals reach the same operator as one line of a captured
+receipt, so each is driven by a case named for the manifest, marker, or staged-byte defect it
+plants.
 
 Example:
   python3 -m pytest tests/test_prepare_asset_volumes.py -q
@@ -33,6 +35,7 @@ import importlib.util
 import inspect
 import json
 from pathlib import Path
+import re
 import subprocess
 import sys
 import textwrap
@@ -46,10 +49,12 @@ ROOT = Path(__file__).resolve().parents[1]
 FREEZE = "scripts/prepare/freeze_hf_manifest.py"
 MODEL = "scripts/prepare/prepare_modal_model.py"
 DATA = "scripts/prepare/prepare_modal_data.py"
+VERIFY = "harbor_envs/modal/asset_verify.py"
 SUITE = "tests/test_prepare_asset_volumes.py"
 FREEZE_SOURCE = ROOT / FREEZE
 MODEL_SOURCE = ROOT / MODEL
 DATA_SOURCE = ROOT / DATA
+VERIFY_SOURCE = ROOT / VERIFY
 READY_FILE = ".rsibench-ready.json"
 COMMIT = "a" * 40
 ALLOWANCE = 128 * 1024 * 1024
@@ -378,22 +383,37 @@ def test_the_stub_listing_matches_the_installed_hub_package():
 @pytest.mark.parametrize(
     "raw, message",
     [
-        (b"", "not valid JSON"),
-        (b'{"verified": true', "not valid JSON"),
-        (b"[]", "must be a JSON object"),
-        (b"null", "must be a JSON object"),
-        (b'"verified"', "must be a JSON object"),
-        (b'{"verified": false, "manifest_sha256": "x"}', "different or unverified"),
-        (b'{"manifest_sha256": "x"}', "different or unverified"),
-        (b'{"verified": 1, "manifest_sha256": "x"}', "different or unverified"),
-        (b'{"verified": true, "manifest_sha256": "y"}', "different or unverified"),
-        (b'{"verified": true}', "different or unverified"),
+        (b"", "Volume readiness marker is not valid JSON"),
+        (b'{"verified": true', "Volume readiness marker is not valid JSON"),
+        (b"[]", "Volume readiness marker must be a JSON object, got list"),
+        (b"null", "Volume readiness marker must be a JSON object, got NoneType"),
+        (b'"verified"', "Volume readiness marker must be a JSON object, got str"),
+        (b'{"verified": false, "manifest_sha256": "x"}',
+         "Volume readiness marker attests a different or unverified manifest"),
+        (b'{"manifest_sha256": "x"}',
+         "Volume readiness marker attests a different or unverified manifest"),
+        (b'{"verified": 1, "manifest_sha256": "x"}',
+         "Volume readiness marker attests a different or unverified manifest"),
+        (b'{"verified": true, "manifest_sha256": "y"}',
+         "Volume readiness marker attests a different or unverified manifest"),
+        (b'{"verified": true}',
+         "Volume readiness marker attests a different or unverified manifest"),
     ],
+    ids=["a_marker_holding_no_bytes_at_all",
+         "a_marker_truncated_part_way_through",
+         "a_marker_published_as_a_list",
+         "a_marker_published_as_a_json_null",
+         "a_marker_published_as_a_bare_string",
+         "a_marker_attesting_a_volume_it_calls_unverified",
+         "a_marker_that_omits_the_verified_flag",
+         "a_marker_whose_verified_flag_is_a_number",
+         "a_marker_attesting_another_manifest",
+         "a_marker_naming_no_manifest"],
 )
 def test_a_marker_that_does_not_attest_the_manifest_is_refused_by_name(raw, message):
     from harbor_envs.modal.asset_verify import validate_ready_marker
 
-    with pytest.raises(ValueError, match=message):
+    with pytest.raises(ValueError, match=re.escape(message)):
         validate_ready_marker(raw, "x")
 
 
@@ -436,15 +456,23 @@ def test_an_asset_whose_bytes_changed_under_the_same_size_is_refused(tmp_path):
 
     manifest = frozen_manifest({"weights.bin": b"weight bytes"})
     root = stage(tmp_path, {"weights.bin": b"weighT bytes"})
-    with pytest.raises(ValueError, match="SHA-256 mismatch: weights.bin"):
+    with pytest.raises(ValueError, match=re.escape("Asset SHA-256 mismatch: weights.bin")):
         verify_assets(manifest, root)
 
 
-@pytest.mark.parametrize("substitute, message", [("truncate", "size mismatch"),
-                                                 ("absent", "not a regular file inside root"),
-                                                 ("directory", "not a regular file inside root"),
-                                                 ("inside", "not a regular file inside root"),
-                                                 ("outside", "not a regular file inside root")])
+@pytest.mark.parametrize(
+    "substitute, message",
+    [("truncate", "Asset size mismatch: weights.bin"),
+     ("absent", "Asset is not a regular file inside root: weights.bin"),
+     ("directory", "Asset is not a regular file inside root: weights.bin"),
+     ("inside", "Asset is not a regular file inside root: weights.bin"),
+     ("outside", "Asset is not a regular file inside root: weights.bin")],
+    ids=["an_asset_truncated_to_fewer_bytes",
+         "an_asset_the_root_does_not_hold_at_all",
+         "a_directory_standing_where_the_asset_belongs",
+         "a_symlink_to_another_asset_inside_the_root",
+         "a_symlink_to_a_file_outside_the_root"],
+)
 def test_an_asset_that_is_not_the_frozen_regular_file_is_refused(tmp_path, substitute, message):
     from harbor_envs.modal.asset_verify import verify_assets
 
@@ -461,7 +489,7 @@ def test_an_asset_that_is_not_the_frozen_regular_file_is_refused(tmp_path, subst
         target.symlink_to(root / "decoy.bin")
     elif substitute == "outside":
         target.symlink_to(outside)
-    with pytest.raises(ValueError, match=f"{message}: weights.bin"):
+    with pytest.raises(ValueError, match=re.escape(message)):
         verify_assets(manifest, root)
 
 
@@ -477,7 +505,7 @@ def test_a_manifest_the_publishers_would_reject_is_refused_before_any_asset_is_r
 
     progress: list[tuple[int, str]] = []
     manifest = frozen_manifest(ASSETS, total_bytes=1)
-    with pytest.raises(ValueError, match="total_bytes does not match"):
+    with pytest.raises(ValueError, match=re.escape("Asset total_bytes does not match the file list")):
         verify_assets(manifest, stage(tmp_path, ASSETS), lambda index, path: progress.append((index, path)))
     assert progress == []
 
@@ -485,24 +513,33 @@ def test_a_manifest_the_publishers_would_reject_is_refused_before_any_asset_is_r
 @pytest.mark.parametrize(
     "files, total_bytes, message",
     [
-        ([], 0, "nonempty files list"),
-        ({"weights.bin": {"bytes": 1, "sha256": "a" * 64}}, 1, "nonempty files list"),
-        ([{"path": "w.bin", "bytes": True, "sha256": "a" * 64}], 1, "nonnegative integers"),
-        ([{"path": "w.bin", "bytes": 1.0, "sha256": "a" * 64}], 1.0, "nonnegative integers"),
-        ([{"path": "w.bin", "bytes": -1, "sha256": "a" * 64}], -1, "nonnegative integers"),
+        ([], 0, "Asset manifest must contain a nonempty files list"),
+        ({"weights.bin": {"bytes": 1, "sha256": "a" * 64}}, 1,
+         "Asset manifest must contain a nonempty files list"),
+        ([{"path": "w.bin", "bytes": True, "sha256": "a" * 64}], 1,
+         "Asset byte counts must be nonnegative integers"),
+        ([{"path": "w.bin", "bytes": 1.0, "sha256": "a" * 64}], 1.0,
+         "Asset byte counts must be nonnegative integers"),
+        ([{"path": "w.bin", "bytes": -1, "sha256": "a" * 64}], -1,
+         "Asset byte counts must be nonnegative integers"),
     ],
+    ids=["a_manifest_listing_no_files_at_all",
+         "a_file_list_written_as_a_mapping_of_paths",
+         "a_byte_count_given_as_a_boolean",
+         "a_byte_count_given_as_a_float",
+         "a_negative_byte_count"],
 )
 def test_a_file_list_that_is_not_a_set_of_sized_assets_is_refused(files, total_bytes, message):
     from harbor_envs.modal.asset_verify import validate_manifest
 
-    with pytest.raises(ValueError, match=message):
+    with pytest.raises(ValueError, match=re.escape(message)):
         validate_manifest({"files": files, "total_bytes": total_bytes})
 
 
 def verify_cli(tmp_path: Path, manifest: dict, root: Path) -> subprocess.CompletedProcess:
     """Run the verifier from a copy outside the repository, as the sandbox runs it from /tmp."""
     copy = tmp_path / "asset_verify.py"
-    copy.write_bytes((ROOT / "harbor_envs/modal/asset_verify.py").read_bytes())
+    copy.write_bytes(VERIFY_SOURCE.read_bytes())
     (tmp_path / "manifest.json").write_text(json.dumps(manifest))
     return subprocess.run([sys.executable, str(copy), "manifest.json", str(root)],
                           capture_output=True, text=True, cwd=tmp_path, env={"PATH": "/usr/bin:/bin"})
@@ -519,7 +556,7 @@ def test_the_verifier_names_the_asset_it_refused_and_exits_nonzero(tmp_path):
     files = dict(ASSETS, **{"weights.bin": b"other bytes!"})
     result = verify_cli(tmp_path, frozen_manifest(ASSETS), stage(tmp_path, files))
     assert result.returncode != 0 and result.stdout == ""
-    assert "SHA-256 mismatch: weights.bin" in result.stderr
+    assert "Asset SHA-256 mismatch: weights.bin" in result.stderr
 
 
 # --- Publishing evaluation inputs ------------------------------------------------------------
@@ -1008,17 +1045,21 @@ def test_the_model_command_line_drives_one_preparation_and_honours_the_output_op
     assert json.loads((output / "receipt.json").read_text())["stage"] == "verified"
 
 
-# --- Every refusal of the three tools, read back against the modules -------------------------
+# --- Every refusal on the asset path, read back against the modules --------------------------
 
 
-@pytest.mark.parametrize("module", [FREEZE, DATA, MODEL],
-                         ids=["the_manifest_freezer", "the_data_publisher", "the_model_publisher"])
-def test_every_refusal_of_a_preparation_tool_is_driven_by_a_named_case(module):
-    """What these three tools refuse is the last check before a digest is pinned in a task contract
-    or a readiness marker tells every later run a volume holds exactly those bytes, and each is run
-    by hand, so the sentence a refusal leads with is all its operator gets. Every refusal is
-    therefore driven here by a case named for the defect it plants, and read back against the
-    module so a reworded or newly added refusal cannot ship undriven."""
+@pytest.mark.parametrize("module", [FREEZE, DATA, MODEL, VERIFY],
+                         ids=["the_manifest_freezer", "the_data_publisher", "the_model_publisher",
+                              "the_asset_verifier"])
+def test_every_refusal_on_the_asset_path_is_driven_by_a_named_case(module):
+    """What these modules refuse is the last check before a digest is pinned in a task contract or a
+    readiness marker tells every later run a volume holds exactly those bytes, and each of the three
+    tools is run by hand, so the sentence a refusal leads with is all its operator gets. The
+    verifier is read the same way for the same reason: the model publisher copies that one file into
+    a sandbox and runs it there against the frozen manifest, so its refusals reach that operator as
+    one line of a captured receipt, with no traceback anyone kept. Every refusal is therefore driven
+    here by a case named for the defect it plants, and read back against the module so a reworded or
+    newly added refusal cannot ship undriven."""
     found = driven(rejections(module), named_cases(SUITE))
 
     assert found.read, f"{module} must build the refusals this suite drives"
