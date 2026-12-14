@@ -647,6 +647,19 @@ def prebuilt_bases(raw) -> dict[str, str]:
     return resolved
 
 
+def prebuilt_images(path: Path) -> dict[str, str]:
+    """Resolve the prebuilt base images one JSON file declares, naming the file that failed to load.
+
+    A publishing run may pass several manifests, so the unreadable one is named here; the decode
+    error alone reports a byte offset in a file it does not identify.
+    """
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+        raise ValueError(f"{path}: not a valid JSON document ({exc})") from exc
+    return prebuilt_bases(raw)
+
+
 def build_dataset(
     *,
     data_root: Path,
@@ -717,14 +730,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         prebuilt: dict[str, str] = {}
         if args.prebuilt_images_json is not None:
-            path = args.prebuilt_images_json
-            try:
-                raw = json.loads(path.read_text(encoding="utf-8"))
-            except (json.JSONDecodeError, UnicodeDecodeError) as exc:
-                # A publishing run may pass several manifests, so the unreadable one is named here;
-                # the decode error alone reports a byte offset in a file it does not identify.
-                raise ValueError(f"{path}: not a valid JSON document ({exc})") from exc
-            prebuilt = prebuilt_bases(raw)
+            prebuilt = prebuilt_images(args.prebuilt_images_json)
         build_dataset(
             data_root=args.data_root.resolve(),
             output_dir=args.output.resolve(),

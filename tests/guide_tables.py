@@ -197,6 +197,10 @@ ASSERTED_BY = frozenset({"assertEqual", "assertIn"})
 # text ends at each of these, because what follows is matched by position or by repetition and is
 # not text the message has to carry.
 METACHARACTER = frozenset(".^$*+?{}[]|()")
+# How a case spells a pattern that spends nothing on shape at all: every character of the argument
+# is one the message must carry. A case holding a whole rendered sentence writes it this way, so the
+# argument is read as text rather than cut at the parentheses the sentence itself contains.
+ESCAPED_BY = ("re", "escape")
 # How a table declares the name pytest reports each of its rows under.
 DECLARED_IDS = "ids"
 # What pytest reports a case under when a table parameterizes it without declaring ids: the name of
@@ -621,14 +625,36 @@ def literal_runs(pieces: Iterable[str]) -> tuple[str, ...]:
     return tuple(run for run in runs if run)
 
 
+def escaped_text(node: ast.AST) -> ast.AST | None:
+    """Return the text one escaped pattern is built from, or nothing for a pattern of any other kind.
+
+    `re.escape` spends nothing on shape: every character of its argument is one the message has to
+    carry, which is the most exact way a case can hold a refusal to its sentence. Reading such an
+    argument as a pattern would cut it at the first parenthesis the sentence itself contains - the
+    brackets around a measurement, the flags a message names - and credit the case with the piece in
+    front of that instead of with the whole sentence it actually asserted.
+    """
+    if not (isinstance(node, ast.Call) and len(node.args) == 1
+            and isinstance(node.func, ast.Attribute)):
+        return None
+    holder, called = ESCAPED_BY
+    return node.args[0] if (node.func.attr == called
+                            and stated_name(node.func.value) == holder) else None
+
+
 def matched_sentence(tree: ast.Module, node: ast.AST) -> str:
     """Return the sentence one `match=` pattern holds a refusal to: its longest run of literal text.
 
     Only the longest run is read, because the rest of a pattern is the shape around it - a joiner,
     an anchor, the brackets of an interpolated value - and a run of that kind is a piece every
     branch of a module builds. A case whose pattern spells no run of its own therefore holds no
-    sentence, and is reported as naming nothing rather than as naming whatever it sits inside.
+    sentence, and is reported as naming nothing rather than as naming whatever it sits inside. A
+    pattern built by escaping a text carries no shape, so that text is read as a case asserting it
+    outright would be read.
     """
+    escaped = escaped_text(node)
+    if escaped is not None:
+        return asserted_sentence(tree, escaped)
     return longest(literal_runs(pattern_pieces(tree, node)))
 
 
@@ -684,9 +710,15 @@ def named_cases(module: str) -> tuple[Case, ...]:
             held.setdefault(name, []).append(sentence)
 
     def expected(case: ast.AST | None, owner: str | None, node: ast.AST) -> None:
-        """Read the pattern one expectation matches on, through the table parameterizing it."""
-        parameterized = (parameterized_sentences(tree, case, node.id)
-                         if isinstance(node, ast.Name) and case is not None else None)
+        """Read the pattern one expectation matches on, through the table parameterizing it.
+
+        A table may supply the sentence itself and leave the case to escape it into a pattern, so
+        the column is resolved through that escape as well; the rows of such a table carry text.
+        """
+        escaped = escaped_text(node)
+        column = node if escaped is None else escaped
+        parameterized = (parameterized_sentences(tree, case, column.id, escaped=escaped is not None)
+                         if isinstance(column, ast.Name) and case is not None else None)
         if parameterized is None:
             add(owner, matched_sentence(tree, node))
             return
@@ -814,13 +846,14 @@ def catching_helpers(module: ast.Module) -> frozenset[str]:
         helpers |= found
 
 
-def parameterized_sentences(tree: ast.Module, case: ast.AST,
-                            argument: str) -> list[tuple[str | None, str]] | None:
+def parameterized_sentences(tree: ast.Module, case: ast.AST, argument: str, *,
+                            escaped: bool = False) -> list[tuple[str | None, str]] | None:
     """Return the sentence each row of one parameterized case carries, with the id it declares.
 
     `None` is returned for an argument no table of this case parameterizes, which is how a sentence
     bound to a module constant beside the case is told from one a table supplies. A row of a table
-    that declares no ids carries its sentence under no declared id.
+    that declares no ids carries its sentence under no declared id. A row whose sentence the case
+    escapes into its pattern carries text rather than a pattern, and is read as such.
     """
     found: list[tuple[str | None, str]] = []
     parameterized = False
@@ -836,11 +869,12 @@ def parameterized_sentences(tree: ast.Module, case: ast.AST,
         rows = displayed_rows(tree, decorator.args[1]) or []
         ids = [keyword.value for keyword in decorator.keywords if keyword.arg == DECLARED_IDS]
         declared = [declared_id(row) for row in (displayed_rows(tree, ids[0]) or ())] if ids else []
+        read = asserted_sentence if escaped else matched_sentence
         for index, row in enumerate(rows):
             if column >= len(row):
                 continue
             found.append((declared[index] if index < len(declared) else None,
-                          matched_sentence(tree, row[column])))
+                          read(tree, row[column])))
     return found if parameterized else None
 
 
@@ -925,9 +959,12 @@ def driven(found: Iterable[Built], cases: Iterable[Case]) -> Driven:
     """Credit each refusal to the cases that hold a sentence naming it.
 
     A statement that spells no text of its own is a re-raise of a message built elsewhere, so no
-    case can name it here and it is left out of the reading, as it is left out of coverage.
+    case can name it here and it is left out of the reading, as it is left out of coverage. One
+    spelling nothing but punctuation is read the same way: a statement re-raising a caught failure
+    under the task it came from builds the separator and nothing else, so there is no sentence for
+    any case to name, and what it prefixes is held by whichever case names the refusal it wraps.
     """
-    read = tuple(built for built in found if any(built.texts))
+    read = tuple(built for built in found if A_NAME.search(stem(built)))
     cases = tuple(cases)
     return Driven(read, tuple((case.name, sentence, built) for built in read for case in cases
                               for sentence in case.texts if names_refusal(sentence, built)))

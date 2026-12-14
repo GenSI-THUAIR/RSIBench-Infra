@@ -31,18 +31,33 @@ from scripts.release.build_harbor_dataset import (
     main,
     package_name,
     prebuilt_bases,
+    prebuilt_images,
     release_name,
     release_version,
     stage_task_data,
     task_release_summary,
 )
 from scripts.release.build_standalone_bundle import REWARDKIT_REQUIREMENT, build_bundle
+from tests.guide_tables import driven, named_cases, rejections, stem
 from verify.resources import PAYLOADS
 
 ROOT = Path(__file__).resolve().parents[1]
+PACKAGER = "scripts/release/build_harbor_dataset.py"
+SUITE = "tests/test_harbor_dataset.py"
 ORG, DATASET, PREFIX = "demo-org", "demo-lite", "demo-"
 LITE_TASK = "infer-llada2p1mini-16b"
+# The task a whole-dataset build names first, so a case rejecting an operator flag can spell the
+# package name that build composes before anything is written.
+FIRST_TASK = DEFAULT_TASKS[0]
 PREBUILT_BASE = f"ghcr.io/gensi-thuair/rsibench-infra-{LITE_TASK}:v1.0.0"
+# The rule a published name is held to, spelled as the packager renders it, so a case asserting a
+# rejected name asserts the whole sentence an operator reads rather than the flag in front of it.
+NAME_RULE = (
+    " must be a Harbor 'org/name' reference of alphanumeric characters, hyphens, "
+    "underscores, and dots, and may neither start with a dot nor contain '..': "
+)
+PACKAGE_RULE = "package name (--org with --prefix)" + NAME_RULE
+DATASET_RULE = "dataset name (--org with --dataset)" + NAME_RULE
 PACKAGE_FILES = (
     "task.toml",
     "instruction.md",
@@ -122,21 +137,41 @@ def test_release_summary_derives_every_number_from_the_task_contract(task_id):
 
 
 def test_release_summary_rejects_a_task_outside_the_lite_dataset():
-    with pytest.raises(ValueError, match="not part of the Lite dataset release"):
+    with pytest.raises(
+        ValueError, match=re.escape("infer-pi0p5libero-3p3b: not part of the Lite dataset release")
+    ):
         task_release_summary("infer-pi0p5libero-3p3b")
 
 
 @pytest.mark.parametrize(
-    "task_id,message",
+    ("task_id", "refusal"),
     [
-        ("infer-glm5p3-744b", r"single-GPU single-node tasks only \(task declares 2 node\(s\) x 8 GPU\(s\)\)"),
-        ("infer-inkling-975b", r"single-GPU single-node tasks only \(task declares 1 node\(s\) x 8 GPU\(s\)\)"),
-        ("infer-qwen3ttsbase-1p7b", "cannot carry extra model mounts"),
+        (
+            "infer-glm5p3-744b",
+            "infer-glm5p3-744b: Harbor Hub packaging covers single-GPU single-node tasks only "
+            "(task declares 2 node(s) x 8 GPU(s))",
+        ),
+        (
+            "infer-inkling-975b",
+            "infer-inkling-975b: Harbor Hub packaging covers single-GPU single-node tasks only "
+            "(task declares 1 node(s) x 8 GPU(s))",
+        ),
+        (
+            "infer-qwen3ttsbase-1p7b",
+            "infer-qwen3ttsbase-1p7b: Harbor Hub packaging cannot carry extra model mounts",
+        ),
+    ],
+    ids=[
+        "a_task_served_across_two_nodes",
+        "a_task_served_on_eight_gpus_of_one_node",
+        "a_task_mounting_a_second_model",
     ],
 )
-def test_hub_support_rejects_contracts_the_package_cannot_represent(task_id, message):
+def test_hub_support_rejects_contracts_the_package_cannot_represent(task_id, refusal):
+    """The package pins one H200 and one model manifest, so a contract it cannot represent faithfully
+    must be named with the shape it declares rather than published under a contract it cannot run."""
     cfg = load_yaml(ROOT / "tasks" / task_id / "task.yaml")
-    with pytest.raises(ValueError, match=message):
+    with pytest.raises(ValueError, match=re.escape(refusal)):
         check_hub_support(task_id, cfg)
 
 
@@ -203,10 +238,11 @@ def test_task_toml_pins_one_h200_per_environment_and_keeps_the_wire_contract():
             assert declared.items() <= published.items(), f"{key} lost a declared field"
 
 
-def test_stage_task_data_verifies_every_staged_file(tmp_path):
+def frozen_data(tmp_path: Path) -> tuple[dict, Path]:
+    """Write one small frozen evaluation tree and the manifest pinning every byte of it."""
     payloads = {"gate/questions.jsonl": b"{}\n", "trace.jsonl": b"abc"}
     source = tmp_path / "frozen"
-    manifest = {"files": []}
+    manifest: dict = {"files": []}
     for name, data in payloads.items():
         path = source / name
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -214,33 +250,83 @@ def test_stage_task_data_verifies_every_staged_file(tmp_path):
         manifest["files"].append(
             {"path": name, "bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()}
         )
+    return manifest, source
 
+
+def test_stage_task_data_copies_every_file_its_manifest_pins(tmp_path):
+    manifest, source = frozen_data(tmp_path)
     staged = tmp_path / "staged"
     staged.mkdir()
+
     assert stage_task_data(manifest, source, staged) == {"files": 2, "bytes": 6}
     assert (staged / "gate/questions.jsonl").read_bytes() == b"{}\n"
-
-    (source / "trace.jsonl").write_bytes(b"xyz")
-    with pytest.raises(ValueError, match="failed SHA-256 check"):
-        stage_task_data(manifest, source, tmp_path / "corrupt")
-
-    (source / "trace.jsonl").write_bytes(b"abcd")
-    with pytest.raises(ValueError, match="failed SHA-256 check"):
-        stage_task_data(manifest, source, tmp_path / "resized")
-
-    (source / "trace.jsonl").unlink()
-    with pytest.raises(FileNotFoundError, match="missing staged data file"):
-        stage_task_data(manifest, source, tmp_path / "missing")
-
-    with pytest.raises(ValueError, match="no files"):
-        stage_task_data({"files": []}, source, tmp_path / "empty")
+    assert (staged / "trace.jsonl").read_bytes() == b"abc"
 
 
-@pytest.mark.parametrize("unsafe", ["/etc/passwd", "../outside.jsonl", "gate/../../outside.jsonl", ""])
+@pytest.mark.parametrize(
+    ("defect", "error", "refusal"),
+    [
+        ("rewritten", ValueError, "staged data file failed SHA-256 check: "),
+        ("resized", ValueError, "staged data file failed SHA-256 check: "),
+        ("absent", FileNotFoundError, "missing staged data file "),
+    ],
+    ids=[
+        "a_staged_file_whose_bytes_drifted_from_the_manifest",
+        "a_staged_file_whose_size_drifted_from_the_manifest",
+        "a_staged_file_the_frozen_tree_no_longer_carries",
+    ],
+)
+def test_staged_data_that_drifts_from_the_frozen_manifest_is_refused(tmp_path, defect, error, refusal):
+    """A published package is immutable and its own verifier re-reads this manifest, so data that
+    drifted from it must stop the release here rather than ship as a package nothing can score."""
+    manifest, source = frozen_data(tmp_path)
+    drifted = source / "trace.jsonl"
+    if defect == "rewritten":
+        drifted.write_bytes(b"xyz")
+    elif defect == "resized":
+        drifted.write_bytes(b"abcd")
+    else:
+        drifted.unlink()
+
+    with pytest.raises(error, match=re.escape(refusal)) as refused:
+        stage_task_data(manifest, source, tmp_path / defect)
+    assert str(refused.value) == f"{refusal}{drifted}"
+
+
+@pytest.mark.parametrize(
+    "manifest",
+    [{"files": []}, {"files": {}}, {"files": "gate/questions.jsonl"}, {"files": None}, {}],
+    ids=[
+        "a_manifest_listing_no_file_at_all",
+        "a_file_list_written_as_a_mapping",
+        "a_file_list_written_as_one_path",
+        "a_file_list_written_as_null",
+        "a_manifest_declaring_no_file_list",
+    ],
+)
+def test_a_data_manifest_with_nothing_to_stage_is_refused(tmp_path, manifest):
+    """An empty or mis-shaped list would stage no data and receipt zero files as a complete package."""
+    staged = tmp_path / "staged"
+    with pytest.raises(ValueError, match=re.escape("evaluation data manifest has no files")):
+        stage_task_data(manifest, tmp_path, staged)
+    assert not staged.exists()
+
+
+@pytest.mark.parametrize(
+    "unsafe",
+    ["/etc/passwd", "../outside.jsonl", "gate/../../outside.jsonl", ""],
+    ids=[
+        "an_entry_path_rooted_outside_the_package",
+        "an_entry_path_escaping_the_package",
+        "an_entry_path_escaping_the_package_through_a_subdirectory",
+        "an_entry_path_naming_nothing",
+    ],
+)
 def test_stage_task_data_rejects_paths_that_escape_the_package(tmp_path, unsafe):
-    manifest = {"files": [{"path": unsafe, "bytes": 1, "sha256": "0" * 64}]}
-    with pytest.raises(ValueError, match="safe and relative"):
-        stage_task_data(manifest, tmp_path, tmp_path / "out")
+    staged = tmp_path / "out"
+    with pytest.raises(ValueError, match=re.escape(f"data manifest path must be safe and relative: {unsafe!r}")):
+        stage_task_data({"files": [{"path": unsafe, "bytes": 1, "sha256": "0" * 64}]}, tmp_path, staged)
+    assert not staged.exists()
 
 
 def test_lite_package_is_self_contained_and_reproducible(tmp_path, monkeypatch):
@@ -349,25 +435,69 @@ def test_prebuilt_bases_accepts_every_published_manifest_shape():
 
 
 @pytest.mark.parametrize(
-    "raw,message",
+    ("raw", "message"),
     [
-        ({f"{LITE_TASK}-typo": PREBUILT_BASE}, f"outside this dataset: {LITE_TASK}-typo"),
-        ({"images": {"infer-absent-task": PREBUILT_BASE}}, "outside this dataset: infer-absent-task"),
+        ({f"{LITE_TASK}-typo": PREBUILT_BASE},
+         f"prebuilt images name tasks outside this dataset: {LITE_TASK}-typo"),
+        ({"images": {"infer-absent-task": PREBUILT_BASE}},
+         "prebuilt images name tasks outside this dataset: infer-absent-task"),
         ({LITE_TASK: {"tag": "v1.0.0"}}, f"{LITE_TASK}: prebuilt image entry declares no image_digest"),
         ({LITE_TASK: {"image_digest": None}}, f"{LITE_TASK} prebuilt base must be a registry reference"),
-        ({LITE_TASK: ""}, "must be a registry reference"),
-        ({LITE_TASK: 7}, "must be a registry reference"),
-        ({LITE_TASK: "ghcr.io/base:v1 --extra-arg"}, "must be a registry reference"),
-        ({LITE_TASK: "ghcr.io/base:v1\nRUN touch /tmp/extra-directive"}, "must be a registry reference"),
-        ({LITE_TASK: "$RSIBENCH_BASE_IMAGE"}, "must be a registry reference"),
+        ({LITE_TASK: ""}, f"{LITE_TASK} prebuilt base must be a registry reference"),
+        ({LITE_TASK: 7}, f"{LITE_TASK} prebuilt base must be a registry reference"),
+        ({LITE_TASK: "ghcr.io/base:v1 --extra-arg"},
+         f"{LITE_TASK} prebuilt base must be a registry reference"),
+        ({LITE_TASK: "ghcr.io/base:v1\nRUN touch /tmp/extra-directive"},
+         f"{LITE_TASK} prebuilt base must be a registry reference"),
+        ({LITE_TASK: "$RSIBENCH_BASE_IMAGE"},
+         f"{LITE_TASK} prebuilt base must be a registry reference"),
         ([PREBUILT_BASE], "prebuilt images must be a JSON object, got list"),
         ({"images": [PREBUILT_BASE]}, "prebuilt images.images must be a JSON object, got list"),
+    ],
+    ids=[
+        "a_task_id_the_release_does_not_publish",
+        "a_reported_image_for_a_task_outside_the_release",
+        "an_entry_mapping_declaring_no_image_digest",
+        "an_entry_whose_image_digest_is_null",
+        "an_entry_naming_no_image_at_all",
+        "an_entry_written_as_a_number",
+        "a_reference_carrying_an_extra_build_argument",
+        "a_reference_carrying_a_second_dockerfile_directive",
+        "a_reference_left_as_a_shell_variable",
+        "a_manifest_written_as_a_list_of_references",
+        "a_reported_image_map_written_as_a_list",
     ],
 )
 def test_prebuilt_bases_names_every_entry_it_cannot_publish(raw, message):
     """An ignored entry would publish a source build under a digest promised as prebuilt."""
     with pytest.raises(ValueError, match=re.escape(message)):
         prebuilt_bases(raw)
+
+
+def test_prebuilt_images_resolves_the_manifest_a_publishing_run_writes(tmp_path):
+    images = tmp_path / "prebuilt.json"
+    images.write_text(json.dumps({"images": {LITE_TASK: {"image_digest": PREBUILT_BASE}}}))
+
+    assert prebuilt_images(images) == {LITE_TASK: PREBUILT_BASE}
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [b"{not json", b'{"images": {"task\xff": 1}}', b""],
+    ids=[
+        "a_manifest_that_is_not_json",
+        "a_manifest_that_is_not_utf_8",
+        "a_manifest_file_holding_nothing",
+    ],
+)
+def test_an_unreadable_prebuilt_manifest_names_the_file_it_came_from(tmp_path, payload):
+    """A publishing run may pass a manifest per build, and the decode error alone reports a byte offset
+    in a file it does not identify, so the refusal names the file an operator has to repair."""
+    images = tmp_path / "prebuilt.json"
+    images.write_bytes(payload)
+
+    with pytest.raises(ValueError, match=re.escape(f"{images}: not a valid JSON document (")):
+        prebuilt_images(images)
 
 
 @pytest.mark.parametrize("render", [_agent_dockerfile, _verifier_dockerfile])
@@ -392,7 +522,7 @@ def test_release_names_resolve_the_published_dataset_and_its_packages():
 
 
 @pytest.mark.parametrize(
-    "org,prefix",
+    ("org", "prefix"),
     [
         (ORG, "../escaped-"),
         (ORG, "lite/sub-"),
@@ -404,9 +534,21 @@ def test_release_names_resolve_the_published_dataset_and_its_packages():
         ("demo org", PREFIX),
         (".demo", PREFIX),
     ],
+    ids=[
+        "a_prefix_escaping_the_output_directory",
+        "a_prefix_nesting_the_package_in_a_subdirectory",
+        "a_prefix_carrying_whitespace",
+        "a_prefix_hiding_the_package_directory",
+        "a_prefix_carrying_a_parent_reference",
+        "an_organization_naming_nothing",
+        "an_organization_escaping_the_output_directory",
+        "an_organization_carrying_whitespace",
+        "an_organization_hiding_the_package_directory",
+    ],
 )
 def test_a_package_name_harbor_could_not_publish_is_rejected(org, prefix):
-    with pytest.raises(ValueError, match="package name .--org with --prefix."):
+    published = f"{org}/{prefix}{LITE_TASK}"
+    with pytest.raises(ValueError, match=re.escape(PACKAGE_RULE + repr(published))):
         package_name(org=org, prefix=prefix, task_id=LITE_TASK)
 
 
@@ -450,8 +592,9 @@ def test_an_escaping_prefix_is_rejected_before_any_package_directory_exists(tmp_
     """`dest_dir / f"{prefix}{task_id}"` left a staged package outside --output on a bad prefix."""
     data_root, _ = stage_placeholder_data(LITE_TASK, tmp_path, monkeypatch)
     dest = tmp_path / "out"
+    escaping = f"{ORG}/../escaped-{LITE_TASK}"
 
-    with pytest.raises(ValueError, match="package name .--org with --prefix."):
+    with pytest.raises(ValueError, match=re.escape(PACKAGE_RULE + repr(escaping))):
         build_task_package(
             LITE_TASK,
             data_root=data_root,
@@ -468,14 +611,22 @@ def test_an_escaping_prefix_is_rejected_before_any_package_directory_exists(tmp_
 
 
 @pytest.mark.parametrize(
-    "overrides,message",
+    ("overrides", "message"),
     [
-        ({"prefix": "../escaped-"}, "package name"),
-        ({"prefix": "demo lite-"}, "package name"),
-        ({"dataset": "demo/lite"}, "dataset name"),
-        ({"dataset": ""}, "dataset name"),
-        ({"org": "demo org"}, "dataset name"),
-        ({"version": ""}, "dataset version"),
+        ({"prefix": "../escaped-"}, PACKAGE_RULE + f"'{ORG}/../escaped-{FIRST_TASK}'"),
+        ({"prefix": "demo lite-"}, PACKAGE_RULE + f"'{ORG}/demo lite-{FIRST_TASK}'"),
+        ({"dataset": "demo/lite"}, DATASET_RULE + f"'{ORG}/demo/lite'"),
+        ({"dataset": ""}, DATASET_RULE + f"'{ORG}/'"),
+        ({"org": "demo org"}, DATASET_RULE + f"'demo org/{DATASET}'"),
+        ({"version": ""}, "dataset version (--version) must be a nonempty string"),
+    ],
+    ids=[
+        "a_prefix_escaping_the_output_directory",
+        "a_prefix_carrying_whitespace",
+        "a_dataset_nesting_the_published_name",
+        "a_dataset_naming_nothing",
+        "an_organization_carrying_whitespace",
+        "a_version_naming_nothing",
     ],
 )
 def test_a_release_name_is_rejected_before_the_dataset_directory_exists(tmp_path, overrides, message):
@@ -490,7 +641,7 @@ def test_a_release_name_is_rejected_before_the_dataset_directory_exists(tmp_path
         version="9.9.9",
     )
 
-    with pytest.raises(ValueError, match=message):
+    with pytest.raises(ValueError, match=re.escape(message)):
         build_dataset(**{**arguments, **overrides})
     assert not output.exists()
 
@@ -576,17 +727,37 @@ def test_cli_rejects_an_escaping_prefix_before_it_writes_anything(tmp_path, caps
 
 
 def test_a_missing_staged_data_file_names_the_task_it_came_from(tmp_path, monkeypatch):
+    """A whole-dataset build stages five trees, so the failure names which task it came from; the file
+    is missing only once the package directory exists, so the package is left incomplete, never whole."""
     data_root, manifest = stage_placeholder_data(LITE_TASK, tmp_path, monkeypatch)
-    (data_root / LITE_TASK / manifest["files"][0]["path"]).unlink()
+    absent = data_root / LITE_TASK / manifest["files"][0]["path"]
+    absent.unlink()
+    dest = tmp_path / "out"
 
-    with pytest.raises(FileNotFoundError, match=f"{LITE_TASK}: missing staged data file"):
+    with pytest.raises(
+        FileNotFoundError, match=re.escape(f"{LITE_TASK}: missing staged data file {absent}")
+    ):
         build_task_package(
-            LITE_TASK, data_root=data_root, dest_dir=tmp_path / "out", org=ORG, dataset=DATASET, prefix=PREFIX
+            LITE_TASK, data_root=data_root, dest_dir=dest, org=ORG, dataset=DATASET, prefix=PREFIX
         )
 
+    assert not (dest / f"{PREFIX}{LITE_TASK}" / "task.toml").exists()
 
-@pytest.mark.parametrize("group", ["model", "data"])
-def test_a_manifest_digest_mismatch_stops_the_release_before_a_package_exists(tmp_path, monkeypatch, group):
+
+@pytest.mark.parametrize(
+    ("group", "refusal"),
+    [
+        ("model", f"{LITE_TASK}: model manifest SHA mismatch"),
+        ("data", f"{LITE_TASK}: data manifest SHA mismatch"),
+    ],
+    ids=[
+        "a_model_manifest_that_no_longer_matches_its_pinned_digest",
+        "a_data_manifest_that_no_longer_matches_its_pinned_digest",
+    ],
+)
+def test_a_manifest_digest_mismatch_stops_the_release_before_a_package_exists(
+    tmp_path, monkeypatch, group, refusal
+):
     """A package carries its manifests verbatim, so an unpinned manifest must never reach one."""
     data_root, _ = stage_placeholder_data(LITE_TASK, tmp_path, monkeypatch)
     cfg = load_yaml(ROOT / "tasks" / LITE_TASK / "task.yaml")
@@ -594,7 +765,7 @@ def test_a_manifest_digest_mismatch_stops_the_release_before_a_package_exists(tm
     monkeypatch.setattr(build_harbor_dataset, "load_yaml", lambda path: cfg)
     dest = tmp_path / "out"
 
-    with pytest.raises(ValueError, match=f"{LITE_TASK}: {group} manifest SHA mismatch"):
+    with pytest.raises(ValueError, match=re.escape(refusal)):
         build_task_package(
             LITE_TASK, data_root=data_root, dest_dir=dest, org=ORG, dataset=DATASET, prefix=PREFIX
         )
@@ -689,3 +860,14 @@ def test_every_task_mounts_its_inputs_under_the_public_root(task_id):
     assert set(mounts) == {"model", "data"}
     for mount in mounts.values():
         assert mount.startswith("/mnt/rsibench/") or mount == "/mnt/rsibench"
+
+
+def test_every_refusal_of_the_dataset_packager_is_driven_by_a_named_case():
+    """Every published package is immutable once the dataset manifest names its digest, so each refusal
+    the packager spells must be driven here by a case whose name states the evidence it plants."""
+    found = driven(rejections(PACKAGER), named_cases(SUITE))
+
+    assert found.read, f"{PACKAGER} must build the refusals this suite drives"
+    assert [stem(built) for built in found.undriven()] == []
+    assert [stem(built) for built in found.positional()] == []
+    assert found.unspecific() == {}

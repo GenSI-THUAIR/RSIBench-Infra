@@ -1802,3 +1802,59 @@ def test_a_re_raise_that_spells_no_text_is_left_out_of_the_reading(tmp_path):
     """)))
     assert [stem(built) for built in found.read] == [GRACE]
     assert found.undriven() == () and found.positional() == () and found.unspecific() == {}
+
+
+def test_a_pattern_built_by_escaping_a_text_is_read_as_the_text_it_escapes(tmp_path):
+    """Such a pattern spends nothing on shape - every character of the argument is one the message
+    must carry - so a case holding a whole rendered sentence is read through the escape instead of
+    being cut at the parentheses the sentence itself carries."""
+    found = named_cases(suite(tmp_path, """
+        def test_an_unusable_measurement_is_refused():
+            with pytest.raises(ValueError, match=re.escape("driver published nothing (rc=1)")):
+                price("")
+    """))
+    assert found == (Case(texts=("driver published nothing (rc=1)",),
+                          name="test_an_unusable_measurement_is_refused"),)
+
+
+def test_a_row_whose_sentence_its_case_escapes_is_read_as_the_text_it_carries(tmp_path):
+    """A table of whole rendered sentences leaves the escaping to the case, so the column is
+    resolved through the escape too and each row is read as text rather than as a pattern."""
+    found = named_cases(suite(tmp_path, """
+        @pytest.mark.parametrize(
+            ("grace", "message"),
+            [(0, "grace must be positive, not 0 seconds (nothing was watched)"),
+             (-1, "grace must be positive, not -1 seconds (nothing was watched)")],
+            ids=["a_grace_of_zero", "a_grace_below_zero"],
+        )
+        def test_a_malformed_call_is_refused(grace, message):
+            with pytest.raises(ValueError, match=re.escape(message)):
+                watch([], grace, 0)
+    """))
+    assert {case.name: case.texts for case in found} == {
+        "test_a_malformed_call_is_refused[a_grace_of_zero]":
+            ("grace must be positive, not 0 seconds (nothing was watched)",),
+        "test_a_malformed_call_is_refused[a_grace_below_zero]":
+            ("grace must be positive, not -1 seconds (nothing was watched)",),
+    }
+
+
+def test_a_re_raise_that_spells_only_punctuation_is_left_out_of_the_reading(tmp_path):
+    """A statement re-raising a caught failure under the task it came from builds the separator and
+    nothing else, so there is no sentence for any case to name; what it prefixes stays held by
+    whichever case names the refusal it wraps."""
+    found = driven(rejections(written(tmp_path, """
+        def watch(pods, grace, task):
+            if grace <= 0:
+                raise ValueError(f"grace must be positive, not {grace} seconds")
+            try:
+                probe(pods)
+            except OSError as error:
+                raise type(error)(f"{task}: {error}") from error
+    """)), named_cases(suite(tmp_path, """
+        def test_a_grace_of_zero_is_refused():
+            with pytest.raises(ValueError, match="grace must be positive"):
+                watch([], 0, "a-task")
+    """)))
+    assert [stem(built) for built in found.read] == [GRACE]
+    assert found.undriven() == () and found.positional() == () and found.unspecific() == {}
