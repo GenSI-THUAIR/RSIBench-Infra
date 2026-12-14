@@ -1,12 +1,21 @@
-"""Offline aggregation of several recorded runs into one leaderboard submission summary."""
+"""Offline aggregation of several recorded runs into one leaderboard submission summary.
+
+A trial the summary cannot audit is reported as a row of the table, so the aggregate states what
+it could not read instead of refusing. What it does refuse is a run path that holds nothing to
+aggregate at all, and a report destination nothing could be written to; those refusals are driven
+by cases named for the path they plant, here and in the command-line suite, and read back against
+the module so a reworded or newly added one cannot ship undriven.
+"""
 import json
 from pathlib import Path
+import re
 import statistics
 
 import pytest
 
 from schemas.build import load_yaml
 from scripts.analysis import summarize_results
+from tests.guide_tables import driven, named_cases, rejections, stem
 from tests.test_audit_sol import (H20_TASK, LITE_TASK, benchmark_summary, complete_score_run,
                                   score_rewards, scored_contract, standalone_result)
 from tests.verifier_artifacts import harbor_documents, write_documents
@@ -14,6 +23,11 @@ from verify.inference.infer_verifier import _build_rewards
 from verify.inference.sol_score import add_sol_score, reference_digest
 
 ROOT = Path(__file__).resolve().parents[1]
+SUMMARY = 'scripts/analysis/summarize_results.py'
+SUITE = 'tests/test_summarize_results.py'
+# The entry point refuses a report destination before it reads anything, so the cases naming
+# those two refusals are written where the entry points themselves are run.
+CLI_SUITE = 'tests/test_analysis_cli.py'
 VL_TASK = 'infer-qwen3vl-32b'
 
 
@@ -448,8 +462,29 @@ def test_rejects_run_paths_that_hold_no_recorded_result(tmp_path):
         summary_of(tmp_path / 'absent')
     empty = tmp_path / 'empty'
     empty.mkdir()
-    with pytest.raises(ValueError, match='No recorded result found'):
+    # The sentence names the two documents a reviewer can point the summary at, which is what
+    # they have to act on: the path itself resolved, and held nothing either of them names. It
+    # is escaped rather than matched as a pattern, where each `.` would stand for any character
+    # and leave the file names it separates unasserted.
+    with pytest.raises(ValueError, match=re.escape(
+            'expected a trial result.json or a verifier reward.json')):
         summary_of(empty)
+
+
+def test_every_refusal_of_the_summary_is_driven_by_a_named_case():
+    """A refusal no case names cannot be cited, so a reworded or newly added one cannot ship undriven.
+
+    Everything this tool has to say about a trial it audited is a row of the aggregate, and a trial
+    it could not audit is a row too, so the cases above hold the table rather than any refusal. The
+    two that are left turn down the aggregate before it starts - a run path and a report
+    destination - and the entry point renders either as a usage error rather than a traceback.
+    """
+    found = driven(rejections(SUMMARY), [*named_cases(SUITE), *named_cases(CLI_SUITE)])
+
+    assert found.read, f'{SUMMARY} must build the refusals these suites drive'
+    assert [stem(built) for built in found.undriven()] == []
+    assert [stem(built) for built in found.positional()] == []
+    assert found.unspecific() == {}
 
 
 def test_statistics_helper_reports_a_sample_deviation():

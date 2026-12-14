@@ -1,21 +1,30 @@
 """Offline audit of recorded results: recomputed speedup, gates, and SOL identity.
 
-The audit refuses nothing: it files a verdict per check and hands a reviewer the report, so the
-failing row is what a submission is held up by and the detail beside it is the whole of what that
-reviewer is given. Each failure the tool can file is therefore driven below by a case named for
-the receipt it plants, and the branches that file one name are held apart by the sentence each
-one renders, so a reworded or newly added failure cannot ship with nothing reaching it.
+The audit refuses nothing it can price: it files a verdict per check and hands a reviewer the
+report, so the failing row is what a submission is held up by and the detail beside it is the whole
+of what that reviewer is given. Each failure the tool can file is therefore driven below by a case
+named for the receipt it plants, and the branches that file one name are held apart by the sentence
+each one renders, so a reworded or newly added failure cannot ship with nothing reaching it.
+
+An input it cannot price at all is raised instead, because there is no result to file a verdict
+about: a path holding no recorded result, a reward record that is not an object, a receipt that
+recorded no measurement, and a frozen contract naming neither a denominator quantity nor a gate are
+turned down before any check is filed, and the command line prints that one sentence and exits 2.
+The reading by filed failure accounts for none of them, which is how a refusal added beside them
+ships driven by nothing, so they are driven here by cases of their own and read back the same way.
 """
 import ast
 import json
 from pathlib import Path
+import re
 
 import pytest
 
 from schemas.build import load_yaml
 from schemas.sol_presets import sol_reference
 from scripts.analysis import audit_sol
-from tests.guide_tables import Guide, filed, filings, stem, verdicts
+from tests.guide_tables import (Guide, driven, filed, filings, named_cases, rejections, stem,
+                                verdicts)
 from tests.verifier_artifacts import (DERIVED, write_documents, write_harbor_trial,
                                       write_standalone_output)
 from verify.inference.infer_verifier import _build_rewards, _build_rollout_rewards
@@ -969,7 +978,7 @@ def test_rejects_unusable_inputs(tmp_path):
         audit_sol.audit(LITE_TASK, -1.0)
     with pytest.raises(ValueError, match='finite number'):
         audit_sol.audit(LITE_TASK, float('inf'))
-    with pytest.raises(FileNotFoundError):
+    with pytest.raises(FileNotFoundError, match='No such result path'):
         audit_sol.collect_results(tmp_path / 'absent')
     (tmp_path / 'empty').mkdir()
     with pytest.raises(ValueError, match='No reward.json'):
@@ -978,7 +987,9 @@ def test_rejects_unusable_inputs(tmp_path):
     scoring, reference, summary, rewards, runtime = complete_score_run(tmp_path)
     directory = harbor_result(tmp_path, scoring, rewards, summary, runtime)
     (directory / 'verifier-config.json').unlink()
-    with pytest.raises(ValueError, match='verifier-config.json'):
+    # The file name alone reads as a piece of both sentences naming it; the contract that is
+    # absent is told from the one declaring no denominator unit by what each one asks for.
+    with pytest.raises(ValueError, match=re.escape('missing or malformed verifier-config.json')):
         audit_sol.collect_results(directory, root=ROOT)
 
 
@@ -1012,6 +1023,72 @@ def test_rejects_a_recorded_denominator_that_is_not_positive(tmp_path):
         contract.write_text(json.dumps(recorded))
         with pytest.raises(ValueError, match='scored baseline must be positive'):
             audit_sol.collect_results(directory, root=ROOT)
+
+
+def test_rejects_a_recorded_denominator_that_names_no_quantity(tmp_path):
+    """A denominator is declared under the quantity it was measured in, one of two names.
+
+    The unit survives this edit, so the contract passes the check above it and the denominator is
+    read where a reviewer would expect a number: a lookup failure deeper in the audit is what the
+    sentence replaces.
+    """
+    scoring, reference, summary, rewards, runtime = complete_score_run(tmp_path)
+    directory = harbor_result(tmp_path, scoring, rewards, summary, runtime)
+    contract = directory / 'verifier-config.json'
+    recorded = json.loads(contract.read_text())
+
+    del recorded['performance_baseline']['output_throughput']
+    assert recorded['performance_baseline']['unit']
+    contract.write_text(json.dumps(recorded))
+    with pytest.raises(KeyError, match='declares neither output_throughput nor steps_per_hour'):
+        audit_sol.collect_results(directory, root=ROOT)
+
+
+def test_rejects_a_recorded_contract_that_declares_no_correctness_gate(tmp_path):
+    """Every contract gates on one of the two kinds, and the audit recomputes the verdict.
+
+    A recorded contract carrying neither is not a stricter submission: nothing the result claims
+    about its correctness could be reproduced, so the audit prices none of it.
+    """
+    scoring, reference, summary, rewards, runtime = complete_score_run(tmp_path)
+    directory = harbor_result(tmp_path, scoring, rewards, summary, runtime)
+    contract = directory / 'verifier-config.json'
+    recorded = json.loads(contract.read_text())
+
+    del recorded['gate']
+    assert 'gate_policy' not in recorded
+    contract.write_text(json.dumps(recorded))
+    with pytest.raises(KeyError, match='declares neither a scalar gate nor a curve gate_policy'):
+        audit_sol.collect_results(directory, root=ROOT)
+
+
+def test_rejects_a_reward_record_that_is_not_an_object(tmp_path):
+    """Every audited quantity is read out of the reward record by name, so a list prices nothing."""
+    scoring, reference, summary, rewards, runtime = complete_score_run(tmp_path)
+    directory = harbor_result(tmp_path, scoring, rewards, summary, runtime)
+
+    (directory / 'reward.json').write_text(json.dumps([rewards]))
+    with pytest.raises(ValueError, match=re.escape('reward.json must contain a JSON object')):
+        audit_sol.collect_results(directory, root=ROOT)
+
+
+def test_rejects_a_receipt_that_claims_a_deployment_and_records_no_measurement(tmp_path):
+    """A run that never deployed is priced at zero; one that deployed owes a measurement.
+
+    Absent is zero only for the failure the receipt declares. A receipt that reports no deployment
+    failure and still published no throughput, in its rewards or in its summary, leaves the audit
+    with no numerator for the speedup every later check recomputes, so it is refused rather than
+    read as a zero nobody recorded.
+    """
+    scoring, reference, summary, rewards, runtime = complete_score_run(tmp_path)
+    recorded = {key: value for key, value in rewards.items() if key != 'output_throughput'}
+    assert recorded['deploy_success'] == 1
+    # The summary is the other place a measurement is published, so a receipt missing both is
+    # what reaches the refusal; a run that published one is audited against it instead.
+    directory = harbor_result(tmp_path, scoring, recorded, None, runtime)
+
+    with pytest.raises(ValueError, match='no measured throughput recorded'):
+        audit_sol.collect_results(directory, root=ROOT)
 
 
 def test_a_quantity_the_audit_did_not_derive_is_not_read_as_a_match():
@@ -1086,6 +1163,23 @@ def test_every_failure_the_audit_files_is_driven_by_a_named_case():
     # A name several branches file needs each branch held to its own sentence: the name alone
     # says a row will appear, not which of the branches wrote it.
     assert [stem(verdict) for verdict in found.undistinguished()] == []
+
+
+def test_every_refusal_of_the_audited_inputs_is_driven_by_a_named_case():
+    """What the audit raises is read where the reading by filed failure finds nothing.
+
+    An input it cannot price produces no record to file a verdict into, so the audit raises and
+    `main` prints that one sentence and exits 2. A refusal added beside those ships driven by
+    nothing otherwise: every case above audits an input the tool can read, so none of them ever
+    reaches one. The sentence is the whole of what a reviewer is handed here, so a case naming a
+    refusal only by a fragment several of them share is reported rather than credited.
+    """
+    found = driven(rejections(AUDIT), named_cases(SUITE))
+
+    assert found.read, f'{AUDIT} must build the refusals this suite drives'
+    assert [stem(built) for built in found.undriven()] == []
+    assert [stem(built) for built in found.positional()] == []
+    assert found.unspecific() == {}
 
 
 def test_the_audit_guide_tabulates_every_check_the_report_files():
