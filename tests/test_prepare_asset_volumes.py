@@ -11,9 +11,13 @@ contract pins, and `scripts/prepare/prepare_modal_model.py` and
 later run trusts to mean "this volume holds exactly those bytes". A manifest that the publishers
 cannot consume, a short or substituted input accepted as published, or a marker left behind for a
 different manifest would let a scored run measure inputs nobody pinned, so each refusal is asserted
-together with the absence of the marker that downstream steps read. The stream verification that
-earns that marker lives in `harbor_envs/modal/asset_verify.py` and is covered here too, because the
-model publisher copies that one file into its sandbox and runs it there against the frozen manifest.
+together with the absence of the marker that downstream steps read. All three are run by hand, once
+per asset, so the sentence a refusal leads with is the whole of what their operator is given: each
+one is driven by a case named for the listing, contract, or input defect it plants, and read back
+against the module so a reworded or newly added refusal cannot ship undriven. The stream
+verification that earns that marker lives in `harbor_envs/modal/asset_verify.py` and is covered
+here too, because the model publisher copies that one file into its sandbox and runs it there
+against the frozen manifest.
 
 Example:
   python3 -m pytest tests/test_prepare_asset_volumes.py -q
@@ -36,10 +40,16 @@ import types
 
 import pytest
 
+from tests.guide_tables import driven, named_cases, rejections, stem
+
 ROOT = Path(__file__).resolve().parents[1]
-FREEZE_SOURCE = ROOT / "scripts/prepare/freeze_hf_manifest.py"
-MODEL_SOURCE = ROOT / "scripts/prepare/prepare_modal_model.py"
-DATA_SOURCE = ROOT / "scripts/prepare/prepare_modal_data.py"
+FREEZE = "scripts/prepare/freeze_hf_manifest.py"
+MODEL = "scripts/prepare/prepare_modal_model.py"
+DATA = "scripts/prepare/prepare_modal_data.py"
+SUITE = "tests/test_prepare_asset_volumes.py"
+FREEZE_SOURCE = ROOT / FREEZE
+MODEL_SOURCE = ROOT / MODEL
+DATA_SOURCE = ROOT / DATA
 READY_FILE = ".rsibench-ready.json"
 COMMIT = "a" * 40
 ALLOWANCE = 128 * 1024 * 1024
@@ -267,6 +277,17 @@ def test_a_frozen_manifest_is_accepted_by_the_rules_the_publishers_apply(freeze)
         ([StubSibling("w.bin", 1, sha256="d" * 64), StubSibling("w.bin", 1, sha256="d" * 64)], None,
          COMMIT, "Duplicate asset"),
     ],
+    ids=["a_repository_listing_no_file_at_all",
+         "a_revision_that_resolved_to_no_immutable_commit",
+         "a_file_the_listing_reports_no_size_for",
+         "a_file_size_reported_as_a_boolean",
+         "a_file_size_reported_as_negative",
+         "a_small_git_file_the_endpoint_returned_no_bytes_for",
+         "a_git_file_too_large_to_identify_from_metadata",
+         "an_lfs_digest_that_is_not_a_sha_256",
+         "an_lfs_digest_spelled_in_upper_case",
+         "a_listed_path_that_escapes_the_repository_root",
+         "one_path_the_listing_names_twice"],
 )
 def test_a_listing_the_publishers_would_reject_fails_at_freeze_time(freeze, siblings, contents, sha, message):
     with pytest.raises(ValueError, match=message):
@@ -601,6 +622,9 @@ def test_a_manifest_beyond_the_bounded_transfer_allowance_is_refused(tmp_path, d
         (b"one\n\n", "Input exceeds frozen size"),
         (b"xne\n", "Input identity mismatch"),
     ],
+    ids=["a_local_input_shorter_than_the_frozen_file",
+         "a_local_input_longer_than_the_frozen_file",
+         "a_local_input_of_the_frozen_size_holding_other_bytes"],
 )
 def test_a_local_input_that_is_not_the_frozen_file_is_never_published(tmp_path, data_publisher, local, message):
     task = data_contract(tmp_path, {"questions.jsonl": b"one\n"})
@@ -906,9 +930,16 @@ def test_a_volume_holding_other_weights_is_refused_before_the_sandbox_starts(
         ({}, {"manifest_sha256": "0" * 64}, "Runtime and frozen model manifest disagree"),
         ({}, {"repository": "org/other"}, "Runtime and frozen model manifest disagree"),
         ({}, {"revision": "b" * 40}, "Runtime and frozen model manifest disagree"),
-        ({"revision": "main"}, {}, "immutable 40-digit commit"),
+        # The whole sentence: the freeze tool refuses a branch with a message carrying the same
+        # clause, and a fragment of it would go on passing whatever this publisher said instead.
+        ({"revision": "main"}, {}, "Hugging Face revision must be an immutable 40-digit commit"),
         ({"total_bytes": 1}, {}, "total_bytes does not match"),
     ],
+    ids=["a_contract_pinning_another_manifest_digest",
+         "a_contract_naming_another_repository",
+         "a_contract_naming_another_revision",
+         "a_manifest_frozen_at_a_branch_rather_than_a_commit",
+         "a_manifest_whose_total_contradicts_its_own_files"],
 )
 def test_a_model_contract_that_does_not_match_its_manifest_never_opens_a_sandbox(
         tmp_path, model_publisher, overrides, extra, message):
@@ -975,3 +1006,22 @@ def test_the_model_command_line_drives_one_preparation_and_honours_the_output_op
     monkeypatch.setattr(sys, "argv", ["prepare_modal_model.py", str(task), "--output", str(output)])
     module.main()
     assert json.loads((output / "receipt.json").read_text())["stage"] == "verified"
+
+
+# --- Every refusal of the three tools, read back against the modules -------------------------
+
+
+@pytest.mark.parametrize("module", [FREEZE, DATA, MODEL],
+                         ids=["the_manifest_freezer", "the_data_publisher", "the_model_publisher"])
+def test_every_refusal_of_a_preparation_tool_is_driven_by_a_named_case(module):
+    """What these three tools refuse is the last check before a digest is pinned in a task contract
+    or a readiness marker tells every later run a volume holds exactly those bytes, and each is run
+    by hand, so the sentence a refusal leads with is all its operator gets. Every refusal is
+    therefore driven here by a case named for the defect it plants, and read back against the
+    module so a reworded or newly added refusal cannot ship undriven."""
+    found = driven(rejections(module), named_cases(SUITE))
+
+    assert found.read, f"{module} must build the refusals this suite drives"
+    assert [stem(built) for built in found.undriven()] == []
+    assert [stem(built) for built in found.positional()] == []
+    assert found.unspecific() == {}

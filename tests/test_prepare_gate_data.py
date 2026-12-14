@@ -10,7 +10,10 @@ accuracy gate of every long-context task ever sees, and the digests it records a
 mount manifests pin. A tier that silently loses questions, a prompt longer than the serving context
 it was selected for, or a record the gate evaluator cannot render would weaken a calibrated gate
 without changing any task contract, so the selection rule, the recorded index, and the shape of
-each written record are all asserted here.
+each written record are all asserted here. The builder is run by hand, once per frozen subset, so
+the sentence it refuses with is the whole of what its operator is given: each refusal is driven by
+a case named for the source defect it plants and read back against the module, so a reworded or
+newly added refusal cannot ship undriven.
 
 Example:
   python3 -m pytest tests/test_prepare_gate_data.py -q
@@ -22,17 +25,21 @@ import hashlib
 import json
 import multiprocessing
 from pathlib import Path
+import re
 import sys
 
 import pytest
 
 from scripts.prepare import build_longbench_gate_data as builder
+from tests.guide_tables import driven, named_cases, rejections, stem
 from verify.resources import payload_dir
 
 sys.path.insert(0, str(payload_dir()))
 import longbench_eval  # noqa: E402 - the trusted gate payload the builder renders prompts with
 
 ROOT = Path(__file__).resolve().parents[1]
+BUILDER = "scripts/prepare/build_longbench_gate_data.py"
+SUITE = "tests/test_prepare_gate_data.py"
 OFFICIAL_COUNT = 503
 CHOICES = ("A", "B", "C", "D")
 
@@ -101,12 +108,20 @@ def test_the_context_is_carried_over_untouched():
     assert builder.to_sample(official_item(0, context=context))["context"] == context
 
 
-@pytest.mark.parametrize("missing", ["_id", "question", "answer", "context", "choice_C", "difficulty"])
+@pytest.mark.parametrize(
+    "missing",
+    ["_id", "question", "answer", "context", "choice_C", "difficulty"],
+    ids=["an_entry_with_no_identifier", "an_entry_with_no_question", "an_entry_with_no_answer",
+         "an_entry_with_no_context", "an_entry_missing_one_choice", "an_entry_with_no_difficulty"],
+)
 def test_an_entry_missing_an_official_field_is_refused(missing):
     item = official_item(0)
     del item[missing]
-    with pytest.raises(KeyError, match=missing):
+    with pytest.raises(KeyError) as caught:
         builder.to_sample(item)
+    # The column itself, not a substring of it: a bare field name also reads as a piece of the
+    # sentences the builder refuses a whole source file with, and would stand in for one of them.
+    assert caught.value.args == (missing,), "the refusal names the official column that is absent"
 
 
 # --- Selecting one tier ------------------------------------------------------------------------
@@ -230,9 +245,15 @@ def read_index(out_dir: Path) -> dict:
     return json.loads((out_dir / f"longbench_v2-gate-index-{builder.VERSION}.json").read_text())
 
 
-@pytest.mark.parametrize("count", [0, 1, 502, 504])
+@pytest.mark.parametrize(
+    "count",
+    [0, 1, 502, 504],
+    ids=["a_source_file_with_no_questions", "a_source_file_with_one_question",
+         "a_source_file_one_question_short", "a_source_file_one_question_long"],
+)
 def test_a_source_file_that_is_not_the_official_question_set_is_refused(tmp_path, monkeypatch, count):
-    with pytest.raises(ValueError, match="must contain 503 questions"):
+    with pytest.raises(ValueError, match=re.escape(
+            f"Official LongBench v2 must contain 503 questions, got {count}")):
         run_builder(tmp_path, monkeypatch, spread, count)
     assert not (tmp_path / "out").exists(), "nothing is written before the source is accepted"
 
@@ -308,6 +329,19 @@ def test_a_tier_that_no_question_fits_is_refused_instead_of_published_empty(tmp_
         run_builder(tmp_path, monkeypatch, lambda index: 300000)
     out_dir = tmp_path / "out"
     assert sorted(path.name for path in out_dir.iterdir()) == []
+
+
+def test_every_refusal_of_the_gate_builder_is_driven_by_a_named_case():
+    """The frozen subsets this builder writes are pinned by digest in every long-context manifest,
+    so a defect it admits scores a calibrated gate against questions nobody selected. Each refusal
+    it spells is therefore driven here by a case named for the source defect it plants, read back
+    against the module so a reworded or newly added refusal cannot ship undriven."""
+    found = driven(rejections(BUILDER), named_cases(SUITE))
+
+    assert found.read, f"{BUILDER} must build the refusals this suite drives"
+    assert [stem(built) for built in found.undriven()] == []
+    assert [stem(built) for built in found.positional()] == []
+    assert found.unspecific() == {}
 
 
 def test_the_file_names_the_task_manifests_mount_are_the_names_the_builder_writes():
