@@ -299,6 +299,23 @@ import below except PyAV.
   question fits. The cases that plant a missing official column assert the field off the caught
   `KeyError` rather than matching on its name, because a bare column name reads as a piece of both
   those sentences and would otherwise stand in for one of them.
+  Reading one module at a time is what both halves of that crediting leave open: a sentence names a
+  refusal by containment, so a case naming one tool's refusal names an identically worded refusal of
+  any other tool just as readily, and a message interpolating a value at both ends leaves a joiner
+  for a stem that a longer sentence of some other tool carries as a piece of its own.
+  `tests/guide_tables.py:held_refusals()` reads which modules a suite holds and which suites each of
+  those readings is handed, off the calls the suites make rather than off a list kept beside the
+  readings; `held_across()` collects the suites credited to one module wherever they are written;
+  and `shared_drivers()` reports a sentence naming the refusals of several modules credited from the
+  suite holding it. That sentence is where the hazard becomes a wrong credit: the reading of either
+  module passes on a case that may have driven the other, and the tool nothing drove reads as
+  covered. Two tools sharing a sentence that no shared suite reaches are left alone, since neither
+  reading is handed the other's cases — the two SOL analysis tools refuse an unusable run path in
+  the same words and are each read from a suite of their own, which is what a reading pointed at a
+  suite driving both tools would take away. A name in either position that these readings cannot
+  resolve to a module, and a call handed cases they cannot follow, are refused rather than passed
+  over: a reading that stopped early would report the modules it did reach as the whole of what the
+  suites hold, and nothing would say otherwise.
   A tool that hands a reviewer a report instead of raising refuses the same way, and
   `tests/guide_tables.py:verdicts()` reads those refusals where `rejections()` finds none: the
   offline SOL audit files one verdict per check — a name, a status, and the sentence a reviewer

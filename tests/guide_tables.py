@@ -113,6 +113,19 @@ place - off the helper that hands the refusal back, in both dialects this suite 
 is read nowhere else: a fixture key or a planted value that happens to read as a piece of a message
 would stand in for a sentence no case ever asserted.
 
+Crediting reads one module at a time, and a sentence names a refusal by containment, so neither
+half says that the module being read is the one a case reached: two tools refusing a path an
+operator typed with one sentence are told apart by nothing any case can hold, and a message
+interpolating a value at either end leaves a stem short enough for a longer sentence of some other
+tool to carry. The modules these readings hold, and the suites each of them is credited from, are
+therefore also read together - off the calls the suites themselves make rather than off a list kept
+by hand - and a sentence naming the refusals of several modules credited from the suite holding it
+is reported. That sentence is where the hazard turns into a wrong reading: the reading of either
+module passes on a case that may have driven the other, and a tool nothing drove reads as covered.
+Two tools sharing a stem that no shared suite reaches cost nothing and are left alone; once one
+sentence reaches both, either it says which tool spoke, or one of the tools is reworded until it
+can.
+
 A tool that hands a reviewer a report instead of raising refuses the same way, and its refusal is a
 row of that report: a check filed under a name, at a status, with the sentence a reviewer reads
 beside it. The failing status is the one that asks for something to be done, so it is the one read
@@ -234,6 +247,15 @@ DECLARED_IDS = "ids"
 # the argument and the position of the row. A reference to one of those is a reference to whatever
 # currently sits at that index, so a sentence held only there is held under no name at all.
 A_CASE = "test_"
+# How a suite says which module the refusals it drives are held against: it calls the reading on the
+# rejections of that module. Both names are part of the judgement - a call to the crediting reading
+# alone says nothing about which of its arguments is a module - and a suite holding several modules
+# spells the module as the parameter of the table driving the case, so all three spellings are read.
+HELD_BY = "driven"
+HELD_OVER = "rejections"
+# How the same call says which suites those refusals are credited from: it is handed the named cases
+# of one suite, or of several where a tool refuses from an entry point another suite drives.
+CREDITED_TO = "named_cases"
 
 
 # How a tool that reviews a record publishes its verdicts: one call per check, filing a name, the
@@ -903,16 +925,15 @@ def catching_helpers(module: ast.Module) -> frozenset[str]:
         helpers |= found
 
 
-def parameterized_sentences(tree: ast.Module, case: ast.AST, argument: str, *,
-                            escaped: bool = False) -> list[tuple[str | None, str]] | None:
-    """Return the sentence each row of one parameterized case carries, with the id it declares.
+def parameterized_cells(tree: ast.Module, case: ast.AST,
+                        argument: str) -> list[tuple[str | None, ast.AST]] | None:
+    """Return the cell each row of one parameterized case carries in one column, with its id.
 
-    `None` is returned for an argument no table of this case parameterizes, which is how a sentence
+    `None` is returned for an argument no table of this case parameterizes, which is how a value
     bound to a module constant beside the case is told from one a table supplies. A row of a table
-    that declares no ids carries its sentence under no declared id. A row whose sentence the case
-    escapes into its pattern carries text rather than a pattern, and is read as such.
+    that declares no ids carries its cell under no declared id.
     """
-    found: list[tuple[str | None, str]] = []
+    found: list[tuple[str | None, ast.AST]] = []
     parameterized = False
     for decorator in getattr(case, "decorator_list", []):
         if not (isinstance(decorator, ast.Call)
@@ -926,13 +947,25 @@ def parameterized_sentences(tree: ast.Module, case: ast.AST, argument: str, *,
         rows = displayed_rows(tree, decorator.args[1]) or []
         ids = [keyword.value for keyword in decorator.keywords if keyword.arg == DECLARED_IDS]
         declared = [declared_id(row) for row in (displayed_rows(tree, ids[0]) or ())] if ids else []
-        read = asserted_sentence if escaped else matched_sentence
         for index, row in enumerate(rows):
             if column >= len(row):
                 continue
-            found.append((declared[index] if index < len(declared) else None,
-                          read(tree, row[column])))
+            found.append((declared[index] if index < len(declared) else None, row[column]))
     return found if parameterized else None
+
+
+def parameterized_sentences(tree: ast.Module, case: ast.AST, argument: str, *,
+                            escaped: bool = False) -> list[tuple[str | None, str]] | None:
+    """Return the sentence each row of one parameterized case carries, with the id it declares.
+
+    A row whose sentence the case escapes into its pattern carries text rather than a pattern, and
+    is read as such.
+    """
+    cells = parameterized_cells(tree, case, argument)
+    if cells is None:
+        return None
+    read = asserted_sentence if escaped else matched_sentence
+    return [(declared, read(tree, cell)) for declared, cell in cells]
 
 
 def declared_id(row: Iterable[ast.AST]) -> str | None:
@@ -1025,6 +1058,132 @@ def driven(found: Iterable[Built], cases: Iterable[Case]) -> Driven:
     cases = tuple(cases)
     return Driven(read, tuple((case.name, sentence, built) for built in read for case in cases
                               for sentence in case.texts if names_refusal(sentence, built)))
+
+
+def held_refusals(suite: str) -> dict[str, tuple[str, ...]]:
+    """Return the modules one test suite holds the refusals of, with the suites credited for each.
+
+    A suite says what it holds by the call it makes: the crediting reading, over the rejections of a
+    module it names, given the cases of one or more suites. The module is spelled outright, bound to
+    a constant of the suite, or carried by the table parameterizing the case - a suite holding
+    several modules writes the third - and all three are resolved, because the point of reading them
+    together is that no module of the checkout drops out of it silently.
+
+    The suites are read because they are what the sentences come from: a tool whose entry point
+    refuses before it reads anything is driven from the command-line suite beside its own, and every
+    sentence held there is one this reading has to weigh against the other modules as well.
+
+    A module built by a call is not read: a case of the readings' own suite writes a synthetic module
+    into a tree of its own and holds the reading to that, which is no module of this checkout and
+    nothing another module could collide with. A name that resolves to no spelling, and a call whose
+    cases come from somewhere this reading cannot follow, are refused instead - both are a module of
+    the checkout this reading would otherwise stop at.
+    """
+    tree = parsed(suite)
+    found: dict[str, list[str]] = {}
+    for node in ast.walk(tree):
+        if not (isinstance(node, ast.Call) and stated_name(node.func) == HELD_BY
+                and len(node.args) > 1):
+            continue
+        over = node.args[0]
+        if not (isinstance(over, ast.Call) and stated_name(over.func) == HELD_OVER and over.args):
+            continue
+        named = over.args[0]
+        if not isinstance(named, (ast.Constant, ast.Name)):
+            continue
+        held = module_spellings(tree, node, named, suite)
+        credited = [spelling for read in ast.walk(node.args[1])
+                    if isinstance(read, ast.Call) and stated_name(read.func) == CREDITED_TO
+                    and read.args and isinstance(read.args[0], (ast.Constant, ast.Name))
+                    for spelling in module_spellings(tree, node, read.args[0], suite)]
+        if not credited:
+            raise ValueError(f"{suite}: the refusal reading held over {', '.join(held)} is credited "
+                             "to cases this reading cannot follow")
+        for module in held:
+            found.setdefault(module, []).extend(credited)
+    return {module: tuple(dict.fromkeys(suites)) for module, suites in found.items()}
+
+
+def held_across(suites: Iterable[str]) -> dict[str, tuple[str, ...]]:
+    """Return the modules a group of test suites hold the refusals of, with every suite credited.
+
+    A module is held by more than one suite where a suite of its own reads it beside the suite of
+    the command entering it, so the suites are collected per module rather than per call: what the
+    reading below weighs is every case the module may be credited from, wherever it is written.
+    """
+    held: dict[str, tuple[str, ...]] = {}
+    for suite in suites:
+        for module, credited in held_refusals(suite).items():
+            held[module] = tuple(dict.fromkeys(held.get(module, ()) + credited))
+    return held
+
+
+def shared_drivers(held: Mapping[str, Iterable[str]]) -> dict[str, tuple[str, ...]]:
+    """Return each sentence a suite holds that names the refusals of several modules it is read for.
+
+    `driven()` credits the refusals of a single module, and `names_refusal()` credits a sentence by
+    containment, so a sentence written for the module being read names a refusal of another module
+    just as readily. Two shapes do that. Two tools may refuse the same thing in the same words, and
+    then no sentence any case holds can say which of them spoke. Or a message may interpolate a value
+    at both ends, leaving a joiner for a stem, which a longer sentence of some other tool carries as
+    a piece of its own.
+
+    Neither is a wrong credit on its own. A reading is handed the cases of named suites, so a module
+    can only be credited with a case of a suite it is read from, and a sentence held somewhere those
+    readings never meet names the second refusal without ever standing in for it. What is read here
+    is therefore the sentences of each suite against the modules credited from that suite alone: a
+    sentence naming the refusals of two of them is one neither reading can tell from a case that
+    drove the other tool, and the tool nothing drove reads as covered. A suite feeding one module is
+    read for nothing, and so is a module no such suite reaches; of the rest, the refusals read are
+    the ones carrying a name, as `driven()` reads them, since a statement spelling none is credited
+    to no case in the first place.
+    """
+    credited: dict[str, list[str]] = {}
+    for module, suites in held.items():
+        for suite in suites:
+            credited.setdefault(suite, []).append(module)
+    read = {module: tuple(built for built in rejections(module) if A_NAME.search(stem(built)))
+            for modules in credited.values() if len(modules) > 1 for module in modules}
+    found: dict[str, tuple[str, ...]] = {}
+    for suite, modules in credited.items():
+        for case in named_cases(suite) if len(modules) > 1 else ():
+            for sentence in case.texts:
+                naming = tuple(sorted(module for module in modules
+                                      if any(names_refusal(sentence, one) for one in read[module])))
+                if len(naming) > 1:
+                    found[f"{suite}:{case.name or 'an unnamed row'}: {sentence}"] = naming
+    return found
+
+
+def module_spellings(tree: ast.Module, call: ast.AST, named: ast.AST, suite: str) -> list[str]:
+    """Return the modules one argument of a held reading names, through whatever spells it.
+
+    A table parameterizing the case is read first, since a parameter is what the rows of such a
+    table are bound to, and a constant of the suite is read where no table supplies one. Both
+    arguments of such a reading name a module of this checkout - the tool whose refusals are read,
+    and the suite each sentence comes from - so the refusal below says which name it could not
+    resolve rather than which of the two positions carried it.
+    """
+    if isinstance(named, ast.Constant):
+        return spelled_modules(tree, named)
+    case = next((scope for scope in enclosing_scopes(tree, call)
+                 if isinstance(scope, (ast.FunctionDef, ast.AsyncFunctionDef))), None)
+    carried = parameterized_cells(tree, case, named.id) if case is not None else None
+    cells = [cell for _, cell in carried] if carried is not None else [named]
+    found = [text for cell in cells for text in spelled_modules(tree, cell)]
+    if not found:
+        raise ValueError(f"{suite}: the refusal reading names {named.id}, which spells no module "
+                         "this reading can resolve")
+    return found
+
+
+def spelled_modules(tree: ast.Module, cell: ast.AST) -> list[str]:
+    """Return the module one cell of such a table spells, outright or through a constant."""
+    spelled = string_literals(cell)
+    if spelled or not isinstance(cell, ast.Name):
+        return spelled
+    bound = bound_values(tree).get(cell.id, ())
+    return string_literals(bound[0]) if len(bound) == 1 else []
 
 
 @dataclass(frozen=True)

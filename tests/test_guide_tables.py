@@ -50,6 +50,19 @@ citable and a row numbered by position is not - along with the three readings th
 a failure no case reaches, one reached only from a numbered row, and a sentence short enough to name
 two failures at once.
 
+That crediting reads one module at a time, so the modules those readings are called on, and the
+suites each call is handed, are read off the calls themselves and held here as well: a module
+spelled outright, bound to a constant of the suite, or carried by the table driving a case, a
+reading handed the cases of a second suite beside its own, and the shapes refused rather than
+passed over - a name in either position that nothing spells, and cases this reading cannot follow -
+since a reading that stopped early would report the modules it did reach as the whole of what the
+suites hold. What
+reading them together says is which sentence names the refusals of two modules at once, so that
+either reading credits a case that may have driven the other: it is held here on two tools worded
+alike, on a joiner some other tool carries inside a sentence of its own, on the sentence no shared
+suite reaches, which costs nothing, and on this checkout, where the one pair sharing a sentence is
+kept apart by the suites each of its tools is read from.
+
 A tool that hands a reviewer a report rather than raising is read the same way, with the row it
 files standing where a rejection would be: the name it files a verdict under and the sentence it
 renders beside it are what a case reads back, so only the failing status is a finding anyone owes a
@@ -86,6 +99,8 @@ from tests.guide_tables import (
     filed,
     filings,
     groups,
+    held_across,
+    held_refusals,
     hook_entry_points,
     imported_names,
     named_cases,
@@ -105,6 +120,7 @@ from tests.guide_tables import (
     returned_texts,
     self_calls,
     shapes,
+    shared_drivers,
     stem,
     unexplained,
     unregistered,
@@ -2119,6 +2135,287 @@ def test_a_re_raise_that_spells_only_punctuation_is_left_out_of_the_reading(tmp_
     """)))
     assert [stem(built) for built in found.read] == [GRACE]
     assert found.undriven() == () and found.positional() == () and found.unspecific() == {}
+
+
+def test_a_suite_says_which_module_it_holds_by_the_call_it_makes(tmp_path):
+    """What a suite holds is read off the reading it calls rather than off a list kept beside these
+    readings, because a list is what goes stale: a suite added, renamed, or pointed at a second tool
+    would leave the list describing a checkout that no longer exists, and nothing would say so."""
+    module = written(tmp_path, A_WATCHED_RUN)
+    # The suite names its own path, as a suite holding a tool of this checkout does, so the path it
+    # is read by is the one its source has to spell.
+    cases = str(tmp_path / "test_subject.py")
+
+    assert held_refusals(suite(tmp_path, f'''
+        def test_every_refusal_of_the_watcher_is_driven():
+            found = driven(rejections("{module}"), named_cases("{cases}"))
+            assert found.undriven() == ()
+    ''')) == {module: (cases,)}
+
+
+def test_a_module_a_suite_binds_to_a_constant_is_resolved_through_the_binding(tmp_path):
+    """A suite spells the module and its own path once at the top and uses them from every case it
+    holds them in, which is the shape most of this checkout's suites are written in."""
+    module = written(tmp_path, A_WATCHED_RUN)
+    cases = str(tmp_path / "test_subject.py")
+
+    assert held_refusals(suite(tmp_path, f'''
+        WATCHER = "{module}"
+        SUITE = "{cases}"
+
+
+        def test_every_refusal_of_the_watcher_is_driven():
+            found = driven(rejections(WATCHER), named_cases(SUITE))
+            assert found.undriven() == ()
+
+
+        def test_no_refusal_of_the_watcher_is_driven_by_a_numbered_row():
+            assert driven(rejections(WATCHER), named_cases(SUITE)).positional() == ()
+    ''')) == {module: (cases,)}
+
+
+def test_a_suite_holding_several_modules_is_read_off_the_table_driving_its_case(tmp_path):
+    """One body holding a tool at a time is how a suite covering a family of them is written, and the
+    module is then a parameter - so the rows are what name the modules, and each is read."""
+    data = written(tmp_path, A_WATCHED_RUN)
+    model = tmp_path / "second.py"
+    model.write_text(dedent(A_WATCHED_RUN).lstrip())
+    cases = str(tmp_path / "test_subject.py")
+
+    assert held_refusals(suite(tmp_path, f'''
+        DATA = "{data}"
+        MODEL = "{model}"
+        SUITE = "{cases}"
+
+
+        @pytest.mark.parametrize("module", [DATA, MODEL], ids=["the_data_tool", "the_model_tool"])
+        def test_every_refusal_of_a_volume_tool_is_driven(module):
+            assert driven(rejections(module), named_cases(SUITE)).undriven() == ()
+    ''')) == {data: (cases,), str(model): (cases,)}
+
+
+def test_a_reading_handed_the_cases_of_a_second_suite_credits_both_of_them(tmp_path):
+    """A tool refusing at its entry point before it reads anything is driven from the suite of the
+    command rather than from its own, so the cases a reading is given are part of what it holds: a
+    sentence written in that suite is one this module may be credited with."""
+    module = written(tmp_path, A_WATCHED_RUN)
+    cases = str(tmp_path / "test_subject.py")
+    entered = str(tmp_path / "test_command.py")
+
+    assert held_refusals(suite(tmp_path, f'''
+        WATCHER = "{module}"
+        SUITE = "{cases}"
+        COMMAND_SUITE = "{entered}"
+
+
+        def test_every_refusal_of_the_watcher_is_driven():
+            found = driven(rejections(WATCHER),
+                           [*named_cases(SUITE), *named_cases(COMMAND_SUITE)])
+            assert found.undriven() == ()
+    ''')) == {module: (cases, entered)}
+
+
+def test_a_module_built_by_a_call_is_left_out_of_what_a_suite_holds(tmp_path):
+    """The cases above hold these readings to a module written into a tree of their own, which is no
+    module of this checkout and nothing any tool of it could share a sentence with."""
+    assert held_refusals(suite(tmp_path, '''
+        def test_a_refusal_no_case_names_is_reported_as_undriven(tmp_path):
+            found = driven(rejections(written(tmp_path, A_WATCHED_RUN)),
+                           named_cases(suite(tmp_path, A_CASE)))
+            assert found.undriven() == ()
+    ''')) == {}
+
+
+def test_a_module_a_reading_is_held_over_that_nothing_spells_is_refused(tmp_path):
+    """A module named by something this reading cannot resolve is a tool of the checkout it would
+    otherwise stop at, and a reading that stopped would report the modules it did reach as the whole
+    of what the suites hold - the one answer that must not be arrived at quietly."""
+    cases = str(tmp_path / "test_subject.py")
+
+    with pytest.raises(ValueError, match="spells no module this reading can resolve"):
+        held_refusals(suite(tmp_path, f'''
+            SUITE = "{cases}"
+
+
+            def test_every_refusal_of_a_volume_tool_is_driven(module):
+                assert driven(rejections(module), named_cases(SUITE)).undriven() == ()
+        '''))
+
+
+def test_a_suite_a_reading_is_credited_to_that_nothing_spells_is_refused_as_well(tmp_path):
+    """Both arguments of such a reading name a module of this checkout, and a suite nothing spells
+    leaves the sentences it was going to supply out of the weighing just as quietly - so the same
+    refusal covers it, and says which name it could not resolve rather than which position held it.
+    """
+    module = written(tmp_path, A_WATCHED_RUN)
+
+    with pytest.raises(ValueError, match="names SUITE, which spells no module"):
+        held_refusals(suite(tmp_path, f'''
+            WATCHER = "{module}"
+
+
+            def test_every_refusal_of_the_watcher_is_driven():
+                assert driven(rejections(WATCHER), named_cases(SUITE)).undriven() == ()
+        '''))
+
+
+def test_a_reading_credited_to_cases_this_reading_cannot_follow_is_refused(tmp_path):
+    """Which suites a reading is handed decides which sentences could stand in for one another, so a
+    call whose cases come from somewhere unresolvable is refused rather than read as a module held
+    against nothing: the sentences it credits would be weighed against no other tool at all."""
+    module = written(tmp_path, A_WATCHED_RUN)
+
+    with pytest.raises(ValueError, match="credited to cases this reading cannot follow"):
+        held_refusals(suite(tmp_path, f'''
+            WATCHER = "{module}"
+
+
+            def test_every_refusal_of_the_watcher_is_driven():
+                assert driven(rejections(WATCHER), collected_cases()).undriven() == ()
+        '''))
+
+
+def test_the_suites_holding_one_module_are_collected_across_the_whole_group(tmp_path):
+    """A module read by a suite of its own and by the suite of some other tool that calls it is
+    credited from both, and the sentences of both are what any other module it is read beside has to
+    be told apart from."""
+    module = written(tmp_path, A_WATCHED_RUN)
+    first = str(tmp_path / "test_subject.py")
+    second = tmp_path / "test_second.py"
+    second.write_text(dedent(f'''
+        def test_every_refusal_of_the_watcher_is_driven_from_here_too():
+            assert driven(rejections("{module}"), named_cases("{second}")).undriven() == ()
+    ''').lstrip())
+
+    held = held_across([suite(tmp_path, f'''
+        def test_every_refusal_of_the_watcher_is_driven():
+            assert driven(rejections("{module}"), named_cases("{first}")).undriven() == ()
+    '''), str(second)])
+
+    assert held == {module: (first, str(second))}
+
+
+def test_a_sentence_naming_the_refusals_of_two_modules_one_suite_holds_is_reported(tmp_path):
+    """Two tools written from the same report refuse the same thing in the same words, and then the
+    sentence a case holds says nothing about which of them spoke: the reading of either module
+    credits it, so the tool nobody drove reads as covered by the case that drove the other."""
+    watcher = written(tmp_path, A_WATCHED_RUN)
+    entered = tmp_path / "command.py"
+    entered.write_text(dedent("""
+        def main(pods, rank):
+            if rank >= len(pods):
+                raise SystemExit(f"rank-{rank} is outside the topology of {len(pods)} pods")
+    """).lstrip())
+    cases = suite(tmp_path, """
+        def test_a_rank_outside_the_topology_is_refused():
+            with pytest.raises(ValueError, match="is outside the topology"):
+                watch([], 1, 9)
+    """)
+
+    assert shared_drivers({watcher: (cases,), str(entered): (cases,)}) == {
+        f"{cases}:test_a_rank_outside_the_topology_is_refused: is outside the topology":
+            tuple(sorted((watcher, str(entered)))),
+    }
+
+
+def test_a_sentence_naming_a_refusal_no_shared_suite_reads_is_left_alone(tmp_path):
+    """Crediting is handed the cases of named suites, so two tools sharing a sentence cost nothing
+    while each is read from its own: a case of one suite is never weighed against the other module,
+    and reporting the pair anyway would ask for a rewording that buys no case anything."""
+    watcher = written(tmp_path, A_WATCHED_RUN)
+    entered = tmp_path / "command.py"
+    entered.write_text(dedent("""
+        def main(pods, rank):
+            if rank >= len(pods):
+                raise SystemExit(f"rank-{rank} is outside the topology of {len(pods)} pods")
+    """).lstrip())
+    cases = suite(tmp_path, """
+        def test_a_rank_outside_the_topology_is_refused():
+            with pytest.raises(ValueError, match="is outside the topology"):
+                watch([], 1, 9)
+    """)
+    command = tmp_path / "test_command.py"
+    command.write_text(dedent("""
+        def test_a_rank_outside_the_topology_is_refused_by_the_command():
+            with pytest.raises(SystemExit, match="is outside the topology"):
+                main([], 9)
+    """).lstrip())
+
+    assert shared_drivers({watcher: (cases,), str(entered): (str(command),)}) == {}
+
+
+def test_a_stem_a_longer_sentence_of_another_tool_carries_is_reported(tmp_path):
+    """A message interpolating a value at both ends leaves a joiner for a stem, and a joiner is what
+    some other tool spells in the middle of a sentence of its own - so a case shortened to it names
+    both tools even though neither was worded after the other."""
+    admitted = written(tmp_path, """
+        def admit(label, expected, observed):
+            if observed != expected:
+                raise ValueError(f"{label}: expected {expected}, observed {observed}")
+    """)
+    packed = tmp_path / "bundle.py"
+    packed.write_text(dedent("""
+        def pack(label, digest):
+            if digest != frozen(label):
+                raise ValueError(f"{label}: manifest digest differs from the task: expected "
+                                 f"{frozen(label)}")
+    """).lstrip())
+    cases = suite(tmp_path, """
+        def test_a_mismatched_observation_is_refused():
+            with pytest.raises(ValueError, match=": expected "):
+                admit("baseline", "PASS", "FAIL")
+    """)
+
+    assert shared_drivers({admitted: (cases,), str(packed): (cases,)}) == {
+        f"{cases}:test_a_mismatched_observation_is_refused: : expected ":
+            tuple(sorted((admitted, str(packed)))),
+    }
+
+
+def test_a_refusal_that_spells_no_name_is_no_sentence_for_two_tools_to_share(tmp_path):
+    """Such a statement is credited to no case by the crediting reading either, so holding two tools
+    apart by it would report a pair nothing could ever have been credited across."""
+    watcher = written(tmp_path, """
+        def watch(pods, grace, task):
+            if grace <= 0:
+                raise ValueError(f"{task}: {grace}")
+    """)
+    entered = tmp_path / "command.py"
+    entered.write_text(dedent("""
+        def main(task, rank):
+            if rank < 0:
+                raise SystemExit(f"{task}: {rank}")
+    """).lstrip())
+    cases = suite(tmp_path, """
+        def test_a_grace_of_zero_is_refused():
+            with pytest.raises(ValueError, match=": "):
+                watch([], 0, "a-task")
+    """)
+
+    assert shared_drivers({watcher: (cases,), str(entered): (cases,)}) == {}
+
+
+def test_no_sentence_this_checkout_holds_names_the_refusals_of_two_tools_at_once():
+    """The modules read here are the ones the suites of this checkout call these readings on, and
+    the suites are the ones each call is handed, so what this reports grows with the checkout rather
+    than with a list anybody remembers to extend. A pair reported here is answered one of two ways:
+    the sentence is tightened until it says which tool spoke, or one of the tools is reworded.
+
+    What keeps the pair below off this reading is the second half of the judgement rather than the
+    wording, and that is the half a change could take away: pointing either reading at the suite of
+    the command both tools are entered through would credit each of them with the other's case."""
+    held = held_across(sorted(name for name in Repo.from_git(ROOT).tracked
+                              if name.startswith("tests/")
+                              and PurePosixPath(name).name.startswith("test_")))
+
+    assert shared_drivers(held) == {}
+    assert {"scripts/analysis/audit_sol.py", "scripts/release/export_source.py"} <= set(held), \
+        "the modules this holds are read off the calls the suites make, so a tool held by one is here"
+    assert shared_drivers({module: ("tests/test_audit_sol.py",) for module in
+                           ("scripts/analysis/audit_sol.py",
+                            "scripts/analysis/summarize_results.py")}), \
+        "two tools of this checkout refuse an unusable run path in the same words, and what keeps " \
+        "either credit honest is that no suite is read for both"
 
 
 # One tool that reviews a recorded result and files a verdict per check instead of raising. The
