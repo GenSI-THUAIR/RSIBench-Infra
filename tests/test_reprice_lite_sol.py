@@ -27,9 +27,12 @@ import pytest
 
 from schemas.sol_presets import sol_reference
 from scripts.analysis.reprice_lite_sol import reprice, sha256
+from tests.guide_tables import driven, named_cases, rejections, stem
 
 ROOT = Path(__file__).resolve().parents[1]
-CALCULATOR = ROOT / 'scripts/analysis/reprice_lite_sol.py'
+REPRICER = 'scripts/analysis/reprice_lite_sol.py'
+SUITE = 'tests/test_reprice_lite_sol.py'
+CALCULATOR = ROOT / REPRICER
 EVIDENCE = ROOT / 'docs/evidence/sol'
 # The selection the calculator makes over the evidence directory. The LLaDA capture is named
 # outside this pattern because it is repriced by the routing calculator beside it.
@@ -819,6 +822,25 @@ def test_a_refusal_withholds_the_capture_it_refused_and_keeps_the_rows_before_it
     assert result['process'].returncode != 0
     assert [row['task'] for row in result['document']['results']] == ['infer-repeat-demo-1b']
     assert result['document']['provenance']['source_commit'] == result['commit']
+
+
+def test_every_refusal_of_the_recost_is_driven_by_a_named_case():
+    """A refusal of this calculator stops a published number from being republished, so each one is
+    driven here by a case whose name states what about the recost it refuses.
+
+    The refusals reach whoever runs the recost two ways: one is raised at the caller that priced a
+    batch, and the two that stop a capture from being published are printed on the error stream of
+    the command the cases above drive. Both are read, because what the operator is handed is the
+    sentence either way. Keeping this complete is what makes a reworded refusal part of the recost
+    it belongs to rather than a silent edit: the calculator is frozen by the digest the receipt
+    records, so a change here is republished with the evidence or not made at all.
+    """
+    found = driven(rejections(REPRICER), named_cases(SUITE))
+
+    assert found.read, f'{REPRICER} must build the refusals this suite drives'
+    assert [stem(built) for built in found.undriven()] == []
+    assert [stem(built) for built in found.positional()] == []
+    assert found.unspecific() == {}
 
 
 def test_the_native_package_source_supplies_the_runtime_module_the_receipt_digests(tmp_path):

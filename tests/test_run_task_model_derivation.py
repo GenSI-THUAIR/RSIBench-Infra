@@ -21,8 +21,11 @@ import yaml
 from harbor.cli.utils import resolve_environment_spec
 from harbor.models.environment_type import EnvironmentType
 from scripts.run import run_task_model
+from tests.guide_tables import driven, named_cases, rejections, stem
 
 ROOT = Path(__file__).resolve().parents[1]
+LAUNCHER = 'scripts/run/run_task_model.py'
+SUITE = 'tests/test_run_task_model_derivation.py'
 MODAL_ADAPTER = 'harbor_envs.modal:ModalEnvironment'
 UPSTREAM_MODAL = 'harbor.environments.modal:ModalEnvironment'
 TRAIN_TASK = 'tasks/train-mimo-7b-sft-fp8'
@@ -203,6 +206,28 @@ class ModelOverrideTest(unittest.TestCase):
                 self.assertEqual(result.code, 0)
                 self.assertFalse(result.derived)
                 self.assertIn('provider/model', result.argv)
+
+
+class RefusalCompletenessTest(unittest.TestCase):
+    """Every refusal this launcher spells must be driven by a case named for the call it refuses."""
+
+    def test_every_refusal_of_the_launcher_is_driven_by_a_named_case(self):
+        """This is the only command a scored run is started through, and a run it derives wrongly
+        costs the GPU hours it takes to find that out, so each ambiguous call it refuses is driven
+        here by a case whose name states what about the call cannot be resolved.
+
+        A refusal reaches the operator as the error panel the command-line framework prints rather
+        than as an exception a caller catches, which is why the cases above hold their sentences
+        against the error stream and the reading credits them from there. The statement that hands
+        the exit status of the Harbor run back spells no sentence to drive: what it carries is the
+        status of the child, and the run it started has already reported whatever failed in it.
+        """
+        found = driven(rejections(LAUNCHER), named_cases(SUITE))
+
+        self.assertTrue(found.read, f'{LAUNCHER} must build the refusals this suite drives')
+        self.assertEqual([stem(built) for built in found.undriven()], [])
+        self.assertEqual([stem(built) for built in found.positional()], [])
+        self.assertEqual(found.unspecific(), {})
 
 
 if __name__ == '__main__':

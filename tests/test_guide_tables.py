@@ -39,14 +39,20 @@ A table that covers a module completely is read the other way round as well, so 
 read per `raise` statement rather than per literal: what a row has to cover is a rejection, and the
 exception each one builds is what separates a failure an operator reads from an invariant about the
 call the module was handed. Both properties of that reading are held here too - no statement may
-drop a text, and a message assembled around a measurement stays coverable by one of its pieces.
+drop a text, and a message assembled around a measurement stays coverable by one of its pieces. What
+such a statement spells is the text its message carries rather than every literal written under it:
+a literal a further call under the exception consumes is that call's input - the key a value is read
+back under, a word of the command line a launcher hands the process it starts - and a statement
+whose whole argument is a call spells no message of its own at all, so both are held here as well.
 
 A third direction reads the suite instead of the module, because neither of the two says a failure
 is still reached: the cases of a suite are credited with the failures the sentences they hold name,
 under the name pytest runs each case as. Both halves of that are held here on synthetic suites -
-which sentence a case holds, since a pattern spends part of itself on shape and an assertion about
-a caught message spends none, and which name carries it, since a row of a table that declares ids is
-citable and a row numbered by position is not - along with the three readings that crediting leaves:
+which sentence a case holds, since a pattern spends part of itself on shape, an assertion about a
+caught message spends none, and a tool entered as a command hands a caller nothing to catch at all,
+so the case holds its sentence against the output of that command instead, and which name carries
+it, since a row of a table that declares ids is citable and a row numbered by position is not -
+along with the three readings that crediting leaves:
 a failure no case reaches, one reached only from a numbered row, and a sentence short enough to name
 two failures at once.
 
@@ -352,6 +358,37 @@ def test_a_raise_that_does_not_name_its_exception_still_contributes_its_text(tmp
     assert raised_texts(module) == ["probe could not be delivered", "probe"]
     assert [rejection.exception for rejection in rejections(module)] == [None]
     assert rejections(module)[0].quoted_by("probe could not be delivered")
+
+
+def test_a_literal_a_call_under_the_message_consumes_is_not_text_the_message_carries(tmp_path):
+    """What a call takes as an argument is that call's input - the field a value is read back under,
+    the stand-in a lookup substitutes for a missing one - and an operator never sees it. The text
+    the call is made *on* is read, because that is text it weaves into what it hands back: the
+    separator between the parts of a joined message reaches the operator in the message."""
+    found = rejections(written(tmp_path, """
+        def publish(record) -> None:
+            if not record.get("reproduced"):
+                raise ValueError(f"reproduction mismatch: {record.get('tail', '<none>')}")
+            if record["failures"]:
+                raise ValueError("; ".join(sorted(record["failures"])))
+    """))
+
+    assert [rejection.texts for rejection in found] == [("reproduction mismatch: ",), ("; ",)]
+
+
+def test_a_raise_whose_whole_argument_is_a_call_spells_no_message_of_its_own(tmp_path):
+    """A launcher hands the exit status of the command it started back as its own, and the words of
+    that command line are arguments of the call it started it with, not a message. Reading one of
+    them as the sentence of a refusal would leave a statement nobody can name in every reading it
+    reaches: no case can hold a word of a command line, and no row of a guide can quote one."""
+    found = rejections(written(tmp_path, """
+        def launch(binary, forwarded) -> None:
+            raise SystemExit(subprocess.call([binary, "run", *forwarded]))
+    """))
+
+    assert [(rejection.exception, rejection.texts) for rejection in found] == [("SystemExit", ())]
+    assert driven(found, ()).undriven() == ()
+    assert coverage([], found).unnamed == ()
 
 
 def test_a_nested_helper_is_classified_by_its_own_promise(tmp_path):
@@ -1911,13 +1948,70 @@ def test_a_sentence_asserted_about_anything_but_a_caught_refusal_is_left_unread(
 
 def test_a_sentence_a_case_states_a_message_must_not_carry_is_read_as_held_by_nobody(tmp_path):
     """Such a case asserts the absence of the sentence, so crediting it would report the refusal it
-    names as driven by a case that passes precisely while nothing reaches it."""
+    names as driven by a case that passes precisely while nothing reaches it.
+
+    Both dialects state the absence, and both are read the same way: one names a method the reading
+    leaves out of the assertions it follows, the other writes a bare negated comparison, and the
+    sentence stands in neither. Reading only the first would credit a suite for whichever refusal it
+    says a message does not carry - which is the refusal of some *other* branch of the same module,
+    the one a case asserting the absence is usually written to tell apart from the one it drove.
+    """
     assert named_cases(suite(tmp_path, """
         class WatchTest(unittest.TestCase):
             def test_a_grace_of_zero_is_refused_for_the_window_alone(self):
                 with self.assertRaises(ValueError) as raised:
                     watch([], 0, 0)
                 self.assertNotIn("is outside the topology", str(raised.exception))
+
+
+        def test_a_grace_of_zero_is_refused_before_the_topology_is_read():
+            with pytest.raises(ValueError) as refusal:
+                watch([], 0, 0)
+            assert "is outside the topology" not in str(refusal.value)
+    """)) == ()
+
+
+def test_a_sentence_a_case_holds_against_the_output_of_a_command_is_read_as_one_it_holds(tmp_path):
+    """A tool entered as a command reports its refusals on the output of that command rather than as
+    an exception its caller catches: a launcher hands its own refusal to the command-line framework,
+    which prints it and exits the process, and a tool driven as a child writes it on the error stream
+    of that child. The case is still what holds the sentence and still what has a name, so it is read
+    through whatever the harness of the suite hands the stream back on - an attribute of a completed
+    process, that process out of a mapping a helper returns, or a call of the suite that flattens a
+    framed panel to one line before the comparison."""
+    found = named_cases(suite(tmp_path, """
+        def test_a_capture_that_does_not_reproduce_is_refused(tmp_path):
+            result = recost(tmp_path, captures=[UNREPRODUCED])
+            assert "reproduction mismatch" in result["process"].stderr
+            assert result["document"] is None
+
+
+        class LaunchTest(unittest.TestCase):
+            def test_two_models_without_an_agent_are_refused(self):
+                result = launch("--model", "one", "--model", "two")
+                self.assertEqual(result.code, 2)
+                self.assertIn("one non-empty model", rejection(result.stderr))
+
+            def test_a_task_outside_the_dataset_is_refused(self):
+                self.assertIn("names tasks outside this dataset", build(["absent"]).stdout)
+    """))
+    assert {case.name: case.texts for case in found} == {
+        "test_a_capture_that_does_not_reproduce_is_refused": ("reproduction mismatch",),
+        "test_two_models_without_an_agent_are_refused": ("one non-empty model",),
+        "test_a_task_outside_the_dataset_is_refused": ("names tasks outside this dataset",),
+    }
+
+
+def test_a_sentence_a_case_states_the_output_of_a_command_must_not_carry_is_held_by_nobody(tmp_path):
+    """The same reading as for a caught message, for the same reason: such a case passes precisely
+    while the refusal it names reaches nobody, so crediting it would report that refusal as driven by
+    a case that is red only when it is reached."""
+    assert named_cases(suite(tmp_path, """
+        class LaunchTest(unittest.TestCase):
+            def test_a_named_agent_takes_a_model_without_deriving_a_config(self):
+                result = launch("--agent", "oracle", "--model", "one")
+                self.assertNotIn("exactly one configured agent", result.stderr)
+                assert "one non-empty model" not in result.stdout
     """)) == ()
 
 

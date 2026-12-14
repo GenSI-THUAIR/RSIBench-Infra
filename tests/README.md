@@ -188,7 +188,14 @@ import below except PyAV.
   read, because a case holds its sentence wherever its dialect puts it — at the `match=` keyword a
   pytest expectation names its pattern at, beside the class `assertRaisesRegex` expects, or, where
   the expectation carries no pattern, in an `assertEqual` or `assertIn` about the message of the
-  exception it caught. A
+  exception it caught. A refusal that never reaches a case as an exception is read the same way,
+  off the assertion holding the output of the command against it: a tool entered through a
+  command-line framework hands its own refusal to that framework, which prints it and exits the
+  process, and a tool driven as a child reports every refusal on that child's streams. The case is
+  still what holds the sentence and still what has a name, so both streams are read — a tool may
+  announce a refusal on the one it reports progress on — through whatever the suite hands the stream
+  back on: an attribute of the completed process, that process out of a mapping a helper returns, or
+  a call of the suite that flattens a framed panel to one line before the comparison. A
   suite driving a family of refusals through one call may also catch in a helper of its own and
   hand the exception, or its message, back for each case to assert about; such a helper is read by
   what it returns, so the sentence still lands on the case that called it. `driven()` credits each
@@ -199,7 +206,8 @@ import below except PyAV.
   other. Nothing else in a suite is read: a fixture key or a planted value that happens to read as
   a piece of a message would stand in for a sentence no case ever asserted, which is why a bare
   `.value` is read only off a name an expectation of that case bound, a sentence a case states the
-  message must *not* carry is read as held by nobody, and a table assembled in a way this reading
+  message or the output must *not* carry is read as held by nobody — such a case passes precisely
+  while the refusal it names reaches nobody — and a table assembled in a way this reading
   cannot resolve to rows is read as no rows rather than as an empty one. Declare `ids=` naming the
   defect each row of such a table plants. Both route guides hold the modules their troubleshooting
   tables document completely to this reading: `tests/test_training_guide.py` the offline compiler,
@@ -299,6 +307,21 @@ import below except PyAV.
   question fits. The cases that plant a missing official column assert the field off the caught
   `KeyError` rather than matching on its name, because a bare column name reads as a piece of both
   those sentences and would otherwise stand in for one of them.
+  The last two tools of this checkout that spell refusals of their own are held through the output
+  of the command they are entered as. `tests/test_run_task_model_derivation.py` holds the launcher
+  every scored run is started through, because a run it derives wrongly costs the GPU hours it takes
+  to find that out: each ambiguous call it refuses is driven by a case named for what about the call
+  cannot be resolved, and those cases read the refusal off the error panel the command-line framework
+  prints rather than off an exception, since the framework is what turns the launcher's refusal into
+  an exit status. `tests/test_reprice_lite_sol.py` holds the SOL recost the same way, split across
+  both arrivals: the refusal of an unusable forward cost is raised at the caller that priced a batch,
+  while the two that stop a capture from being republished reach an operator on the error stream of
+  the command. Keeping that reading complete is what makes a reworded refusal part of the recost it
+  belongs to - the calculator is frozen by the digest its receipt records, so a change to it is
+  republished with the evidence or not made at all. Neither tool owes a case for the statement
+  handing a child's exit status back: such a statement spells no sentence of its own, as the words of
+  the command line it starts are that call's arguments rather than a message, so `rejections()`
+  reports no text for it and `driven()` leaves it out for the reason it leaves a bare re-raise out.
   Reading one module at a time is what both halves of that crediting leave open: a sentence names a
   refusal by containment, so a case naming one tool's refusal names an identically worded refusal of
   any other tool just as readily, and a message interpolating a value at both ends leaves a joiner

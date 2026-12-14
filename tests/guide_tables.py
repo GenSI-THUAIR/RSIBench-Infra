@@ -234,6 +234,18 @@ CAUGHT = frozenset({"value", "exception"})
 # read: `assertNotIn` states a sentence the message must *not* carry, and an assertion about a
 # prefix or about the truth of something holds no sentence a refusal could be credited to.
 ASSERTED_BY = frozenset({"assertEqual", "assertIn"})
+# The comparisons a case states a sentence is carried by, written where the dialect of the suite
+# asserts with a bare comparison rather than with a method. Only these are read, for the reading
+# `assertNotIn` is left out of `ASSERTED_BY` for: a case asserting that a sentence is *absent*
+# passes precisely while the refusal naming it reaches nobody, so crediting it would report that
+# refusal as driven by a case which is red only once something does reach it.
+HOLDS_A_SENTENCE = (ast.In, ast.Eq)
+# How a case holds a refusal that never reaches it as an exception. A launcher hands its own refusal
+# to the command-line framework, which prints it and exits the process, and an entry point driven as
+# a child reports every refusal on the error stream of that child: either way the sentence is written
+# in the case, and the case is still what has a name, but nothing the case caught carries it. Both
+# streams are read, because a tool may announce a refusal on the stream it reports progress on.
+REPORTED = frozenset({"stderr", "stdout"})
 # What a `match=` pattern spends on the shape of a message rather than on its text. A run of literal
 # text ends at each of these, because what follows is matched by position or by repetition and is
 # not text the message has to carry.
@@ -470,6 +482,37 @@ class Rejection(Built):
     exception: str | None
 
 
+def message_literals(statement: ast.Raise) -> list[str]:
+    """Return the text one `raise` spells in the message it builds, in the order it is written.
+
+    A literal a further call under the exception takes as an argument is text that call consumes,
+    not text the message carries: the key a value is read back under, a word of the command line a
+    launcher hands the process it starts, the fallback a lookup substitutes for a missing field. The
+    text such a call is made *on* is read, because that is text it weaves into what it hands back -
+    the separator a joiner puts between the parts reaches an operator, and the template a formatter
+    fills is the message. What the exception itself is constructed out of is read for the same
+    reason, so the sentence of every refusal that spells one is still read whole.
+
+    A statement whose whole argument is a call therefore spells no message of its own, which is how
+    it already reads at run time: what it carries is the value that call returned, built wherever
+    that call built it.
+    """
+    consumed: set[int] = set()
+
+    def descend(node: ast.AST, nested: bool) -> None:
+        if nested:
+            consumed.add(id(node))
+        inner = nested or (isinstance(node, ast.Call) and node is not statement.exc)
+        for child in ast.iter_child_nodes(node):
+            called = isinstance(node, ast.Call) and child is node.func
+            descend(child, nested if called else inner)
+
+    descend(statement, False)
+    return [node.value for node in ast.walk(statement)
+            if isinstance(node, ast.Constant) and isinstance(node.value, str)
+            and id(node) not in consumed]
+
+
 def rejections_in(node: ast.AST) -> list[Rejection]:
     """Return one record per `raise` statement under one node, in the order the parser reads them."""
     found: list[Rejection] = []
@@ -477,7 +520,7 @@ def rejections_in(node: ast.AST) -> list[Rejection]:
         if not isinstance(child, ast.Raise):
             continue
         built = stated_name(child.exc.func) if isinstance(child.exc, ast.Call) else None
-        found.append(Rejection(texts=tuple(string_literals(child)), exception=built))
+        found.append(Rejection(texts=tuple(message_literals(child)), exception=built))
     return found
 
 
@@ -814,6 +857,20 @@ def named_cases(module: str) -> tuple[Case, ...]:
             if not isinstance(side, ast.Call) and not caught.read(side):
                 add(owner, asserted_sentence(tree, side))
 
+    def reported(owner: str | None, sides: Iterable[ast.AST]) -> None:
+        """Read what one assertion about the output of a command compares that output with.
+
+        A sentence held this way is held by the same case under the same name; what differs is only
+        how the refusal reached it. The call reading the stream is never read as a sentence itself,
+        as a call is never read as one in an assertion about a caught message either.
+        """
+        sides = list(sides)
+        if not any(reports_output(side) for side in sides):
+            return
+        for side in sides:
+            if not isinstance(side, ast.Call) and not reports_output(side):
+                add(owner, asserted_sentence(tree, side))
+
     def read(node: ast.AST, case: ast.AST | None, caught: Caught) -> None:
         """Read one node for a sentence, under the case whose body it is written in.
 
@@ -836,8 +893,11 @@ def named_cases(module: str) -> tuple[Case, ...]:
                 expected(case, owner, node.args[1])
             if called in ASSERTED_BY:
                 asserted(owner, node.args, caught)
-        if isinstance(node, ast.Compare):
+                reported(owner, node.args)
+        if isinstance(node, ast.Compare) and all(isinstance(operator, HOLDS_A_SENTENCE)
+                                                 for operator in node.ops):
             asserted(owner, (node.left, *node.comparators), caught)
+            reported(owner, (node.left, *node.comparators))
         for child in ast.iter_child_nodes(node):
             read(child, case, caught)
 
@@ -875,6 +935,29 @@ class Caught:
                 return any(self.read(argument) for argument in node.args)
             return getattr(node.func, "attr", None) in self.helpers
         return False
+
+
+def reports_output(node: ast.AST) -> bool:
+    """Say whether one expression reads the output of a command the case ran.
+
+    The stream is read off whatever the harness of the suite hands back - an attribute of the
+    completed process, or that process out of the mapping a helper returns - and through a call of
+    the suite that reshapes it, because a refusal printed as a framed panel is flattened to one line
+    before it is compared. Only the arguments of such a call are followed: what it is named says
+    nothing, while a call reading the stream in its arguments hands back what it read of it.
+
+    Nothing is scoped to the case here, unlike a caught message: `stderr` and `stdout` are the
+    streams of a command and name nothing else a case of this checkout compares a sentence against,
+    whereas `.value` is an attribute of all sorts of things.
+    """
+    node = node.value if isinstance(node, ast.Await) else node
+    if isinstance(node, ast.Attribute):
+        return node.attr in REPORTED or reports_output(node.value)
+    if isinstance(node, ast.Subscript):
+        return reports_output(node.value)
+    if isinstance(node, ast.Call):
+        return any(reports_output(argument) for argument in node.args)
+    return False
 
 
 def caught_in(case: ast.AST, helpers: frozenset[str]) -> Caught:
