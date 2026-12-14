@@ -66,7 +66,7 @@ number must not silently replace that evidence for every audited directory.
 
 | Check | Fails when | Skipped when |
 | --- | --- | --- |
-| `sol_evidence_sha256` | The cited SOL evidence file no longer matches its recorded digest | The task has no published preset for the audited hardware |
+| `sol_evidence_sha256` | Never: evidence that no longer matches its recorded digest is refused by the preset's own integrity checks, and reported as `sol_reference_resolved` | No reference resolved for the audited hardware, whether none is published for it or the published one was refused |
 | `sol_reference_resolved` | A published preset exists but its integrity checks reject it | No preset exists for the hardware |
 | `baseline_denominator` | The run's denominator differs from the repository baseline | No recorded run (manual pricing) |
 | `baseline_unit` | The run's throughput unit differs from the task contract | No recorded run |

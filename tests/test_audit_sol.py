@@ -1,4 +1,11 @@
-"""Offline audit of recorded results: recomputed speedup, gates, and SOL identity."""
+"""Offline audit of recorded results: recomputed speedup, gates, and SOL identity.
+
+The audit refuses nothing: it files a verdict per check and hands a reviewer the report, so the
+failing row is what a submission is held up by and the detail beside it is the whole of what that
+reviewer is given. Each failure the tool can file is therefore driven below by a case named for
+the receipt it plants, and the branches that file one name are held apart by the sentence each
+one renders, so a reworded or newly added failure cannot ship with nothing reaching it.
+"""
 import ast
 import json
 from pathlib import Path
@@ -8,6 +15,7 @@ import pytest
 from schemas.build import load_yaml
 from schemas.sol_presets import sol_reference
 from scripts.analysis import audit_sol
+from tests.guide_tables import Guide, filed, filings, stem, verdicts
 from tests.verifier_artifacts import (DERIVED, write_documents, write_harbor_trial,
                                       write_standalone_output)
 from verify.inference.infer_verifier import _build_rewards, _build_rollout_rewards
@@ -16,6 +24,9 @@ from verify.training.rl_gate import evaluate_semantic_families, infra_error_resu
 from verify.training.train_verifier import _build_rewards as _build_training_rewards
 
 ROOT = Path(__file__).resolve().parents[1]
+AUDIT = 'scripts/analysis/audit_sol.py'
+SUITE = 'tests/test_audit_sol.py'
+GUIDE = Guide('docs/sol-audit.md')
 LITE_TASK = 'infer-qwen3p8-27b'
 H20_TASK = 'infer-glm5p3-744b'
 TRAIN_TASK = 'train-mimo-7b-sft-fp8'
@@ -367,6 +378,29 @@ def test_rejects_a_result_whose_denominator_was_replaced(tmp_path):
     assert audit_sol.main(['--result-dir', str(directory)]) == 1
 
 
+def test_rejects_a_result_priced_in_a_unit_the_task_contract_does_not_name(tmp_path):
+    """A speedup is a ratio of two throughputs, which only means something in one unit.
+
+    The denominator itself is untouched here, so the arithmetic still reproduces; what the
+    receipt no longer agrees with the contract on is what the numbers count.
+    """
+    scoring, reference, summary, rewards, runtime = complete_score_run(tmp_path, speedup=1.5)
+    contract = load_yaml(ROOT / 'tasks' / LITE_TASK / 'task.yaml')['verifier']['scoring']
+    declared = contract['performance_baseline']['unit']
+    scoring['performance_baseline'] = {**scoring['performance_baseline'],
+                                       'unit': f'{declared}/gpu'}
+    directory = harbor_result(tmp_path, scoring, rewards, summary, runtime)
+
+    [record] = audit_sol.collect_results(directory, root=ROOT)
+    assert failures(record) == ['baseline_unit']
+    assert details(record)['baseline_unit'] == (
+        f"run unit {declared + '/gpu'!r} vs contract {declared!r}")
+    # The report still prices the measurement, in the unit the audited run recorded.
+    assert record['unit'] == f'{declared}/gpu'
+    assert record['speedup'] == pytest.approx(1.5)
+    assert audit_sol.main(['--result-dir', str(directory)]) == 1
+
+
 def test_rejects_a_frozen_sol_reference_that_differs_from_the_repository(tmp_path):
     scoring, reference, summary, rewards, runtime = complete_score_run(tmp_path, speedup=1.5)
     tampered = {**reference,
@@ -379,6 +413,12 @@ def test_rejects_a_frozen_sol_reference_that_differs_from_the_repository(tmp_pat
         {**runtime, 'sol_reference_sha256': reference_digest(tampered)})
     [record] = audit_sol.collect_results(consistent, root=ROOT)
     assert 'sol_reference_identity' in failures(record)
+    # The detail names the field that drifted, which is the whole of what a reviewer can act
+    # on: the digest below agrees, so the receipt is internally consistent and only the
+    # repository disagrees with it.
+    assert details(record)['sol_reference_identity'] == (
+        'frozen SOL reference differs from the current repository preset in '
+        'sol_throughput_estimate')
     assert statuses(record)['sol_reference_sha256'] == audit_sol.OK
     assert 'sol_score_recomputed' in failures(record)
 
@@ -420,6 +460,13 @@ def test_rejects_a_recorded_gate_verdict_that_contradicts_the_threshold(tmp_path
 
     [record] = audit_sol.collect_results(directory, root=ROOT)
     assert 'correctness_gate' in failures(record)
+    # The detail names both verdicts and the threshold they were judged against, so a
+    # reviewer can see which of the two the receipt got wrong.
+    gate = scoring['gate']
+    assert details(record)['correctness_gate'] == (
+        'recomputed fail vs recorded accuracy_within_tolerance=1 for '
+        f"{gate['kind']} center {float(gate['center'])} "
+        f"tolerance {float(gate['tolerance'])} ({gate.get('comparison', 'two_sided')})")
     assert record['gate']['passed'] is False and record['reward'] == 0.0
 
 
@@ -464,7 +511,7 @@ def test_rejects_a_training_receipt_that_contradicts_its_gate_result(tmp_path):
     directory = training_result(tmp_path / 'silent', gate_result=silent)
     [record] = audit_sol.collect_results(directory, root=ROOT)
     assert failures(record) == ['gate_failure_count']
-    assert 'FAIL names 0 failure(s)' in details(record)['gate_failure_count']
+    assert details(record)['gate_failure_count'] == 'gate status FAIL names 0 failure(s)'
 
     directory = training_result(tmp_path / 'verdict', gate_result=curve_gate_result())
     (directory / 'gate-result.json').write_text(json.dumps(curve_gate_result(drifted=True)))
@@ -472,8 +519,9 @@ def test_rejects_a_training_receipt_that_contradicts_its_gate_result(tmp_path):
     assert record['gate']['passed'] is False and record['reward'] == 0.0
     assert sorted(failures(record)) == ['correctness_gate', 'gate_failure_count',
                                         'reward_recomputed']
-    assert 'gate_passed=1' in details(record)['correctness_gate']
-    assert "gate_status='PASS'" in details(record)['correctness_gate']
+    assert details(record)['correctness_gate'] == (
+        f'recomputed curve gate {CURVE_KIND} -> FAIL '
+        "vs recorded gate_passed=1, gate_status='PASS'")
 
     # Neither status is scorable: the verifier retries instead of publishing a score.
     for gate_result in (infra_error_result('node lost before readiness'),
@@ -505,7 +553,12 @@ def test_prices_a_training_result_that_published_no_usable_gate_result(tmp_path)
     broken = training_result(tmp_path / 'broken', gate_result=['not an object'], rewards=scored)
     [record] = audit_sol.collect_results(broken, root=ROOT)
     assert sorted(failures(record)) == ['correctness_gate', 'gate_failure_count']
-    assert 'not a JSON object' in details(record)['correctness_gate']
+    # Neither quantity can be recomputed from a document that is not the published object,
+    # so both rows name the same reason rather than one of them reading as a disagreement.
+    unverifiable = (f'gate result is not a JSON object; curve gate {CURVE_KIND} '
+                    'is unverifiable')
+    assert details(record)['correctness_gate'] == unverifiable
+    assert details(record)['gate_failure_count'] == unverifiable
 
 
 def test_prices_a_training_receipt_that_recorded_no_failure_count(tmp_path):
@@ -1014,6 +1067,47 @@ def test_every_lookup_failure_the_audit_raises_carries_a_sentence_to_render():
     for description in raised:
         assert ' ' in description, f'{description!r} reads as a key name, not as a sentence'
         assert audit_sol.rejection(KeyError(description)) == description
+
+
+def test_every_failure_the_audit_files_is_driven_by_a_named_case():
+    """A failure nothing reaches promises a reviewer a finding the audit can no longer produce.
+
+    The audit raises only on an input it cannot price at all; everything it has to say about a
+    result it prices, it files into the report, so what this suite is held to is the failing
+    rows rather than the `raise` statements read above. A check added to the module, or a
+    branch of one reworded, shows up here as a failure nobody drives rather than as a case
+    that quietly stopped reaching the branch it was written for.
+    """
+    found = filed(verdicts(AUDIT), filings(SUITE))
+
+    assert found.read, f'{AUDIT} must file the failures this suite drives'
+    assert [verdict.name for verdict in found.undriven()] == []
+    assert [verdict.name for verdict in found.positional()] == []
+    # A name several branches file needs each branch held to its own sentence: the name alone
+    # says a row will appear, not which of the branches wrote it.
+    assert [stem(verdict) for verdict in found.undistinguished()] == []
+
+
+def test_the_audit_guide_tabulates_every_check_the_report_files():
+    """The Checks table is how a reviewer looks a finding up, so it is held both ways.
+
+    A check no row names leaves a reviewer with a row of the report and nowhere to read what
+    it means, and a row naming a check the tool no longer files sends them to a finding that
+    cannot appear. A check that only ever reports says so in its own row as well: a failure
+    condition stated for one is a finding a reviewer would act on and never see.
+    """
+    [table] = GUIDE.tables('Checks')
+    assert table[0] == ['Check', 'Fails when', 'Skipped when']
+    tabulated = {name: row for row in table[1:] for name in GUIDE.quotes(row[0])}
+
+    found = verdicts(AUDIT)
+    assert all(verdict.name for verdict in found), f'{AUDIT} files a check under no readable name'
+    assert sorted(tabulated) == sorted({verdict.name for verdict in found})
+
+    fails = {verdict.name for verdict in found if verdict.fails()}
+    for name, row in tabulated.items():
+        assert row[1].startswith('Never') is (name not in fails), (
+            f'{name}: the row and the module disagree on whether this check can fail')
 
 
 def test_rejects_a_recorded_contract_whose_denominator_names_no_throughput(tmp_path):

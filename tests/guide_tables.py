@@ -109,6 +109,20 @@ asserts about the message it caught, and - where the suite catches a family of r
 place - off the helper that hands the refusal back, in both dialects this suite is written in. It
 is read nowhere else: a fixture key or a planted value that happens to read as a piece of a message
 would stand in for a sentence no case ever asserted.
+
+A tool that hands a reviewer a report instead of raising refuses the same way, and its refusal is a
+row of that report: a check filed under a name, at a status, with the sentence a reviewer reads
+beside it. The failing status is the one that asks for something to be done, so it is the one read
+here, and the cases of a suite are held to it as they are held to a rejection - every failure the
+tool can file is driven by a named case, under the name a row of a guide or a review of the module
+would cite. A name composed out of the quantity being reconciled is read through the values the loop
+carries, because a verdict a reviewer meets under a rendered name is still a verdict owed a case.
+
+Driving is read at the name, and what a case asserts about the sentence filed beside it is read as
+well, because one name is often filed by several branches: a case asserting only that the check
+failed drove whichever branch its record reached and says nothing about the rest, so a branch whose
+sentence no case tells apart from the sentences its siblings file is reported rather than left to
+pass on the strength of a sibling's case.
 """
 from __future__ import annotations
 
@@ -207,6 +221,18 @@ DECLARED_IDS = "ids"
 # the argument and the position of the row. A reference to one of those is a reference to whatever
 # currently sits at that index, so a sentence held only there is held under no name at all.
 A_CASE = "test_"
+
+
+# How a tool that reviews a record publishes its verdicts: one call per check, filing a name, the
+# status it reached, and the sentence a reviewer reads beside it. Only the failing status makes a
+# verdict one a guide sends a reviewer to; the other two are what the same check reports when it
+# passed or when the result carried nothing for it to reconcile.
+FILED_BY = "_check"
+FAILED_STATUS = "FAILED"
+STATUS_NAMES = ("OK", FAILED_STATUS, "SKIPPED")
+# What a case wraps a list of filed failures in before comparing it, since the order they were filed
+# in is not what it asserts. The wrapper is read off before the call under it is recognized.
+SORTED_BY = frozenset({"sorted", "set", "list", "tuple", "frozenset"})
 
 
 # The annotations a function uses to promise a container of failure texts to its caller.
@@ -968,6 +994,296 @@ def driven(found: Iterable[Built], cases: Iterable[Case]) -> Driven:
     cases = tuple(cases)
     return Driven(read, tuple((case.name, sentence, built) for built in read for case in cases
                               for sentence in case.texts if names_refusal(sentence, built)))
+
+
+@dataclass(frozen=True)
+class Verdict(Built):
+    """One verdict a tool files into the report a reviewer acts on, and the statuses it files it at.
+
+    A tool that audits a record does not reject it: it files a verdict per check and leaves the
+    reviewer to read them, so the counterpart of a rejection here is one call that files one - the
+    name it files the verdict under, which is the column a reviewer greps and a guide tabulates,
+    and the pieces of the sentence it renders beside it, read the way a rejection's message is read.
+    The statuses say which of them a branch can file: a check the tool only ever reports is not a
+    failure anyone can be sent to, and a name filed at a failure by several branches needs each one
+    told apart, because the name alone cannot say which branch a reviewer is looking at.
+    """
+
+    name: str | None
+    statuses: frozenset[str]
+
+    def fails(self) -> bool:
+        """Say whether this statement can file its verdict as a failure."""
+        return FAILED_STATUS in self.statuses
+
+
+def spelled_texts(node: ast.AST) -> list[str]:
+    """Return the pieces of text one expression spells, leaving out the values it interpolates.
+
+    A detail is assembled the way a message is - a literal, an f-string, a branch appended to one -
+    and what it spells is the text between the gaps. The literals inside a gap are not part of it:
+    the key an interpolation looks a recorded quantity up under is text no reviewer ever reads, and
+    it is often the longest literal of the statement, which would make it the stem of the sentence.
+    """
+    if isinstance(node, ast.Constant):
+        return [node.value] if isinstance(node.value, str) else []
+    if isinstance(node, ast.JoinedStr):
+        return [part.value for part in node.values
+                if isinstance(part, ast.Constant) and isinstance(part.value, str)]
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+        return spelled_texts(node.left) + spelled_texts(node.right)
+    if isinstance(node, ast.IfExp):
+        return spelled_texts(node.body) + spelled_texts(node.orelse)
+    return []
+
+
+def filed_texts(tree: ast.Module, node: ast.AST) -> list[str]:
+    """Return the pieces of the sentence one filed verdict renders, through a name it was bound to.
+
+    A branch that files the same sentence under two names builds it once and hands both calls the
+    local it bound it to, so the pieces of that binding are the sentence of each - resolved like
+    any other value a scope decides, rather than left to read as a statement spelling no text.
+    """
+    if isinstance(node, ast.Name):
+        return [text for scope in enclosing_scopes(tree, node)
+                for value in bound_values(scope).get(node.id, ())
+                for text in spelled_texts(value)]
+    return spelled_texts(node)
+
+
+def filed_names(tree: ast.Module, node: ast.AST) -> tuple[str, ...]:
+    """Return the names one call files its verdict under, which a branch may spell three ways.
+
+    A name is spelled outright, bound to a local the whole helper files under - which is how a
+    helper that files one check names it once - or composed out of the quantity being reconciled
+    and a suffix, which files one verdict per value the loop carries and so names as many. A name
+    spelled any other way is returned as none, which reports the verdict as driven by nothing
+    rather than crediting it to whatever a looser reading would have guessed.
+    """
+    if isinstance(node, ast.Constant):
+        return (node.value,) if isinstance(node.value, str) else ()
+    scopes = enclosing_scopes(tree, node)
+    if isinstance(node, ast.Name):
+        return tuple(dict.fromkeys(
+            text for scope in scopes for value in bound_values(scope).get(node.id, ())
+            for text in string_literals(value)))
+    if isinstance(node, ast.JoinedStr):
+        appended = "".join(value.value for value in node.values
+                           if isinstance(value, ast.Constant) and isinstance(value.value, str))
+        carried = {name.id for value in node.values if isinstance(value, ast.FormattedValue)
+                   for name in ast.walk(value.value) if isinstance(name, ast.Name)}
+        return tuple(dict.fromkeys(
+            f"{head}{appended}" for scope in scopes for loop in ast.walk(scope)
+            if isinstance(loop, ast.For)
+            and carried & {name.id for name in ast.walk(loop.target) if isinstance(name, ast.Name)}
+            for head in string_literals(loop.iter)))
+    return ()
+
+
+def verdicts(module: str, *, filed_by: str = FILED_BY) -> tuple[Verdict, ...]:
+    """Return one record per verdict one module files, in the order the parser reads them."""
+    tree = parsed(module)
+    found: list[Verdict] = []
+    for call in (node for node in ast.walk(tree) if isinstance(node, ast.Call)):
+        if stated_name(call.func) != filed_by or len(call.args) < 3:
+            continue
+        filed_at = frozenset(name.id for name in ast.walk(call.args[1])
+                             if isinstance(name, ast.Name)) & frozenset(STATUS_NAMES)
+        texts = tuple(dict.fromkeys(filed_texts(tree, call.args[2])))
+        for name in filed_names(tree, call.args[0]) or (None,):
+            found.append(Verdict(texts=texts, name=name, statuses=filed_at))
+    return tuple(found)
+
+
+@dataclass(frozen=True)
+class Readings:
+    """The helpers one suite reads a filed report through, and the status it reads as a failure.
+
+    They are named rather than discovered: a suite reads a report through helpers of its own, and
+    a reading that took any call handing back a list of names would credit a case with a verdict it
+    only asserted was reported, or was absent, instead of with one it asserted had failed.
+    """
+
+    listed: str = "failures"
+    status: str = "statuses"
+    detail: str = "details"
+    failed: str = FAILED_STATUS
+
+
+@dataclass(frozen=True)
+class Filing:
+    """What one case of a suite reads back off a filed report, under the name pytest runs it under.
+
+    A case drives a failure by the name it is filed under - the column the report prints - and holds
+    the branch that filed it by the sentence it holds that name's detail to. Both are read, because
+    the name says a reviewer will see the row at all and the sentence says which branch wrote it.
+    A sentence is kept as the pieces it spells rather than as its longest one, since a case holding
+    a whole rendered detail spells every piece of the branch and the one it spends most of its
+    length on is the tail, which is not where two branches of a name differ.
+    """
+
+    name: str | None
+    failed: frozenset[str]
+    held: tuple[tuple[str, tuple[str, ...]], ...]
+
+
+def reads_report(node: ast.AST, helper: str) -> bool:
+    """Say whether one expression reads a report through one helper, however it is wrapped.
+
+    A case comparing a whole list of failures sorts it first, since the order they were filed in is
+    not what it asserts, so the wrapper is read off before the call under it is recognized.
+    """
+    while isinstance(node, ast.Call) and stated_name(node.func) in SORTED_BY and node.args:
+        node = node.args[0]
+    return isinstance(node, ast.Call) and stated_name(node.func) == helper
+
+
+def read_under(node: ast.AST, helper: str) -> str | None:
+    """Return the verdict name one expression reads out of a report, where it reads one by name."""
+    if (isinstance(node, ast.Subscript) and reads_report(node.value, helper)
+            and isinstance(node.slice, ast.Constant) and isinstance(node.slice.value, str)):
+        return node.slice.value
+    return None
+
+
+def spelled_pieces(tree: ast.Module, node: ast.AST) -> tuple[str, ...]:
+    """Return the pieces of text one assertion spells, through a name the case bound it to.
+
+    A case holding two rows of one report to the same sentence binds it beside them, so the pieces
+    of that binding are what each of those assertions spells. It is resolved against the scopes the
+    assertion sits in, as the tool's own statements are, and only where the scope binding it binds
+    it once: a name a branch decides spells no one sentence any assertion could be held to.
+    """
+    if isinstance(node, ast.Name):
+        for scope in enclosing_scopes(tree, node):
+            bound = bound_values(scope).get(node.id, ())
+            if bound:
+                node = bound[0] if len(bound) == 1 else node
+                break
+    return tuple(piece for piece in pattern_pieces(tree, node) if piece)
+
+
+def filings(module: str, readings: Readings = Readings()) -> tuple[Filing, ...]:
+    """Return what each case of one test suite asserts about the failures a report filed.
+
+    Four shapes are read, and all of them are assertions about a report a case drove a tool to
+    file: a name listed among the failures, a name whose status is the failing one, the whole list
+    of names a result failed, and the detail filed under one name. Nothing else is read - a status
+    asserted to be anything else, and a name asserted to be absent, are the opposite claim - and a
+    sentence is read the way an assertion about a caught message is read, so what a case planted
+    in it cuts the pieces it is credited with rather than passing for text the tool built.
+    """
+    tree = parsed(module)
+    failed: dict[str | None, set[str]] = {}
+    held: dict[str | None, list[tuple[str, tuple[str, ...]]]] = {}
+
+    def assertion(owner: str | None, node: ast.Compare) -> None:
+        sides = [node.left, *node.comparators]
+        for operator, left, right in zip(node.ops, sides, sides[1:]):
+            if isinstance(operator, ast.In) and isinstance(left, ast.Constant):
+                if reads_report(right, readings.listed):
+                    failed.setdefault(owner, set()).add(left.value)
+                name = read_under(right, readings.detail)
+                if name is not None:
+                    held.setdefault(owner, []).append((name, spelled_pieces(tree, left)))
+            if not isinstance(operator, ast.Eq):
+                continue
+            for side, other in ((left, right), (right, left)):
+                if reads_report(side, readings.listed):
+                    failed.setdefault(owner, set()).update(
+                        cell.value for cell in row_cells(other)
+                        if isinstance(cell, ast.Constant) and isinstance(cell.value, str))
+                name = read_under(side, readings.status)
+                if name is not None and stated_name(other) == readings.failed:
+                    failed.setdefault(owner, set()).add(name)
+                name = read_under(side, readings.detail)
+                if name is not None:
+                    held.setdefault(owner, []).append((name, spelled_pieces(tree, other)))
+
+    def read(node: ast.AST, case: ast.AST | None) -> None:
+        if case is None and isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            case = node
+        owner = case.name if case is not None and case.name.startswith(A_CASE) else None
+        if isinstance(node, ast.Compare):
+            assertion(owner, node)
+        for child in ast.iter_child_nodes(node):
+            read(child, case)
+
+    read(tree, None)
+    return tuple(Filing(name=name, failed=frozenset(failed.get(name, ())),
+                        held=tuple(dict.fromkeys(held.get(name, ()))))
+                 for name in {**failed, **held})
+
+
+def tells_apart(pieces: Iterable[str], verdict: Verdict, siblings: Iterable[Verdict]) -> bool:
+    """Say whether one sentence names one branch of a verdict and none of its siblings.
+
+    Each piece is held against the stem of each branch, as a guide's quote is, and the sentence
+    tells this branch apart when one of them names it and none of them names another branch filed
+    under the same name. The exclusion is what keeps the reading honest while every piece is read:
+    a piece several branches of a name render - the joiner in front of a recomputed quantity -
+    names the name rather than the branch, which is what such an assertion actually states.
+    """
+    siblings = tuple(siblings)
+    pieces = tuple(pieces)
+    return (any(names_refusal(piece, verdict) for piece in pieces)
+            and not any(names_refusal(piece, other) for piece in pieces for other in siblings))
+
+
+@dataclass(frozen=True)
+class Filed:
+    """Which case of a suite drives each failure a report-writing tool files, by pytest id.
+
+    A tool that files its verdicts instead of raising them is read the same three ways a rejection
+    is: a failure no case drives is one a guide and a reviewer are promised and nothing reaches, a
+    failure driven only from a helper or an unnamed row is one nobody can cite, and a name several
+    branches file is one a case driving the name alone cannot tell apart. A verdict whose name the
+    reading could not follow is reported as undriven rather than exempted, because a name spelled
+    in a way no reading follows is one no case and no row of a guide can be held to either.
+    """
+
+    read: tuple[Verdict, ...]
+    filings: tuple[Filing, ...]
+
+    def drivers(self, verdict: Verdict) -> tuple[str, ...]:
+        """Return the named cases that drive one filed failure."""
+        return tuple(dict.fromkeys(filing.name for filing in self.filings
+                                   if filing.name and verdict.name in filing.failed))
+
+    def undriven(self) -> tuple[Verdict, ...]:
+        """Return the failures no case of the suite drives at all."""
+        return tuple(verdict for verdict in self.read
+                     if not any(verdict.name in filing.failed for filing in self.filings))
+
+    def positional(self) -> tuple[Verdict, ...]:
+        """Return the failures driven only from a helper or a row pytest numbers by position."""
+        return tuple(verdict for verdict in self.read
+                     if any(verdict.name in filing.failed for filing in self.filings)
+                     and not self.drivers(verdict))
+
+    def undistinguished(self) -> tuple[Verdict, ...]:
+        """Return the branches of a name several of them file that no case tells from the others.
+
+        A branch that spells no text of its own files a detail some helper built, which no reading
+        of this module can name, so it is left out as such a statement is left out of coverage: the
+        name is still required to be driven, and the sentence is held wherever that helper is read.
+        """
+        found: list[Verdict] = []
+        for verdict in self.read:
+            if not A_NAME.search(stem(verdict)):
+                continue
+            siblings = tuple(other for other in self.read
+                             if other is not verdict and other.name == verdict.name)
+            if siblings and not any(
+                    tells_apart(pieces, verdict, siblings) for filing in self.filings
+                    if filing.name for name, pieces in filing.held if name == verdict.name):
+                found.append(verdict)
+        return tuple(found)
+
+
+def filed(found: Iterable[Verdict], asserted: Iterable[Filing]) -> Filed:
+    """Credit each failure a tool files to the cases that read it back off the report."""
+    return Filed(tuple(verdict for verdict in found if verdict.fails()), tuple(asserted))
 
 
 def functions(module: str) -> dict[str, ast.AST]:

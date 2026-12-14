@@ -49,6 +49,14 @@ a caught message spends none, and which name carries it, since a row of a table 
 citable and a row numbered by position is not - along with the three readings that crediting leaves:
 a failure no case reaches, one reached only from a numbered row, and a sentence short enough to name
 two failures at once.
+
+A tool that hands a reviewer a report rather than raising is read the same way, with the row it
+files standing where a rejection would be: the name it files a verdict under and the sentence it
+renders beside it are what a case reads back, so only the failing status is a finding anyone owes a
+case, and a name several branches file needs each branch told apart by the sentence a case holds it
+to. The shapes of both sides are held here too - a name spelled outright, one rendered out of the
+quantity a loop carries, one no reading can follow - because a verdict read under no name is one no
+case and no row of a guide could cite either.
 """
 from __future__ import annotations
 
@@ -70,6 +78,8 @@ from tests.guide_tables import (
     coverage,
     dispatched_names,
     driven,
+    filed,
+    filings,
     imported_names,
     named_cases,
     names_artifact,
@@ -87,6 +97,7 @@ from tests.guide_tables import (
     shapes,
     stem,
     unexplained,
+    verdicts,
 )
 
 FLOOR = "step count below the floor"
@@ -1858,3 +1869,199 @@ def test_a_re_raise_that_spells_only_punctuation_is_left_out_of_the_reading(tmp_
     """)))
     assert [stem(built) for built in found.read] == [GRACE]
     assert found.undriven() == () and found.positional() == () and found.unspecific() == {}
+
+
+# One tool that reviews a recorded result and files a verdict per check instead of raising. The
+# reviewer reads the report, so a failing row and the sentence beside it are the whole of what
+# reaches them, and the same name is also filed at the two statuses that ask for nothing. Both
+# failures are worded around a measurement, as a real audit's are, so what a case can hold one of
+# them to is a piece.
+A_FILED_REPORT = """
+    def audit(recorded, floor):
+        checks = []
+        if "steps" not in recorded:
+            checks.append(_check("step_count", SKIPPED, "no step count recorded with this result"))
+        elif recorded["steps"] < floor:
+            checks.append(_check("step_count", FAILED,
+                                 f"recorded {recorded['steps']} steps below the floor {floor}"))
+        else:
+            checks.append(_check("step_count", OK, "step count is above the floor"))
+        if recorded.get("unit") != "tokens/s":
+            checks.append(_check("baseline_unit", FAILED,
+                                 f"run unit {recorded.get('unit')!r} vs contract 'tokens/s'"))
+        return checks
+"""
+# One check filed as a failure by two branches, which is what a case naming the check alone cannot
+# tell apart: either the gate was never recorded, or what was recorded does not reproduce.
+A_GATE_REPORT = """
+    def audit(gate, recorded):
+        checks = []
+        if gate is None:
+            checks.append(_check("correctness_gate", FAILED, "no gate recorded with this result"))
+        elif gate["passed"] != recorded:
+            checks.append(_check("correctness_gate", FAILED,
+                                 f"recomputed {gate['passed']} vs recorded {recorded}"))
+        else:
+            checks.append(_check("correctness_gate", OK, "the recorded verdict reproduces"))
+        return checks
+"""
+NO_GATE = "no gate recorded with this result"
+CONTRADICTED = " vs recorded "
+
+
+def test_a_filed_failure_no_case_reads_back_off_the_report_is_reported_as_undriven(tmp_path):
+    """A report-writing tool refuses by filing a row, so the row is what a case has to drive; the
+    name it is filed under is what a guide tabulates and a reviewer greps the report for."""
+    found = filed(verdicts(written(tmp_path, A_FILED_REPORT)), filings(suite(tmp_path, """
+        def test_a_run_short_of_the_floor_is_reported():
+            record = audit({"steps": 1, "unit": "tokens/s"}, 2)
+            assert "step_count" in failures(record)
+            assert details(record)["step_count"] == "recorded 1 steps below the floor 2"
+    """)))
+    assert [verdict.name for verdict in found.undriven()] == ["baseline_unit"]
+    assert found.drivers(next(verdict for verdict in found.read
+                              if verdict.name == "step_count")) == (
+        "test_a_run_short_of_the_floor_is_reported",)
+    assert found.positional() == () and found.undistinguished() == ()
+
+
+def test_a_check_the_tool_only_ever_reports_is_not_a_failure_a_case_owes(tmp_path):
+    """A guide sends a reviewer to a finding, and a check that only ever passes or skips produces
+    none, so holding the suite to it would ask for a case driving a row nobody can be shown."""
+    found = verdicts(written(tmp_path, """
+        def audit(recorded, reference):
+            checks = []
+            if reference is None:
+                checks.append(_check("sol_evidence_sha256", SKIPPED,
+                                     "no published preset for this hardware"))
+            else:
+                checks.append(_check("sol_evidence_sha256", OK, "evidence matches its digest"))
+            if recorded.get("unit") != "tokens/s":
+                checks.append(_check("baseline_unit", FAILED,
+                                     "run unit differs from the task contract"))
+            return checks
+    """))
+    assert sorted({verdict.name for verdict in found}) == ["baseline_unit", "sol_evidence_sha256"]
+    assert [verdict.name for verdict in found if verdict.fails()] == ["baseline_unit"]
+    assert filed(found, ()).read == tuple(verdict for verdict in found if verdict.fails())
+
+
+def test_a_failure_read_back_only_from_a_shared_helper_is_citable_by_nobody(tmp_path):
+    """Such a failure is reached, so reporting it as undriven would be wrong; what it has no case
+    for is being cited, which is what a row of a guide and a review of the module both need."""
+    found = filed(verdicts(written(tmp_path, A_FILED_REPORT)), filings(suite(tmp_path, """
+        def reported(record):
+            assert "step_count" in failures(record)
+            assert "baseline_unit" in failures(record)
+
+        def test_a_broken_receipt_is_reported():
+            reported(audit({"steps": 1}, 2))
+    """)))
+    assert found.undriven() == ()
+    assert sorted(verdict.name for verdict in found.positional()) == [
+        "baseline_unit", "step_count"]
+
+
+def test_a_name_two_branches_file_is_told_apart_by_nothing_the_name_alone_asserts(tmp_path):
+    """The name says a reviewer will see the row at all, not which of the branches wrote it, so a
+    case asserting only that the check failed goes on passing while the branch it was written for
+    is reworded into something no reviewer could act on."""
+    found = filed(verdicts(written(tmp_path, A_GATE_REPORT)), filings(suite(tmp_path, """
+        def test_a_contradicted_gate_verdict_is_reported():
+            assert "correctness_gate" in failures(audit({"passed": False}, 1))
+    """)))
+    assert found.undriven() == () and found.positional() == ()
+    assert sorted(stem(verdict) for verdict in found.undistinguished()) == sorted(
+        (CONTRADICTED, NO_GATE))
+
+
+def test_a_sentence_naming_one_branch_leaves_only_the_sibling_it_does_not_name(tmp_path):
+    """Holding the detail of a row to a whole rendered sentence is what says which branch filed it,
+    and it says nothing about the branches of that name whose sentence it does not carry."""
+    found = filed(verdicts(written(tmp_path, A_GATE_REPORT)), filings(suite(tmp_path, """
+        def test_a_contradicted_gate_verdict_is_reported():
+            record = audit({"passed": False}, 1)
+            assert "correctness_gate" in failures(record)
+            assert details(record)["correctness_gate"] == "recomputed False vs recorded 1"
+    """)))
+    assert [stem(verdict) for verdict in found.undistinguished()] == [NO_GATE]
+
+
+def test_a_name_rendered_out_of_a_loop_is_read_through_the_values_it_carries(tmp_path):
+    """One statement reconciling each recomputed quantity files one verdict per value the loop
+    carries, and a reviewer meets each of them as a row of its own, so each is owed a case."""
+    found = filed(verdicts(written(tmp_path, """
+        def audit(recorded):
+            checks = []
+            for quantity in ("speedup", "reward"):
+                if quantity not in recorded:
+                    checks.append(_check(f"{quantity}_recomputed", FAILED,
+                                         f"{quantity} is not recorded with this result"))
+            return checks
+    """)), filings(suite(tmp_path, """
+        def test_a_receipt_that_priced_no_speedup_is_reported():
+            assert "speedup_recomputed" in failures(audit({"reward": 1.0}))
+    """)))
+    assert sorted(verdict.name for verdict in found.read) == [
+        "reward_recomputed", "speedup_recomputed"]
+    assert [verdict.name for verdict in found.undriven()] == ["reward_recomputed"]
+
+
+def test_a_verdict_filed_under_a_name_no_reading_follows_is_reported_as_undriven(tmp_path):
+    """Crediting it to whatever a looser reading guessed would exempt the one shape of name a case
+    and a row of a guide cannot be held to either, which is the opposite of what is wanted."""
+    found = filed(verdicts(written(tmp_path, """
+        def audit(recorded, quantities):
+            checks = []
+            for quantity in quantities:
+                if quantity not in recorded:
+                    checks.append(_check(quantity, FAILED, f"{quantity} is not recorded"))
+            return checks
+    """)), filings(suite(tmp_path, """
+        def test_a_receipt_that_priced_no_speedup_is_reported():
+            assert "speedup" in failures(audit({}, ["speedup"]))
+    """)))
+    assert [verdict.name for verdict in found.read] == [None]
+    assert found.undriven() == found.read
+
+
+def test_a_sentence_bound_beside_two_rows_is_read_as_the_sentence_of_each(tmp_path):
+    """Two quantities neither of which can be recomputed from the same unusable document are filed
+    under one sentence, built once; a statement spelling no text of its own could be held nowhere."""
+    found = verdicts(written(tmp_path, """
+        def audit(document):
+            checks = []
+            if not isinstance(document, dict):
+                unverifiable = "gate result is not a JSON object; the gate is unverifiable"
+                checks.append(_check("correctness_gate", FAILED, unverifiable))
+                checks.append(_check("gate_failure_count", FAILED, unverifiable))
+            return checks
+    """))
+    assert [(verdict.name, stem(verdict)) for verdict in found] == [
+        ("correctness_gate", "gate result is not a JSON object; the gate is unverifiable"),
+        ("gate_failure_count", "gate result is not a JSON object; the gate is unverifiable")]
+
+
+def test_the_whole_list_a_case_compares_is_read_through_the_sort_it_wraps_it_in(tmp_path):
+    """A case stating every row one result failed asserts the set rather than the order they were
+    filed in, so the wrapper it sorts them with is read off before the report under it."""
+    found = filed(verdicts(written(tmp_path, A_FILED_REPORT)), filings(suite(tmp_path, """
+        def test_a_receipt_broken_both_ways_is_reported():
+            assert sorted(failures(audit({"steps": 1}, 2))) == ["baseline_unit", "step_count"]
+    """)))
+    assert found.undriven() == () and found.positional() == ()
+    assert [found.drivers(verdict) for verdict in found.read] == [
+        ("test_a_receipt_broken_both_ways_is_reported",)] * 2
+
+
+def test_a_status_a_case_holds_to_anything_but_the_failing_one_drives_nothing(tmp_path):
+    """A case asserting that a check passed, or that a name is absent from the failures, states the
+    opposite claim: it reaches the branch that asks for nothing, which no reviewer is sent to."""
+    found = filed(verdicts(written(tmp_path, A_FILED_REPORT)), filings(suite(tmp_path, """
+        def test_a_sound_receipt_reports_no_finding():
+            record = audit({"steps": 3, "unit": "tokens/s"}, 2)
+            assert statuses(record)["step_count"] == OK
+            assert "baseline_unit" not in failures(record)
+    """)))
+    assert sorted(verdict.name for verdict in found.undriven()) == [
+        "baseline_unit", "step_count"]
