@@ -68,6 +68,7 @@ import pytest
 from scripts.release.check_repo_health import Repo
 from tests.guide_tables import (
     Case,
+    Exercised,
     Guide,
     Note,
     ROOT,
@@ -78,8 +79,10 @@ from tests.guide_tables import (
     coverage,
     dispatched_names,
     driven,
+    exercised,
     filed,
     filings,
+    groups,
     imported_names,
     named_cases,
     names_artifact,
@@ -93,10 +96,12 @@ from tests.guide_tables import (
     reachable_rejections,
     receipt,
     rejections,
+    reports,
     returned_texts,
     shapes,
     stem,
     unexplained,
+    unregistered,
     verdicts,
 )
 
@@ -2065,3 +2070,213 @@ def test_a_status_a_case_holds_to_anything_but_the_failing_one_drives_nothing(tm
     """)))
     assert sorted(verdict.name for verdict in found.undriven()) == [
         "baseline_unit", "step_count"]
+
+
+# One tool that hands a reviewer a report per group instead of raising: each check appends its
+# findings to a list, assembled out of a path and a fragment of the defect, and an operator runs one
+# group at a time by the name the table registers it under. One group splits its work across a
+# helper of its own, as a real check of every task does, so what a case drives is the group.
+A_GROUPED_REPORT = """
+    def check_links(repo):
+        problems = []
+        for name, target in repo["links"]:
+            if target not in repo["tracked"]:
+                problems.append(f"{name}: link target is not tracked by Git: {target}")
+        return problems
+
+    def check_mounts(repo):
+        problems = []
+        for task in repo["tasks"]:
+            if not task["mount"].startswith("/mnt/"):
+                problems.append(f"{task['id']}: mount outside the public root: {task['mount']}")
+        return problems
+
+    def check_task(repo, task):
+        return [] if task["id"] in repo["tracked"] else [f"{task['id']}: contract is not tracked"]
+
+    def check_tasks(repo):
+        return [problem for task in repo["tasks"] for problem in check_task(repo, task)]
+
+    CHECKS = {"links": check_links, "mounts": check_mounts, "tasks": check_tasks}
+"""
+# One check written beside those groups and left out of the table. It runs nowhere - no checklist
+# and no workflow selects it - while the cases driving it pass and every reading of what the
+# checkout references goes on seeing it named.
+AN_UNREGISTERED_CHECK = """
+    def check_canary(repo):
+        return [] if repo["canary"] else ["the canary is gone from every document"]
+"""
+# What a case may assert to state that a group reported something. The sentences of such a tool are
+# assembled out of pieces, so a case holds whichever of them the defect it planted reaches: the
+# whole sentence, a count of the rows, a fragment of one, or the report through a sort it wraps it
+# in. Each of these drives the `links` group and says nothing about the other two.
+DRIVING_ASSERTIONS = {
+    "a whole sentence among the problems": 'assert "README.md: link target is not tracked by Git:'
+                                           ' notes.md" in check_links(repo())',
+    "a report compared against a non-empty list": 'assert check_links(repo()) == ["README.md: link'
+                                                  ' target is not tracked by Git: notes.md"]',
+    "a sorted report compared against a non-empty list":
+        'assert sorted(check_links(repo())) == ["README.md: link target is not tracked by Git:'
+        ' notes.md"]',
+    "a length compared against a positive count": "assert len(check_links(repo())) == 1",
+    "a length compared against zero from above": "assert len(check_links(repo())) > 0",
+    "a count the comparison leaves at least one": "assert 1 <= len(check_links(repo()))",
+    "a fragment of a row read back by index": 'assert "notes.md" in check_links(repo())[0]',
+    "a fragment matched over the report": 'assert any("notes.md" in problem'
+                                          ' for problem in check_links(repo()))',
+}
+# What states no finding, however often the report is mentioned. The acceptance half of such a suite
+# is its larger half, and a claim a table decides both ways holds for rows that plant nothing.
+QUIET_ASSERTIONS = {
+    "the acceptance half of the suite": "assert check_links(repo()) == []",
+    "a report asserted to be empty by count": "assert len(check_links(repo())) == 0",
+    "a sentence asserted to be absent": 'assert "notes.md" not in check_links(repo())',
+    "a claim that holds over an empty report": 'assert all("notes.md" in problem'
+                                              ' for problem in check_links(repo()))',
+    "a finding a table decides both ways": "assert bool(check_links(repo())) is reported",
+    "a report compared against a list a table decides": "assert check_links(repo()) == expected",
+}
+
+
+def exercising(tmp_path: Path, cases: str, tool: str = A_GROUPED_REPORT) -> Exercised:
+    """Read back which case of one synthetic suite drives each group the synthetic tool registers."""
+    registered = groups(written(tmp_path, tool), "CHECKS")
+    return exercised(registered, reports(suite(tmp_path, cases),
+                                         [group.check for group in registered]))
+
+
+def driving(found: Exercised) -> dict[str, tuple[str, ...]]:
+    """Return the named cases driving each group, by the name the table registers it under."""
+    return {group.name: found.drivers(group) for group in found.read}
+
+
+@pytest.mark.parametrize("shape", sorted(DRIVING_ASSERTIONS))
+def test_every_assertion_that_states_a_report_carries_a_problem_drives_its_group(tmp_path, shape):
+    """A tool that reports in groups builds each sentence out of pieces no case is held to one by
+    one, so what a case states is that the group found something; every shape of that is read."""
+    found = exercising(tmp_path, f"def test_a_broken_link_is_reported():\n"
+                                 f"    {DRIVING_ASSERTIONS[shape]}\n")
+
+    assert driving(found) == {"links": ("test_a_broken_link_is_reported",),
+                              "mounts": (), "tasks": ()}, f"{shape} must drive the group"
+
+
+@pytest.mark.parametrize("shape", sorted(QUIET_ASSERTIONS))
+def test_an_assertion_that_states_no_finding_drives_no_group(tmp_path, shape):
+    """Crediting any call to a check would hand every group the case proving the checkout is clean,
+    which is the one case such a suite is certain to have and the one that drives nothing."""
+    found = exercising(tmp_path, f"def test_a_clean_repository_reports_nothing(reported, expected):\n"
+                                 f"    {QUIET_ASSERTIONS[shape]}\n")
+
+    assert [group.name for group in found.undriven()] == ["links", "mounts", "tasks"], shape
+
+
+def test_a_group_no_case_drives_to_report_a_problem_is_reported_as_undriven(tmp_path):
+    """Running every group against the repository itself proves the checkout is clean, which is all
+    a clean checkout can say; a group that would no longer report its defect passes that too."""
+    found = exercising(tmp_path, """
+        def test_a_broken_link_is_reported():
+            assert "notes.md" in check_links(repo())[0]
+
+        def test_a_sound_repository_reports_nothing():
+            assert check_mounts(repo()) == [] and check_tasks(repo()) == []
+    """)
+
+    assert [group.name for group in found.undriven()] == ["mounts", "tasks"]
+    assert found.positional() == ()
+
+
+def test_a_group_driven_only_from_a_shared_helper_is_citable_by_nobody(tmp_path):
+    """Such a group is reached, so reporting it as undriven would be wrong; what it has no case for
+    is being cited, which is what a row of a guide and a review of the tool both need."""
+    found = exercising(tmp_path, """
+        def reported(repo):
+            assert len(check_mounts(repo)) == 1
+
+        def test_a_mount_outside_the_public_root_is_reported():
+            reported(repo())
+    """)
+
+    assert [group.name for group in found.positional()] == ["mounts"]
+    assert [group.name for group in found.undriven()] == ["links", "tasks"]
+
+
+def test_a_group_a_case_drives_through_a_helper_of_the_suite_is_credited_to_the_case(tmp_path):
+    """A suite plants its defect through a helper that hands back what the group reported on the
+    checkout it built; the assertion is the case's own, so the name a row can cite is the case."""
+    found = exercising(tmp_path, """
+        def task_problems(tmp_path):
+            return check_tasks(repo(tmp_path))
+
+        def test_a_contract_that_is_not_tracked_is_reported(tmp_path):
+            assert len(task_problems(tmp_path)) == 1
+    """)
+
+    assert driving(found)["tasks"] == ("test_a_contract_that_is_not_tracked_is_reported",)
+
+
+def test_a_report_bound_to_a_name_is_followed_through_the_binding(tmp_path):
+    """A case that reads a report twice binds it once, which is how most of them are written."""
+    found = exercising(tmp_path, """
+        def test_a_broken_link_is_reported():
+            problems = check_links(repo())
+            assert len(problems) == 1 and "notes.md" in problems[0]
+    """)
+
+    assert driving(found)["links"] == ("test_a_broken_link_is_reported",)
+
+
+def test_a_report_an_assertion_only_prints_beside_its_claim_states_no_finding(tmp_path):
+    """Reading a report wherever a case mentions it would credit the group with the diagnostic a
+    clean run prints when it fails, which states nothing about what that group found."""
+    found = exercising(tmp_path, """
+        def test_a_sound_repository_reports_nothing():
+            problems = check_links(repo())
+            assert problems == [], problems[0]
+    """)
+
+    assert [group.name for group in found.undriven()] == ["links", "mounts", "tasks"]
+
+
+def test_a_check_only_a_registered_group_calls_is_not_reported_as_unregistered(tmp_path):
+    """A group splits its work across helpers - one check per task, called by the group that runs
+    them all - and every one of those runs whenever the group it belongs to does."""
+    module = written(tmp_path, A_GROUPED_REPORT)
+
+    assert [(group.name, group.check) for group in groups(module, "CHECKS")] == [
+        ("links", "check_links"), ("mounts", "check_mounts"), ("tasks", "check_tasks")]
+    assert unregistered(module, "CHECKS") == ()
+
+
+def test_a_check_the_table_neither_selects_nor_reaches_is_reported_as_unregistered(tmp_path):
+    """This is the gap that passes every other reading: the check parses, the cases driving it pass,
+    the callable is referenced - and no run of the tool, in any checklist, ever calls it."""
+    module = written(tmp_path, A_GROUPED_REPORT + AN_UNREGISTERED_CHECK)
+
+    assert unregistered(module, "CHECKS") == ("check_canary",)
+
+
+@pytest.mark.parametrize("table", ['{KEY: check_links}', '{**EXTRA, "links": check_links}'])
+def test_a_group_keyed_by_something_other_than_a_written_name_is_refused(tmp_path, table):
+    """An operator selects a group by name, so a key only the run knows is a group nobody can run,
+    and a reading that passed over one would hold the suite to fewer groups than the tool has."""
+    module = written(tmp_path, f"""
+        def check_links(repo):
+            return ["README.md: link target is not tracked by Git: notes.md"]
+
+        CHECKS = {table}
+    """)
+
+    with pytest.raises(AssertionError, match="keyed by something other than a written name"):
+        groups(module, "CHECKS")
+
+
+def test_a_group_selecting_a_check_the_module_does_not_define_is_refused(tmp_path):
+    """Read past, such an entry would bind a group to a check this reading cannot follow to any
+    problem, so every case driving it would go uncredited and the group be reported as undriven."""
+    module = written(tmp_path, """
+        CHECKS = {"links": other.check_links}
+    """)
+
+    with pytest.raises(AssertionError, match="which this module does not define"):
+        groups(module, "CHECKS")

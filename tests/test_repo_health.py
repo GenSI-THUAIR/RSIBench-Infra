@@ -60,8 +60,12 @@ from scripts.release.check_repo_health import (
     version_satisfies,
     workflow_triggers,
 )
+from tests.guide_tables import exercised, groups, reports, unregistered
 
 ROOT = Path(__file__).resolve().parents[1]
+TOOL = "scripts/release/check_repo_health.py"
+SUITE = "tests/test_repo_health.py"
+REGISTRY = "CHECKS"
 REGULAR_MODE = 0o100644
 TASK_ID = "infer-demo-1b"
 TRAINING_TASK_ID = "train-demo-1b"
@@ -1690,6 +1694,34 @@ def test_from_git_reports_index_modes_of_the_real_repository():
 @pytest.mark.parametrize("group", sorted(CHECKS))
 def test_repository_passes_every_health_check_group(group):
     assert run_checks(Repo.from_git(ROOT), group) == {group: []}
+
+
+def test_every_health_check_group_is_driven_to_report_a_problem_by_a_named_case():
+    """The case above runs every group and proves this checkout is clean, which is the one thing a
+    clean checkout can say; it says nothing about whether a group would still report a defect.
+
+    This tool raises almost nothing and files no verdict at a status: each group appends sentences
+    to a list, built out of a path, a line, and a fragment of the defect, so the unit a case is owed
+    for is the group an operator runs and this table registers. A group added to the table with only
+    an acceptance case, or one whose driving case stops reaching a defect because a guard upstream
+    tightened, shows up here as a group nothing drives rather than as a check that silently reports
+    nothing. Only what a case asserts a report carries counts, so the clean run above credits none.
+    """
+    registered = groups(TOOL, REGISTRY)
+    found = exercised(registered, reports(SUITE, [group.check for group in registered]))
+
+    assert [(group.name, group.check) for group in registered] == [
+        (name, check.__name__) for name, check in CHECKS.items()]
+    assert [group.name for group in found.undriven()] == []
+    # A group driven only from a shared helper is reached, but under no name a row of the guide,
+    # a reviewer, or whoever reworks the group next could cite.
+    assert [group.name for group in found.positional()] == []
+
+
+def test_every_check_the_health_tool_defines_is_registered_or_reached_by_a_group():
+    """A check left out of the table runs nowhere - no checklist and no workflow selects it - while
+    the cases driving it pass and the `callables` group goes on seeing it referenced."""
+    assert unregistered(TOOL, REGISTRY) == ()
 
 
 def test_the_real_documentation_quotes_contract_fields_this_group_reads():

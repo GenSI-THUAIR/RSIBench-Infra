@@ -123,6 +123,16 @@ well, because one name is often filed by several branches: a case asserting only
 failed drove whichever branch its record reached and says nothing about the rest, so a branch whose
 sentence no case tells apart from the sentences its siblings file is reported rather than left to
 pass on the strength of a sibling's case.
+
+A tool too large for one pass over a checkout reports in groups, and neither of those readings
+reaches it: its findings are sentences appended to a list, so there is no statement for a case to
+name and no row filed at a status, and the sentences are assembled out of pieces too short to hold
+a case to anyway. The group is the unit there - it is what an operator runs by name, what a guide
+tabulates, and what a reviewer is handed a count of - so what the suite is held to is that every
+registered group has a named case driving it to report at least one real problem, read through the
+helpers the suite shares and at what a case asserts a report carries rather than at any call to a
+check. The table registering the groups is read in both directions for the same reason a guide's
+table is: a check no entry selects and no selected check reaches is one the tool never runs.
 """
 from __future__ import annotations
 
@@ -233,6 +243,11 @@ STATUS_NAMES = ("OK", FAILED_STATUS, "SKIPPED")
 # What a case wraps a list of filed failures in before comparing it, since the order they were filed
 # in is not what it asserts. The wrapper is read off before the call under it is recognized.
 SORTED_BY = frozenset({"sorted", "set", "list", "tuple", "frozenset"})
+# How a tool that reports in groups names the entry point of each: one function per group, selected
+# out of a table an operator names a group by. The prefix is what lets that table be read in both
+# directions - a function named this way and selected by nothing is a check the tool never runs -
+# and it is read nowhere else, since the groups themselves come off the table rather than off a name.
+A_CHECK = "check_"
 
 
 # The annotations a function uses to promise a container of failure texts to its caller.
@@ -1286,6 +1301,229 @@ def filed(found: Iterable[Verdict], asserted: Iterable[Filing]) -> Filed:
     return Filed(tuple(verdict for verdict in found if verdict.fails()), tuple(asserted))
 
 
+@dataclass(frozen=True)
+class Group:
+    """One group of checks a tool registers: the name it is run under, and the check it selects.
+
+    A tool too large for one pass over a checkout reports in groups, and it hands its findings back
+    as sentences appended to a list rather than raising them or filing them at a status. There is
+    no statement for a case to name there and no row to read back off a report, and the sentences
+    themselves are assembled from pieces - a path, a line number, a fragment of the defect - that no
+    case could be held to one by one. What an operator runs, a guide tabulates, and a reviewer is
+    handed a count of is the group, so the group is the unit the suite is held to here.
+    """
+
+    name: str
+    check: str
+
+
+def groups(module: str, holder: str) -> tuple[Group, ...]:
+    """Return the check groups one module-level table of *module* registers, as it writes them.
+
+    Both halves of an entry are read: the key, because that is what an operator selects a group by
+    and what a guide's table of groups is held to, and the function, because that is where the
+    problems the group reports are found. A key built rather than written is refused for the reason
+    a value built rather than named is - an operator cannot run what the source does not spell out -
+    and a function the module does not define is refused because this reading could not then follow
+    the group to the problems it reports, nor say which of them a case drove.
+    """
+    table = dispatch_table(module, holder)
+    defined = functions(module)
+    found: list[Group] = []
+    for key, value in zip(table.keys, table.values):
+        assert isinstance(key, ast.Constant) and isinstance(key.value, str), (
+            f"{module}: an entry of {holder} is keyed by something other than a written name")
+        check = stated_name(value)
+        assert check in defined, (
+            f"{module}: {holder}[{key.value!r}] selects {check}, which this module does not define")
+        found.append(Group(name=key.value, check=check))
+    return tuple(found)
+
+
+def unregistered(module: str, holder: str) -> tuple[str, ...]:
+    """Return the checks of one module that its own table of groups neither selects nor reaches.
+
+    This is the other direction of the same table, and the gap it reports is the one that passes
+    every other reading: a check written with cases of its own but left out of the table runs
+    nowhere - not in a contributor's checklist, not in a workflow - while the suite driving it goes
+    on passing and the callable goes on being referenced. A check a registered one calls is not
+    unregistered: a group splits its work across helpers, and each of those runs whenever it does.
+    """
+    reaching_checks = reached(module, [group.check for group in groups(module, holder)])
+    return tuple(name for name in functions(module)
+                 if name.startswith(A_CHECK) and name not in reaching_checks)
+
+
+@dataclass(frozen=True)
+class Report:
+    """What one case of a suite states about the reports it drove a tool's checks to write.
+
+    Only a statement that a report carries something is kept, under the name pytest runs the case
+    under. The acceptance half of such a suite - every group reporting nothing against the
+    repository itself - is the larger half of it and states the opposite, so a reading that took any
+    call to a check would credit every group with the case proving the checkout is clean.
+    """
+
+    name: str | None
+    carried: frozenset[str]
+
+
+def reaching(module: str, checks: Iterable[str]) -> dict[str, frozenset[str]]:
+    """Return, per function of one suite, the checks a call made inside it reaches.
+
+    A suite drives a group through helpers of its own - one that plants a defect in a checkout and
+    hands back what the group reported on it - so a case calling such a helper is driving that
+    group, and a reading that stopped at the call would report the group as undriven. Only the
+    module-level functions are followed, because those are the helpers a suite shares: a case
+    reaching a check through a method of its own is reported as undriven rather than credited.
+    """
+    checks = frozenset(checks)
+    defined = functions(module)
+    called = {name: {stated_name(child.func) for child in ast.walk(node)
+                     if isinstance(child, ast.Call)}
+              for name, node in defined.items()}
+    found = {name: set(names) & checks for name, names in called.items()}
+    pending = True
+    while pending:
+        pending = False
+        for name, names in called.items():
+            for other in names:
+                if other in found and not found[other] <= found[name]:
+                    found[name] |= found[other]
+                    pending = True
+    return {name: frozenset(reaches) for name, reaches in found.items()}
+
+
+def reports(module: str, checks: Iterable[str]) -> tuple[Report, ...]:
+    """Return what each case of one suite asserts the report of each check carries.
+
+    Five shapes are read, and every one of them states that a report came back with something in
+    it: a report compared against a non-empty list, a length the comparison requires to be at least
+    one, a sentence asserted to be among the problems, a problem read back by index, and `any` over
+    the report. Nothing else is read, because nothing else states a problem was found - a report
+    compared against the empty list or against a length of zero is the acceptance half of the suite,
+    a sentence asserted to be absent is the opposite claim, `all` holds vacuously over a report that
+    came back empty, and a report compared against a value a table decides both ways states a
+    finding for some of its rows and none for the others. It is read at the `assert` and nowhere
+    else: a report an assertion prints beside its claim states nothing about what the group found.
+    """
+    checks = frozenset(checks)
+    reaches = reaching(module, checks)
+    carried: dict[str | None, set[str]] = {}
+
+    def report_of(node: ast.AST, bound: dict[str, frozenset[str]]) -> frozenset[str]:
+        """Return the checks whose report one expression hands back."""
+        while isinstance(node, ast.Call) and stated_name(node.func) in SORTED_BY and node.args:
+            node = node.args[0]
+        if isinstance(node, ast.Call):
+            name = stated_name(node.func)
+            return frozenset({name} & checks) or reaches.get(name, frozenset())
+        if isinstance(node, ast.Name):
+            return bound.get(node.id, frozenset())
+        return frozenset()
+
+    def counted(node: ast.AST) -> ast.AST | None:
+        """Return what one expression takes the length of, where it takes one."""
+        if isinstance(node, ast.Call) and stated_name(node.func) == "len" and node.args:
+            return node.args[0]
+        return None
+
+    def asks_for_one(operator: ast.AST, figure: int, counted_left: bool) -> bool:
+        """Say whether one comparison of a length against one figure requires a problem."""
+        if isinstance(operator, ast.Eq):
+            return figure >= 1
+        if counted_left:
+            return ((isinstance(operator, ast.Gt) and figure >= 0)
+                    or (isinstance(operator, ast.GtE) and figure >= 1))
+        return ((isinstance(operator, ast.Lt) and figure <= 0)
+                or (isinstance(operator, ast.LtE) and figure <= 1))
+
+    def compared(node: ast.Compare, bound: dict[str, frozenset[str]]) -> set[str]:
+        """Return the checks one comparison states reported a problem."""
+        found: set[str] = set()
+        sides = [node.left, *node.comparators]
+        for operator, left, right in zip(node.ops, sides, sides[1:]):
+            if isinstance(operator, ast.In):
+                found |= report_of(right, bound)
+            for side, other, first in ((left, right, True), (right, left, False)):
+                if isinstance(operator, ast.Eq) and isinstance(other, ast.List) and other.elts:
+                    found |= report_of(side, bound)
+                length = counted(side)
+                if (length is not None and isinstance(other, ast.Constant)
+                        and isinstance(other.value, int) and not isinstance(other.value, bool)
+                        and asks_for_one(operator, other.value, first)):
+                    found |= report_of(length, bound)
+        return found
+
+    def credited(node: ast.AST, bound: dict[str, frozenset[str]]) -> set[str]:
+        """Return the checks one expression of an assertion states reported a problem."""
+        if isinstance(node, ast.Compare):
+            return compared(node, bound)
+        if isinstance(node, ast.Subscript):
+            return set(report_of(node.value, bound))
+        if (isinstance(node, ast.Call) and stated_name(node.func) == "any" and node.args
+                and isinstance(node.args[0], (ast.GeneratorExp, ast.ListComp))):
+            return {check for comprehension in node.args[0].generators
+                    for check in report_of(comprehension.iter, bound)}
+        return set()
+
+    def read(node: ast.AST, case: ast.AST | None, bound: dict[str, frozenset[str]]) -> None:
+        if case is None and isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            case, bound = node, dict(bound)
+        if isinstance(node, ast.Assign) and len(node.targets) == 1:
+            reported = report_of(node.value, bound)
+            if reported and isinstance(node.targets[0], ast.Name):
+                bound[node.targets[0].id] = reported
+        if isinstance(node, ast.Assert):
+            owner = case.name if case is not None and case.name.startswith(A_CASE) else None
+            for child in ast.walk(node.test):
+                found = credited(child, bound)
+                if found:
+                    carried.setdefault(owner, set()).update(found)
+        for child in ast.iter_child_nodes(node):
+            read(child, case, bound)
+
+    read(parsed(module), None, {})
+    return tuple(Report(name=name, carried=frozenset(found)) for name, found in carried.items())
+
+
+@dataclass(frozen=True)
+class Exercised:
+    """Which case of a suite drives each check group of a tool to report a problem, by pytest id.
+
+    The gaps are the two a rejection has: a group no case drives to report anything is one whose
+    findings a guide promises an operator and nothing reaches, and a group driven only from a
+    shared helper or a row pytest numbers by position is one no row of a guide, no review of the
+    module, and nobody reworking it next can cite. A group driven only by running the whole tool is
+    reported as undriven: this reading follows the suite's calls to the check a group selects, and a
+    run of the tool says which group found something only in the count it prints beside the name.
+    """
+
+    read: tuple[Group, ...]
+    reports: tuple[Report, ...]
+
+    def drivers(self, group: Group) -> tuple[str, ...]:
+        """Return the named cases that drive one group to report a problem."""
+        return tuple(dict.fromkeys(report.name for report in self.reports
+                                   if report.name and group.check in report.carried))
+
+    def undriven(self) -> tuple[Group, ...]:
+        """Return the groups no case of the suite drives to report a problem."""
+        return tuple(group for group in self.read
+                     if not any(group.check in report.carried for report in self.reports))
+
+    def positional(self) -> tuple[Group, ...]:
+        """Return the groups driven only from a helper or a row pytest numbers by position."""
+        return tuple(group for group in self.read
+                     if any(group.check in report.carried for report in self.reports)
+                     and not self.drivers(group))
+
+
+def exercised(found: Iterable[Group], asserted: Iterable[Report]) -> Exercised:
+    """Credit each registered check group to the cases that drove it to report a problem."""
+    return Exercised(tuple(found), tuple(asserted))
+
+
 def functions(module: str) -> dict[str, ast.AST]:
     """Return the module-level functions of one module, by the name a caller imports them under."""
     return {node.name: node for node in parsed(module).body
@@ -1344,6 +1582,21 @@ def command_entry_points(module: str) -> set[str]:
             for child in ast.walk(node) if isinstance(child, ast.Call)} & set(defined)
 
 
+def dispatch_table(module: str, holder: str) -> ast.Dict:
+    """Return the one module-level table *module* binds *holder* to.
+
+    A table built by a call, or rebound a second time, is refused rather than read past: its entries
+    are not in the source, so a reading cannot say what it selects, and one that passed over such a
+    table would under-report what the module reaches while still passing.
+    """
+    bound = [node.value for node in parsed(module).body
+             if isinstance(node, ast.Assign) and isinstance(node.value, ast.Dict)
+             and any(isinstance(target, ast.Name) and target.id == holder
+                     for target in node.targets)]
+    assert len(bound) == 1, f"{module} must bind {holder} to exactly one dict literal"
+    return bound[0]
+
+
 def dispatched_names(module: str, holder: str) -> set[str]:
     """Return the helpers one module-level table of *module* selects among, by the name each has.
 
@@ -1355,12 +1608,7 @@ def dispatched_names(module: str, holder: str) -> set[str]:
     that passed over one would under-report what a route reaches while still passing. Only the names
     this module defines are returned, because a helper selected out of another module rejects there.
     """
-    bound = [node.value for node in parsed(module).body
-             if isinstance(node, ast.Assign) and isinstance(node.value, ast.Dict)
-             and any(isinstance(target, ast.Name) and target.id == holder
-                     for target in node.targets)]
-    assert len(bound) == 1, f"{module} must bind {holder} to exactly one dict literal"
-    selected = {stated_name(value) for value in bound[0].values}
+    selected = {stated_name(value) for value in dispatch_table(module, holder).values}
     assert None not in selected, (
         f"{module}: an entry of {holder} is built rather than named, which hides what it selects")
     return selected & set(functions(module))
