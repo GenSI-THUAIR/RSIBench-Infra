@@ -254,28 +254,53 @@ def checkpoint_path(response: object) -> str:
 # --------------------------------------------------------------------------- #
 
 
+def json_object(block: Any, where: str) -> Mapping[str, Any]:
+    """Return one block of a compiled contract once it is an object, naming one that is not.
+
+    Every block below is read key by key. A list or a scalar in place of one would otherwise report
+    each of its required fields as missing, or raise a membership `TypeError` naming nothing at all,
+    and the operator reading either is holding the compiled contract the block came from.
+    """
+    if not isinstance(block, Mapping):
+        raise TypeError(f"{where} must be a JSON object, not a {type(block).__name__}")
+    return block
+
+
+def complete(block: Any, fields: Sequence[str], where: str) -> Mapping[str, Any]:
+    """Return one block of a compiled contract once it declares every field, naming what it omits."""
+    missing = [field for field in fields if field not in json_object(block, where)]
+    if missing:
+        raise ValueError(f"{where} is missing fields {missing}")
+    return block
+
+
+def declared(block: Any, field: str, where: str) -> Any:
+    """Return one field of a compiled contract block, naming the block that leaves it out.
+
+    The blocks read through here are the ones a contract may legally omit a field of: a reward names
+    its kind, and a workload that switches batch balancing on owes the order and the parallel width
+    it is balanced across. Read where they are used, a bare key error names the field and nothing
+    else, while the operator is holding a compiled contract in which the same field name appears
+    under more than one block - and the curve route reaches this driver with a config `load_config`
+    never saw, so being the required field of a block is not by itself a promise it is there.
+    """
+    if field not in json_object(block, where):
+        raise ValueError(f"{where} declares no {field}: {sorted(map(str, block))}")
+    return block[field]
+
+
 def load_config(config_path: Path) -> dict[str, Any]:
     """Load task config and validate every required field, failing loudly on omissions."""
     config = json.loads(config_path.read_text())
-    if not isinstance(config, dict):
-        raise TypeError(f"{config_path} must be a JSON object")
-    missing = [
-        key
-        for key in ("base_model_name", "model_path", "dataset", "workload", "gate")
-        if key not in config
-    ]
-    if missing:
-        raise ValueError(f"{config_path} is missing fields {missing}")
-    workload_missing = [key for key in WORKLOAD_KEYS if key not in config["workload"]]
-    if workload_missing:
-        raise ValueError(f"{config_path} workload is missing fields {workload_missing}")
+    complete(
+        config, ("base_model_name", "model_path", "dataset", "workload", "gate"), str(config_path)
+    )
+    complete(config["workload"], WORKLOAD_KEYS, f"{config_path} workload")
     gate_keys = GATE_KEYS
     if config.get("gate_policy", {}).get("version") in CURVE_PROTOCOLS or config.get("diagnostic_only") is True:
         gate_keys = ("frozen_trajectories", "replay_steps", "replay_batch_size")
-    gate_missing = [key for key in gate_keys if key not in config["gate"]]
-    if gate_missing:
-        raise ValueError(f"{config_path} gate is missing fields {gate_missing}")
-    reward_kind = config["workload"]["reward"]["kind"]
+    complete(config["gate"], gate_keys, f"{config_path} gate")
+    reward_kind = declared(config["workload"]["reward"], "kind", f"{config_path} workload.reward")
     if reward_kind not in (*rl_rewards.KINDS, "source-file"):
         raise ValueError(
             f"workload.reward.kind must be one of {rl_rewards.KINDS}, got {reward_kind}"
@@ -399,12 +424,16 @@ class RLDriver:
         self.durable_output_dir = durable_output_dir
         self.workload = config["workload"]
         self.gate_config = config["gate"]
-        self.reward_kind = str(self.workload["reward"]["kind"])
+        self.reward_kind = str(declared(self.workload["reward"], "kind", "workload.reward"))
         self.reward_scorer = rl_rewards.load_scorer(self.workload["reward"])
         self.batch_order = None
         if self.workload.get("balance_batch"):
             from trusted_source import load_function
-            self.batch_order = load_function(self.workload["batch_order"])
+            self.batch_order = load_function(declared(self.workload, "batch_order", "workload"))
+            # Read here as well as at the reorder itself: the reorder runs once a step has sampled
+            # and scored its rollouts, so a workload that balances without declaring the width it
+            # balances across would otherwise end a scored run after paying for the rollouts.
+            declared(self.workload, "data_parallel_size", "workload")
         self.image_transform = None
         if config["dataset"].get("image_transform") is not None:
             from trusted_source import load_function
@@ -786,7 +815,8 @@ class RLDriver:
         if self.batch_order is None:
             return list(range(len(datums)))
         lengths = [len(d.loss_fn_inputs["target_tokens"].data) + 1 for d in datums]
-        indices = self.batch_order(lengths, int(self.workload["data_parallel_size"]), int(self.workload["minibatch_size"]))
+        data_parallel_size = int(declared(self.workload, "data_parallel_size", "workload"))
+        indices = self.batch_order(lengths, data_parallel_size, int(self.workload["minibatch_size"]))
         if any(type(i) is not int for i in indices) or sorted(indices) != list(range(len(datums))):
             raise ValueError("batch balancing must retain every datum exactly once")
         return indices
