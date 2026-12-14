@@ -88,7 +88,10 @@ which would let the row covering it stand in for a rejection that has no row of 
 also read per route rather than per module, because a helper both routes share rejects more than
 either one can run: the rejections a guide owes rows for are the ones its own verifier reaches. A
 module a route starts as a command of its own is entered through the name its `__main__` guard
-calls, together with the helpers it selects out of a table instead of calling by name.
+calls, together with the helpers it selects out of a table instead of calling by name. A verifier a
+harness runs is entered through neither: the harness holds an instance of the class a contract names
+and runs the base class's own entry point, so the route enters it at the hooks that base calls on
+`self`, and the rest of the class is reached from there through `self` as well.
 Specificity decides which row a rejection belongs to, not whether the quote says anything, so the
 quote is held against the texts of the whole module as well: a piece several branches build names
 the rejection it was credited with only because longer rows claimed the rest. The notes a module
@@ -137,7 +140,7 @@ table is: a check no entry selects and no selected check reaches is one the tool
 from __future__ import annotations
 
 import ast
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path, PurePosixPath
@@ -248,6 +251,12 @@ SORTED_BY = frozenset({"sorted", "set", "list", "tuple", "frozenset"})
 # directions - a function named this way and selected by nothing is a check the tool never runs -
 # and it is read nowhere else, since the groups themselves come off the table rather than off a name.
 A_CHECK = "check_"
+
+
+# How a method reaches the rest of its own class, and therefore the only name a call can resolve to
+# a method by. A call through anything else - an instance a caller holds, a module object - states
+# the name alone, which is read against the module-level functions as it always was.
+SELF = "self"
 
 
 # The annotations a function uses to promise a container of failure texts to its caller.
@@ -1369,19 +1378,21 @@ class Report:
 
 
 def reaching(module: str, checks: Iterable[str]) -> dict[str, frozenset[str]]:
-    """Return, per function of one suite, the checks a call made inside it reaches.
+    """Return, per callable of one suite, the checks a call made inside it reaches.
 
     A suite drives a group through helpers of its own - one that plants a defect in a checkout and
     hands back what the group reported on it - so a case calling such a helper is driving that
-    group, and a reading that stopped at the call would report the group as undriven. Only the
-    module-level functions are followed, because those are the helpers a suite shares: a case
-    reaching a check through a method of its own is reported as undriven rather than credited.
+    group, and a reading that stopped at the call would report the group as undriven. A suite
+    written as a class is followed the same way, through the methods a case of it reaches on
+    `self`, which is the shape `reached` reads a verifier a harness runs in.
     """
     checks = frozenset(checks)
-    defined = functions(module)
-    called = {name: {stated_name(child.func) for child in ast.walk(node)
-                     if isinstance(child, ast.Call)}
-              for name, node in defined.items()}
+    defined = definitions(module)
+    called = {name: {resolved for resolved in (
+                         called_name(child.func, definition.owner)
+                         for child in ast.walk(definition.node) if isinstance(child, ast.Call))
+                     if resolved is not None}
+              for name, definition in defined.items()}
     found = {name: set(names) & checks for name, names in called.items()}
     pending = True
     while pending:
@@ -1406,17 +1417,20 @@ def reports(module: str, checks: Iterable[str]) -> tuple[Report, ...]:
     came back empty, and a report compared against a value a table decides both ways states a
     finding for some of its rows and none for the others. It is read at the `assert` and nowhere
     else: a report an assertion prints beside its claim states nothing about what the group found.
+    A case written as a method of a class reaches its helpers on `self`, and such a call is
+    resolved against the methods its own class declares, the way `reached` resolves one.
     """
     checks = frozenset(checks)
     reaches = reaching(module, checks)
     carried: dict[str | None, set[str]] = {}
 
-    def report_of(node: ast.AST, bound: dict[str, frozenset[str]]) -> frozenset[str]:
+    def report_of(node: ast.AST, owner: str | None,
+                  bound: dict[str, frozenset[str]]) -> frozenset[str]:
         """Return the checks whose report one expression hands back."""
         while isinstance(node, ast.Call) and stated_name(node.func) in SORTED_BY and node.args:
             node = node.args[0]
         if isinstance(node, ast.Call):
-            name = stated_name(node.func)
+            name = called_name(node.func, owner)
             return frozenset({name} & checks) or reaches.get(name, frozenset())
         if isinstance(node, ast.Name):
             return bound.get(node.id, frozenset())
@@ -1438,52 +1452,57 @@ def reports(module: str, checks: Iterable[str]) -> tuple[Report, ...]:
         return ((isinstance(operator, ast.Lt) and figure <= 0)
                 or (isinstance(operator, ast.LtE) and figure <= 1))
 
-    def compared(node: ast.Compare, bound: dict[str, frozenset[str]]) -> set[str]:
+    def compared(node: ast.Compare, owner: str | None,
+                 bound: dict[str, frozenset[str]]) -> set[str]:
         """Return the checks one comparison states reported a problem."""
         found: set[str] = set()
         sides = [node.left, *node.comparators]
         for operator, left, right in zip(node.ops, sides, sides[1:]):
             if isinstance(operator, ast.In):
-                found |= report_of(right, bound)
+                found |= report_of(right, owner, bound)
             for side, other, first in ((left, right, True), (right, left, False)):
                 if isinstance(operator, ast.Eq) and isinstance(other, ast.List) and other.elts:
-                    found |= report_of(side, bound)
+                    found |= report_of(side, owner, bound)
                 length = counted(side)
                 if (length is not None and isinstance(other, ast.Constant)
                         and isinstance(other.value, int) and not isinstance(other.value, bool)
                         and asks_for_one(operator, other.value, first)):
-                    found |= report_of(length, bound)
+                    found |= report_of(length, owner, bound)
         return found
 
-    def credited(node: ast.AST, bound: dict[str, frozenset[str]]) -> set[str]:
+    def credited(node: ast.AST, owner: str | None,
+                 bound: dict[str, frozenset[str]]) -> set[str]:
         """Return the checks one expression of an assertion states reported a problem."""
         if isinstance(node, ast.Compare):
-            return compared(node, bound)
+            return compared(node, owner, bound)
         if isinstance(node, ast.Subscript):
-            return set(report_of(node.value, bound))
+            return set(report_of(node.value, owner, bound))
         if (isinstance(node, ast.Call) and stated_name(node.func) == "any" and node.args
                 and isinstance(node.args[0], (ast.GeneratorExp, ast.ListComp))):
             return {check for comprehension in node.args[0].generators
-                    for check in report_of(comprehension.iter, bound)}
+                    for check in report_of(comprehension.iter, owner, bound)}
         return set()
 
-    def read(node: ast.AST, case: ast.AST | None, bound: dict[str, frozenset[str]]) -> None:
+    def read(node: ast.AST, case: ast.AST | None, owner: str | None,
+             bound: dict[str, frozenset[str]]) -> None:
+        if isinstance(node, ast.ClassDef):
+            owner = node.name
         if case is None and isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             case, bound = node, dict(bound)
         if isinstance(node, ast.Assign) and len(node.targets) == 1:
-            reported = report_of(node.value, bound)
+            reported = report_of(node.value, owner, bound)
             if reported and isinstance(node.targets[0], ast.Name):
                 bound[node.targets[0].id] = reported
         if isinstance(node, ast.Assert):
-            owner = case.name if case is not None and case.name.startswith(A_CASE) else None
+            driver = case.name if case is not None and case.name.startswith(A_CASE) else None
             for child in ast.walk(node.test):
-                found = credited(child, bound)
+                found = credited(child, owner, bound)
                 if found:
-                    carried.setdefault(owner, set()).update(found)
+                    carried.setdefault(driver, set()).update(found)
         for child in ast.iter_child_nodes(node):
-            read(child, case, bound)
+            read(child, case, owner, bound)
 
-    read(parsed(module), None, {})
+    read(parsed(module), None, None, {})
     return tuple(Report(name=name, carried=frozenset(found)) for name, found in carried.items())
 
 
@@ -1530,27 +1549,99 @@ def functions(module: str) -> dict[str, ast.AST]:
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))}
 
 
+@dataclass(frozen=True)
+class Definition:
+    """One callable a module declares: its body, and the class declaring it where it is a method.
+
+    The class is part of the name a call resolves to, because two classes of one module may declare
+    a method under the same name and a call on `self` reaches the one its own class declares. A
+    module-level function has no owner, and is named the way a caller imports it.
+    """
+
+    name: str
+    owner: str | None
+    node: ast.AST
+
+
+def definitions(module: str) -> dict[str, Definition]:
+    """Return every callable one module declares, by the name a call inside it resolves to.
+
+    The module-level functions, named as a caller imports them, and the methods of each class,
+    named `Class.method`. A reading that stopped at the module level would report every failure a
+    method builds as one nothing reaches, which is wrong for a class a harness enters and runs: the
+    work of such a class is in its methods, and each of them reaches the next through `self`.
+    """
+    found: dict[str, Definition] = {}
+    for node in parsed(module).body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            found[node.name] = Definition(name=node.name, owner=None, node=node)
+        elif isinstance(node, ast.ClassDef):
+            for child in node.body:
+                if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    name = f"{node.name}.{child.name}"
+                    found[name] = Definition(name=name, owner=node.name, node=child)
+    return found
+
+
+def called_name(func: ast.AST, owner: str | None) -> str | None:
+    """Return the name a call made inside *owner* resolves to, where it states one.
+
+    A call on `self` resolves to the method of the calling class, named the way `definitions` names
+    one, and the module declares that name only where the class declares the method: `self.<name>()`
+    answered by a base class names a method of another module, which this reading leaves out the way
+    it leaves out every other call that crosses a module boundary. Any other call is resolved by the
+    name it states, as a call through an imported module object states the name that module defines
+    it under.
+    """
+    if (isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name)
+            and func.value.id == SELF):
+        return f"{owner}.{func.attr}" if owner is not None else None
+    return stated_name(func)
+
+
+def called_names(definition: Definition, defined: Mapping[str, Definition]) -> set[str]:
+    """Return the callables of its own module one definition reaches through a call it makes."""
+    found = {called_name(node.func, definition.owner)
+             for node in ast.walk(definition.node) if isinstance(node, ast.Call)}
+    return {name for name in found if name in defined}
+
+
 def reached(module: str, entry_points: Iterable[str]) -> dict[str, ast.AST]:
-    """Return the functions of one module that one set of entry points can reach through calls.
+    """Return the callables of one module that one set of entry points can reach through calls.
 
     A helper module several routes share rejects more than any one route can run, so a guide held
     against the whole module would promise an operator failures their route cannot produce. What a
-    route can produce is what the names it imports reach: those functions, and whatever they call
-    inside the same module.
+    route can produce is what the names it imports reach: those functions, the methods a class of
+    the module reaches from them through `self`, and whatever either calls inside the same module.
+    An entry point names a module-level function, or a method as `Class.method`.
     """
-    defined = functions(module)
+    defined = definitions(module)
     found: dict[str, ast.AST] = {}
     pending = [name for name in entry_points if name in defined]
     while pending:
-        node = defined[pending.pop()]
-        if node.name in found:
+        definition = defined[pending.pop()]
+        if definition.name in found:
             continue
-        found[node.name] = node
-        for child in ast.walk(node):
-            called = stated_name(child.func) if isinstance(child, ast.Call) else None
-            if called in defined and called not in found:
-                pending.append(called)
+        found[definition.name] = definition.node
+        pending.extend(name for name in called_names(definition, defined) if name not in found)
     return found
+
+
+def hook_entry_points(base: str, module: str, holder: str) -> set[str]:
+    """Return the methods of one class a base class of another module enters it through.
+
+    A verifier a harness runs is not called by name: the harness holds an instance of the class a
+    contract names and awaits the base class's own entry point, which dispatches to the hooks it
+    calls on `self`. Those hooks are where the route enters the subclass, so reading them out of
+    the base module is what keeps a per-route reading of such a class from resting on a method name
+    a test spelled out, which renaming the hook would leave behind. A method the base never calls
+    is not an entry point: whatever reaches it does so from inside the class.
+    """
+    hooks = {node.func.attr for node in ast.walk(parsed(base))
+             if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+             and isinstance(node.func.value, ast.Name) and node.func.value.id == SELF}
+    return {name for name, definition in definitions(module).items()
+            if definition.owner == holder and definition.node.name in hooks}
 
 
 def imported_names(importer: str, module: str) -> set[str]:

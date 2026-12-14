@@ -77,12 +77,14 @@ from tests.guide_tables import (
     calls_to,
     command_entry_points,
     coverage,
+    definitions,
     dispatched_names,
     driven,
     exercised,
     filed,
     filings,
     groups,
+    hook_entry_points,
     imported_names,
     named_cases,
     names_artifact,
@@ -94,6 +96,7 @@ from tests.guide_tables import (
     published_file_names,
     raised_texts,
     reachable_rejections,
+    reached,
     receipt,
     rejections,
     reports,
@@ -489,6 +492,107 @@ def test_a_module_a_job_starts_as_a_command_is_entered_through_its_own_guard(tmp
             reachable_rejections(module, command_entry_points(module))} == {
         ("replay cannot be scored",),
     }
+
+
+# One class a harness holds and runs, as the verifier of a route is, beside the base class it
+# extends. The harness awaits the base's own entry point, which dispatches to the hook it calls on
+# `self`; that hook reaches the rest of the class the same way and the loader beside it by name.
+# Two methods are reached by nothing: one left behind by whatever used to call it, and one a second
+# class declares under the name the first reaches on `self`.
+A_HOSTED_CLASS = """
+    def load_config(raw):
+        if not raw:
+            raise ValueError("verifier-config.json declares no experiment")
+        return raw
+
+    class Verifier:
+        async def _verify_impl(self):
+            config = load_config(self.raw)
+            await self._collect(config)
+            return self.rewards
+
+        async def _collect(self, config):
+            if not config.get("artifact"):
+                raise FileNotFoundError("Missing artifact: driver.log")
+            return await self.environment.read(config)
+
+        def _retired(self):
+            raise RuntimeError("nothing starts this branch any more")
+
+    class Plan:
+        def _collect(self, config):
+            raise RuntimeError("a plan collects nothing")
+"""
+# The base class it extends, which is what the harness actually enters. It calls two hooks on
+# `self`, one of which the class above leaves to the base to answer.
+A_BASE_CLASS = """
+    class Graded:
+        async def verify(self):
+            outcome = await self._verify_impl()
+            return self._finalize(outcome)
+
+        def _finalize(self, outcome):
+            return outcome
+"""
+
+
+def based(tmp_path: Path, source: str) -> str:
+    """Write the synthetic base class a hosted class extends, which a route enters it through."""
+    module = tmp_path / "base.py"
+    module.write_text(dedent(source).lstrip())
+    return str(module)
+
+
+def test_a_class_a_harness_runs_is_entered_at_the_hook_its_base_calls_on_self(tmp_path):
+    """Such a class is never called by name: the harness holds an instance of the class a contract
+    names and awaits the base class's own entry point, so the hooks that base calls on `self` are
+    where a route enters the subclass. A method the base never calls is not one of them, and
+    neither is a hook this class leaves to its base to answer."""
+    module = written(tmp_path, A_HOSTED_CLASS)
+
+    assert set(definitions(module)) == {
+        "load_config", "Verifier._verify_impl", "Verifier._collect", "Verifier._retired",
+        "Plan._collect",
+    }
+    assert hook_entry_points(based(tmp_path, A_BASE_CLASS), module, "Verifier") == {
+        "Verifier._verify_impl",
+    }
+
+
+def test_a_route_reaches_the_methods_the_hook_it_enters_at_calls_on_self(tmp_path):
+    """The work of such a class is in its methods, so a reading that stopped at the module level
+    would report every failure it builds as one nothing reaches. What is reported instead is the
+    method nothing reaches - the one left behind by whatever used to call it, and the one a second
+    class declares under the name the first reaches on `self`, which belongs to that class alone."""
+    module = written(tmp_path, A_HOSTED_CLASS)
+    entry_points = hook_entry_points(based(tmp_path, A_BASE_CLASS), module, "Verifier")
+
+    assert set(reached(module, entry_points)) == {
+        "Verifier._verify_impl", "Verifier._collect", "load_config",
+    }
+    assert {rejection.texts for rejection in reachable_rejections(module, entry_points)} == {
+        ("verifier-config.json declares no experiment",),
+        ("Missing artifact: driver.log",),
+    }
+
+
+def test_a_method_reached_through_an_instance_a_caller_holds_is_left_unread(tmp_path):
+    """A call through anything but `self` states the name alone - `plan.candidate()` does not say
+    which class declares `candidate` - so it is resolved against the module-level functions, as it
+    always was. Under-reporting what a route reaches is the direction this reading fails in: a
+    rejection such a method builds is reported as one nothing reaches rather than credited to a
+    route that cannot be shown to reach it."""
+    module = written(tmp_path, """
+        class Plan:
+            def candidate(self, profile):
+                raise ValueError("no candidate launch environment for this profile")
+
+        def plan_for(raw, profile):
+            return Plan().candidate(profile)
+    """)
+
+    assert set(reached(module, ["plan_for"])) == {"plan_for"}
+    assert reachable_rejections(module, ["plan_for"]) == []
 
 
 def test_a_helper_selected_out_of_a_table_is_read_as_one_the_module_reaches(tmp_path):
@@ -2213,6 +2317,28 @@ def test_a_group_a_case_drives_through_a_helper_of_the_suite_is_credited_to_the_
     """)
 
     assert driving(found)["tasks"] == ("test_a_contract_that_is_not_tracked_is_reported",)
+
+
+def test_a_group_a_case_drives_through_a_method_of_its_own_class_is_credited_to_the_case(tmp_path):
+    """A suite written as a class reaches such a helper on `self`, and only the methods its own
+    class declares answer to that - a second class may declare the same name and hand back
+    something else entirely. Resolved that way, the name a row can cite is the case, the same as
+    for a suite written as functions."""
+    found = exercising(tmp_path, """
+        class TestOtherTool:
+            def problems(self, tmp_path):
+                return check_links(repo(tmp_path))
+
+        class TestTasks:
+            def problems(self, tmp_path):
+                return check_tasks(repo(tmp_path))
+
+            def test_a_contract_that_is_not_tracked_is_reported(self, tmp_path):
+                assert len(self.problems(tmp_path)) == 1
+    """)
+
+    assert driving(found)["tasks"] == ("test_a_contract_that_is_not_tracked_is_reported",)
+    assert [group.name for group in found.undriven()] == ["links", "mounts"]
 
 
 def test_a_report_bound_to_a_name_is_followed_through_the_binding(tmp_path):

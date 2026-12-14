@@ -70,6 +70,7 @@ from tests.guide_tables import (
     coverage,
     dispatched_names,
     driven,
+    hook_entry_points,
     imported_names,
     named_cases,
     nesting,
@@ -519,6 +520,37 @@ def verifier_rows() -> list[str]:
             if module == VERIFIER]
 
 
+def verifier_class() -> str:
+    """Return the class every training contract names as the verifier a trial is scored by.
+
+    Read off the contracts rather than spelled here, because that declaration is what the harness
+    imports and runs: a class renamed in the code without the contracts following is a route that
+    no longer exists, and a reading resting on the old name would go on owning rows for it.
+    """
+    declared = {scoring_contract(task)["verifier"] for task in TASKS}
+    assert len(declared) == 1, (
+        f"the training tasks name more than one verifier, so this guide cannot own the rows of one: "
+        f"{sorted(declared)}"
+    )
+    module, _, holder = declared.pop().partition(":")
+    assert f"{module.replace('.', '/')}.py" == VERIFIER, (
+        f"the training tasks are scored by {module}, which is not the module this guide documents "
+        f"as the host verifier ({VERIFIER})"
+    )
+    return holder
+
+
+def verifier_entry_points() -> set[str]:
+    """Return the methods of that class a scored trial enters the host verifier through.
+
+    The harness never calls one by name: it holds an instance of the class the contracts name and
+    awaits the base class's own entry point, which dispatches to the hooks it calls on `self`. Read
+    out of that base module, so a renamed hook is reported rather than leaving this guide owning
+    rows for failures nothing can reach any more.
+    """
+    return hook_entry_points(GRADED_VERIFIER, VERIFIER, verifier_class())
+
+
 def verifier_coverage() -> Coverage:
     """Return how those rows divide the failures of a run the host verifier reports.
 
@@ -527,7 +559,9 @@ def verifier_coverage() -> Coverage:
     them but what each one is about. A failure of the run ends a trial that was already holding a
     cluster, and leaves an artifact or an exit code behind for a row to send an operator to; a
     verdict on the contract it was handed is reported while step 3 loads that contract, so the row
-    an operator could act on is the compiler's, not this module's.
+    an operator could act on is the compiler's, not this module's. Read whole for the other
+    direction, like the compiler, and the check below holds that equal to what a trial reaches
+    from the hook the harness enters the class at.
     """
     return coverage(verifier_rows(), [rejection for rejection in rejections(VERIFIER)
                                       if rejection.exception in RUN_FAILURES])
@@ -865,6 +899,31 @@ def test_the_verifier_rejections_are_split_by_the_exception_each_one_builds():
     assert isinstance(built, type) and issubclass(built, RuntimeError), (
         f"{VERIFIER} raises {EXEC_FAILURE} as a failure of a run, but it builds a {built!r}; keep "
         "it a RuntimeError"
+    )
+
+
+def test_every_failure_of_the_host_verifier_is_one_a_scored_trial_can_reach():
+    """What makes the host verifier readable whole: a trial enters the class its contracts name at
+    the hook the base class awaits, and that hook reaches every failure the module builds - the
+    methods of the class through `self`, the loaders and validators they call by name. A helper or
+    a method added beside them that nothing reaches would be documented as a failure of a run no
+    trial can produce, which is the mistake reading a module per entry point avoids, and until now
+    this module was the one place this guide owned rows for without holding that."""
+    entry_points = verifier_entry_points()
+    assert entry_points, (
+        f"{GRADED_VERIFIER} must enter {verifier_class()} at a hook it calls on `self` for this "
+        f"guide to own the rows of {VERIFIER}"
+    )
+    assert f"{verifier_class()}.{ENTRY}" in entry_points, (
+        f"{GRADED_VERIFIER} no longer enters {VERIFIER} at {ENTRY}, which the phase readings of "
+        "this guide walk the nesting of a branch from"
+    )
+    unreachable = [rejection.texts for rejection in rejections(VERIFIER)
+                   if rejection not in reachable_rejections(VERIFIER, entry_points)]
+    assert not unreachable, (
+        f"{VERIFIER} raises {unreachable} where {sorted(entry_points)} cannot reach it; a failure "
+        f"no trial can meet belongs to whatever the harness enters this class at, or to no module "
+        "of this route"
     )
 
 

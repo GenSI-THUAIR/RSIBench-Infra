@@ -135,7 +135,14 @@ import below except PyAV.
   guide documents. A module one route owns is read whole, which one further check holds equal to
   the per-route reading: the names the shared entry point imports have to reach every rejection it
   builds, so a helper nothing calls cannot leave the guide owing a row for a refusal no caller can
-  meet. Where such a module rejects two different kinds of thing, the split is read off the
+  meet. A verifier a harness runs is entered through no name at all — the harness holds an instance
+  of the class a contract names and runs the base class's own entry point — so the entry points of
+  the host verifier are read as the hooks that base calls on `self`
+  (`tests/guide_tables.py:hook_entry_points()`), and `reached()` follows the class from there the
+  same way: a call on `self` resolves to the method the calling class declares, and any other call
+  to the module-level function of the name it states. A method reached only through an instance a
+  caller holds is left unread, which under-reports rather than over-reports what the route produces.
+  Where such a module rejects two different kinds of thing, the split is read off the
   exception each `raise` builds rather than off an entry point, because every caller reaches both:
   the training host verifier owes a row for each `RuntimeError`, `FileNotFoundError`, and failed
   remote command, which end a trial already holding a cluster and leave a receipt behind, and none
@@ -313,7 +320,10 @@ import below except PyAV.
   a non-empty list, a length the comparison requires to be at least one, a sentence among the
   problems, a row read back by index, or a fragment matched over the report — and `exercised()`
   reports the two gaps a rejection has: a group no case drives to report a problem, and one driven
-  only from a shared helper, which is a group nothing can cite. Only what a case asserts is read,
+  only from a shared helper, which is a group nothing can cite. A helper the case plants its defect
+  through is followed either way the suite writes one — a function it calls by name, or, where the
+  suite is a class, a method it reaches on `self`, resolved against the methods that class declares
+  — so the group lands on the case rather than on the helper. Only what a case asserts is read,
   and only at the `assert`: the case running every group against this checkout proves it is clean,
   which is the opposite claim and the one thing a clean checkout can say, while a report an
   assertion prints beside its claim states nothing about what the group found. A group driven only
