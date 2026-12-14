@@ -61,6 +61,7 @@ python scripts/release/check_repo_health.py --only links
 | --- | --- |
 | `links` | Every relative link in tracked `*.md` files resolves to a tracked file or directory, and every `#anchor` matches a heading of the linked document. |
 | `paths` | Every repository path quoted in documentation — runner scripts, configs, evaluators, task artifacts — is tracked, at the root or inside `tasks/<task>/`. |
+| `modules` | Every module a document names by its file name alone — `run_eval.py` — or relative to the directory guide quoting it — `grading/grm_verifier.py` — is still carried by a tracked module of this repository. A quote the `paths` group reads as a repository path is left to that group, and an absolute path names a file inside a running job rather than a module of the checkout. |
 | `records` | Every versioned record or protocol name quoted in documentation — `service-failure/1`, or the span `rl-curve/4..6` — is still declared by a module of this repository, as the `schema` key of a record it builds or as the constant its protocol module binds. |
 | `fields` | Every contract field path quoted in documentation — `verifier.timeout_sec`, `agentic_rollout.rollout_timeout_sec` — is still read by a module of this repository, which reaches the key the path ends in and names every section above it. |
 | `constants` | Every module constant quoted in documentation — `rl_gate.NON_SCOREABLE_STATUSES` — is still bound by a module of this repository named by the quote itself. A bare upper-case name is left unread: the guides spell environment variables, receipt statuses, and keywords of upstream tools that way. |
@@ -70,6 +71,25 @@ python scripts/release/check_repo_health.py --only links
 | `workflows` | Every check the contributor checklist publishes is run by a workflow that triggers on a pull request, and every check a workflow runs is published by that checklist. The paths a workflow runs stay tracked, a grep of a canary document quotes the canary itself, and the pinned interpreter stays inside the `requires-python` range of `pyproject.toml`. |
 | `canary` | The contamination canary stays in `README.md`, `PROVENANCE.md`, the instruction template, and every compiled instruction. |
 | `language` | Every tracked text file keeps the English-only rule: no CJK or fullwidth characters outside the exemptions listed in the script, and no exemption that has stopped covering a file. |
+
+The `modules` group covers the way prose actually points at code. A sentence tells a reader which
+module to open, and it names it the way that reader would grep for it — the file name alone, or as
+much of the path as the page needs — rather than spelling the path from the repository root, which
+is the only shape the `paths` group can resolve. Both shortened spellings are answered by any
+tracked module whose path ends in the quoted one, so a module moved to another tree keeps answering
+for its file name: that is what the sentence states, and the reader still lands on it. What the
+group reports is the spelling nothing carries — a module renamed, retired, or never tracked at all
+— which is the state in which the sentence sends the reader nowhere. One page is held to more than
+this group asks: the index of [the tests guide](../tests/README.md) is additionally compared, module
+for module, against the tracked test files by `tests/test_directory_readmes.py`, so a renamed test
+module is reported there as well as here.
+
+The group answers out of this checkout alone, which is the one quote it would read too strictly: a
+file of an upstream project a task patches, spelled the way that project spells it, is carried by
+nothing here and would be reported like a module this repository renamed. No tracked page quotes
+one today — the only upstream source file this repository pins is named by a task contract rather
+than by prose — and what to add when a guide needs to is an exemption naming that project, not a
+looser match that would stop reporting renames of this repository's own modules.
 
 The `records` group covers the names that look like nothing in the checkout: no file is called
 `service-failure/1`, so neither the `links` nor the `paths` group can see a sentence that still

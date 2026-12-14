@@ -11,6 +11,11 @@ Check groups:
            tracked file, a tracked directory, or an existing heading in the linked document.
   paths    Every repository path quoted in documentation (runner scripts, configs, evaluators,
            task artifacts) is tracked, either at the repository root or inside `tasks/<task>/`.
+  modules  Every module a document names by its file name alone (`run_eval.py`) or relative to the
+           directory guide quoting it (`grading/grm_verifier.py`) is still carried by a
+           tracked module of this repository. A quote the paths group reads as a repository path
+           is left to that group, and an absolute path names a file inside a job rather than a
+           module of the checkout, so neither shape is read twice.
   records  Every versioned record or protocol name quoted in documentation (`service-failure/1`,
            the span `rl-curve/4..6`) is still declared by a module of this repository, as the
            `schema` key of a record it builds or as the constant its protocol module binds.
@@ -49,8 +54,8 @@ Check groups:
            only group that reads every tracked file, whatever else refers to it.
 
 Arguments:
-  --only  Run a single check group (links, paths, records, fields, constants, callables, tasks,
-          configs, workflows, canary, language); default runs all.
+  --only  Run a single check group (links, paths, modules, records, fields, constants, callables,
+          tasks, configs, workflows, canary, language); default runs all.
 
 Problems are printed one per line as `<path>[:<line>]: <description>` and the exit code is 1 when
 any group reports a problem, so continuous integration and the contributor checklist can gate on it.
@@ -102,6 +107,12 @@ DOCUMENTED_PATH = re.compile(
     r"/[\w./-]+\.(?:jsonl|json|py|sh|ya?ml|md|tmpl|toml|cff))(?![\w-]|\.\w)"
 )
 BACKTICKED = re.compile(r"`([^`\n]+)`")
+# A module as prose names one, which is rarely the path the paths group reads: a route guide points
+# at `run_eval.py` by file name, and a directory guide at `grading/grm_verifier.py` relative to
+# itself, because that is how a reader looking for the module would grep for it. Both spellings are
+# relative and end in a module file name, so an absolute path - a file inside a running job, not a
+# module of the checkout - is not one of them.
+DOCUMENTED_MODULE = re.compile(r"(?:[\w.-]+/)*[A-Za-z_]\w*\.py")
 # A versioned record or protocol name as the code spells one: lowercase words joined by dashes, then
 # the version the record carries. Every schema this repository stamps into a record, and every curve
 # protocol a gate replays, is named this way.
@@ -476,6 +487,69 @@ def check_documented_paths(repo: Repo) -> list[str]:
             if not documented_path_exists(repo, candidate, task_ids):
                 line = text.count("\n", 0, match.start()) + 1
                 problems.append(f"{name}:{line}: documented path is not tracked by Git: {candidate}")
+    return problems
+
+
+def documented_modules(token: str) -> tuple[str, ...]:
+    """Return the module spelling one quoted token states, or none when it states none.
+
+    The whole token has to be the spelling, the way `documented_constants` requires the whole token:
+    a command quoting a script, or a sentence with a module in the middle of it, carries a path the
+    paths group already reads character by character, and reading it here as well would report one
+    stale quote twice. A token that group reads as a repository path is left to it for the same
+    reason, which leaves this group the two shortened spellings prose actually uses.
+    """
+    if DOCUMENTED_MODULE.fullmatch(token) is None or DOCUMENTED_PATH.fullmatch(token) is not None:
+        return ()
+    return (token,)
+
+
+def tracked_module_suffixes(repo: Repo) -> set[str]:
+    """Return every spelling a document can name a tracked module by: each suffix of its path.
+
+    A module is answered by the path it sits at and by every tail of that path, because a quote
+    shortens the path from the left - the file name alone, or as much of the tree as the page
+    needs. Several modules may share a tail, a per-task `build.py` beside another, and all of them
+    answer for it, the way a reader grepping for the name would find them all.
+    """
+    suffixes = set()
+    for name in repo.tracked:
+        if not name.endswith(".py"):
+            continue
+        segments = name.split("/")
+        suffixes.update("/".join(segments[index:]) for index in range(len(segments)))
+    return suffixes
+
+
+def check_documented_modules(repo: Repo) -> list[str]:
+    """Report modules quoted in documentation that this checkout no longer carries.
+
+    A guide names a module where the reader's next step is to open it, and prose names it the way a
+    reader would grep for it rather than by its full path: `run_eval.py` in the standalone guide,
+    `grading/grm_verifier.py` in the directory guide of the tree above it. Neither spelling is a
+    path the `paths` group can resolve - one has no directory at all, the other is relative to the
+    page quoting it - so until this group existed, renaming or deleting a module left every such
+    sentence pointing at a file nobody can open, with every other group still green.
+
+    What the group answers is only that some tracked module carries the quoted spelling. A module
+    moved to another tree keeps answering for its file name, which is deliberate: that spelling is
+    what the sentence states, and a reader grepping for it still lands on the module. What it
+    reports is the rot the spelling cannot survive - the module renamed, retired, or never tracked
+    at all - which is the state in which the sentence sends the reader nowhere.
+    """
+    carried = tracked_module_suffixes(repo)
+    problems = []
+    for name in repo.markdown_files():
+        text, unreadable = read_tracked_text(repo, name, "tracked document")
+        if unreadable:
+            problems.extend(unreadable)
+            continue
+        for match in BACKTICKED.finditer(text):
+            line = text.count("\n", 0, match.start()) + 1
+            for module in documented_modules(match.group(1)):
+                if module not in carried:
+                    problems.append(f"{name}:{line}: documented module name matches no tracked"
+                                    f" module: {module}")
     return problems
 
 
@@ -1407,6 +1481,7 @@ def check_language(repo: Repo, exemptions: dict[str, str] | None = None) -> list
 CHECKS = {
     "links": check_links,
     "paths": check_documented_paths,
+    "modules": check_documented_modules,
     "records": check_documented_records,
     "fields": check_documented_fields,
     "constants": check_documented_constants,

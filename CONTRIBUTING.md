@@ -38,7 +38,8 @@ stay untracked, so the first command is what a fresh clone needs before anything
 one topic, which fixtures are committed, and which cases skip when an optional dependency is absent.
 
 The health check is the fastest way to catch documentation and contract rot: it resolves every
-relative documentation link, anchor, and quoted repository path, holds every versioned record or
+relative documentation link, anchor, and quoted repository path, holds every module a page names by
+file name alone to a module this checkout still carries, holds every versioned record or
 protocol name documentation quotes to the module that declares it, every contract field path it
 quotes to the module that still reads it, and every module constant it quotes to the module that
 still binds it, holds every function and method this repository's own modules define to a reference

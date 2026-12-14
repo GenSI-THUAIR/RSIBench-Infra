@@ -31,6 +31,7 @@ from scripts.release.check_repo_health import (
     check_canary,
     check_documented_constants,
     check_documented_fields,
+    check_documented_modules,
     check_documented_paths,
     check_documented_records,
     check_language,
@@ -42,6 +43,7 @@ from scripts.release.check_repo_health import (
     defined_callables,
     documented_constants,
     documented_fields,
+    documented_modules,
     documented_records,
     field_read,
     field_readers,
@@ -55,6 +57,7 @@ from scripts.release.check_repo_health import (
     repository_command,
     resolve_link,
     run_checks,
+    tracked_module_suffixes,
     tracked_modules,
     tracked_text_lines,
     version_satisfies,
@@ -309,6 +312,107 @@ def test_check_documented_paths_reports_renamed_scripts_and_configs(tmp_path):
     assert len(problems) == 2
     assert all(problem.startswith("docs/running.md:1: documented path is not tracked") for problem in problems)
     assert "scripts/run/removed_runner.py" in problems[0] and "configs/harbor-gone.yaml" in problems[1]
+
+
+# --- Modules the documentation names ------------------------------------------------------------
+
+
+MODULE_CHECKOUT = {
+    "verify/delivery/serve_controller.py": "def status():\n    return {}\n",
+    "verify/grading/grm_verifier.py": "class GrmVerifier:\n    pass\n",
+    "tests/conftest.py": "import pytest\n",
+}
+
+
+def test_check_documented_modules_accepts_both_spellings_prose_uses(tmp_path):
+    """A failure table names a module by its file name; a directory guide shortens the path to the
+    tree it covers. Neither is a path the paths group resolves, and both land on a tracked module."""
+    repo = docs_repo(tmp_path, dict(MODULE_CHECKOUT, **{
+        "docs/evaluation.md": ("The controller in `serve_controller.py` writes the status row, and\n"
+                               "`grm_verifier.py` opens the phase that scores it.\n"),
+        "verify/README.md": "The base class lives in `grading/grm_verifier.py`.\n",
+        "tests/README.md": "Shared fixtures live in `conftest.py`.\n",
+    }))
+    assert check_documented_modules(repo) == []
+
+
+@pytest.mark.parametrize("quoted", ["serve_router.py", "grading/grm_scorer.py",
+                                    "inference/serve_controller.py"])
+def test_check_documented_modules_reports_a_module_this_checkout_does_not_carry(tmp_path, quoted):
+    """The rot this group exists for: a module renamed, retired, or quoted under a tree it never
+    sat in leaves a sentence sending the reader to a file nothing in the checkout can open."""
+    repo = docs_repo(tmp_path, dict(MODULE_CHECKOUT, **{
+        "docs/evaluation.md": f"The controller in `{quoted}` writes the status row.\n",
+    }))
+    assert check_documented_modules(repo) == [
+        f"docs/evaluation.md:1: documented module name matches no tracked module: {quoted}"]
+
+
+def test_check_documented_modules_leaves_the_paths_and_commands_another_group_reads_unread(tmp_path):
+    """What the whole-token reading buys: a repository path is the paths group's to resolve, a
+    command carries one in the middle of it, and an absolute path names a file inside a running job
+    rather than a module of this checkout. Reading any of them here would report a stale quote
+    twice, or report one that is not stale at all."""
+    repo = docs_repo(tmp_path, dict(MODULE_CHECKOUT, **{
+        "docs/standalone.md": ("Run `python scripts/release/check_repo_health.py` after the job\n"
+                               "uploads `/logs/verifier/oci_layer.py`, whose source is\n"
+                               "`verify/delivery/serve_controller.py`.\n"),
+    }))
+    assert check_documented_modules(repo) == []
+
+
+def test_check_documented_modules_answers_a_module_that_moved_between_trees(tmp_path):
+    """The limitation of naming a module by its file name, pinned rather than worked around: the
+    spelling a sentence states survives the move, and a reader grepping for it still lands on the
+    module, so the group stays silent on a page whose tree reference has gone stale."""
+    repo = docs_repo(tmp_path, {
+        "docs/evaluation.md": "The controller in `serve_controller.py` writes the status row.\n",
+        "verify/inference/serve_controller.py": "def status():\n    return {}\n",
+    })
+    assert check_documented_modules(repo) == []
+
+
+def test_check_documented_modules_names_a_document_absent_from_the_working_tree(tmp_path):
+    """A page deleted with `rm` instead of `git rm` is named once, and the rest keeps being read."""
+    repo = docs_repo(tmp_path, dict(MODULE_CHECKOUT, **{
+        "docs/evaluation.md": "The controller in `serve_router.py` writes the status row.\n",
+        "docs/running.md": "The entry point is `serve_controller.py`.\n",
+    }))
+    (tmp_path / "docs/running.md").unlink()
+    assert check_documented_modules(repo) == [
+        "docs/evaluation.md:1: documented module name matches no tracked module: serve_router.py",
+        "docs/running.md: tracked document is unreadable in the working tree:"
+        " No such file or directory"]
+
+
+@pytest.mark.parametrize("token, modules", [
+    ("serve_controller.py", ("serve_controller.py",)),
+    ("grading/grm_verifier.py", ("grading/grm_verifier.py",)),
+    ("__init__.py", ("__init__.py",)),
+    ("verify/grading/grm_verifier.py", ()),
+    ("tasks/infer-demo-1b/environment/launch.py", ()),
+    ("/logs/verifier/oci_layer.py", ()),
+    ("python scripts/release/export_source.py", ()),
+    ("serve_controller.py:364", ()),
+    ("grm_verifier", ()),
+    ("instruction.md.tmpl", ()),
+])
+def test_documented_modules_reads_only_a_whole_shortened_spelling(token, modules):
+    assert documented_modules(token) == modules
+
+
+def test_tracked_module_suffixes_answers_every_tail_and_merges_a_shared_name(tmp_path):
+    """A quote shortens a path from the left, so every tail of it answers; two modules of one name
+    answer together, which is what a reader grepping for that name would find."""
+    repo = docs_repo(tmp_path, {
+        "tasks/infer-demo-1b/environment/build.py": "RECIPE_NAME = 'demo'\n",
+        "tasks/train-demo-1b/environment/build.py": "SEQUENCE_LENGTH = 4096\n",
+        "docs/development.md": "The task builds come from `build.py`.\n",
+    })
+    suffixes = tracked_module_suffixes(repo)
+    assert {"build.py", "environment/build.py", "tasks/infer-demo-1b/environment/build.py",
+            "tasks/train-demo-1b/environment/build.py"} <= suffixes
+    assert "docs/development.md" not in suffixes and "development.md" not in suffixes
 
 
 # --- Documented record and protocol names ------------------------------------------------------
@@ -1731,6 +1835,27 @@ def test_every_check_the_health_tool_defines_is_registered_or_reached_by_a_group
     """A check left out of the table runs nowhere - no checklist and no workflow selects it - while
     the cases driving it pass and the `callables` group goes on seeing it referenced."""
     assert unregistered(TOOL, REGISTRY) == ()
+
+
+def test_the_real_documentation_quotes_modules_this_group_reads():
+    """A reading that stopped seeing module names would pass the group in silence, so hold its floor.
+
+    The guides name modules far more often than they spell a path to one, which is why the group
+    exists at all, and both shapes it reads are quoted by this checkout: the file name alone, in
+    the index of the tests guide and in the route guides, and the path relative to the directory
+    guide covering the tree. A renamed module is reported under either spelling.
+    """
+    repo = Repo.from_git(ROOT)
+    carried = tracked_module_suffixes(repo)
+    quoted = {module for name in repo.markdown_files()
+              for match in BACKTICKED.finditer(repo.read_text(name))
+              for module in documented_modules(match.group(1))}
+    assert len(quoted) >= 100
+    assert {"run_eval.py", "grading/grm_verifier.py"} <= quoted
+    assert quoted <= carried
+    for module in ("run_eval.py", "grading/grm_verifier.py"):
+        head, _, leaf = module.rpartition("/")
+        assert f"{head}/retired_{leaf}".lstrip("/") not in carried, module
 
 
 def test_the_real_documentation_quotes_contract_fields_this_group_reads():
