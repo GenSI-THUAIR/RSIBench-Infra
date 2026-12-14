@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import copy
 import json
+import re
 import sys
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
@@ -386,6 +387,24 @@ def test_renderer_requires_its_frozen_semantics_and_tokenizer_files(sdk, tmp_pat
         HFChatRenderer(str(model), chat_dataset(digests, reduction="mean"))
     with pytest.raises(ValueError, match="tokenizer file SHA mismatch"):
         HFChatRenderer(str(model), chat_dataset({**digests, "tokenizer.json": "0" * 64}))
+
+
+def test_a_dataset_selecting_this_renderer_and_pinning_no_tokenizer_files_is_named(sdk, tmp_path):
+    """No required-field check reaches this block: `tokenizer_files` is read by this renderer
+    alone, so a contract selecting it and pinning no digests is a contract no `load_config` refuses.
+    Every supervision mask is built with that tokenizer, which is why the renderer verifies the
+    files rather than trusting the model directory - and why a section short of them is refused by a
+    message naming the section and the renderer's own field, not by a bare key error."""
+    model, digests = model_directory(tmp_path)
+    dataset = chat_dataset(digests)
+    del dataset["tokenizer_files"]
+
+    with pytest.raises(ValueError, match=re.escape(
+            "verifier config dataset declares no tokenizer_files")):
+        HFChatRenderer(str(model), dataset)
+    with pytest.raises(TypeError, match=re.escape(
+            "verifier config dataset.tokenizer_files must be a JSON object, not a list")):
+        HFChatRenderer(str(model), chat_dataset(digests, tokenizer_files=list(digests)))
 
 
 @pytest.mark.parametrize("tokenizer,record,dataset,error", [

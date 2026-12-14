@@ -21,6 +21,18 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
+# How a refusal names the document every block below is read out of. The operator meeting one is
+# holding the compiled per-branch configuration and nothing else, and the recorder of a frozen
+# curve asset reaches this driver with a configuration `load_config` never saw, so the block is
+# named at the read as well as at the check.
+CONTRACT = "verifier config"
+# The top-level names every SFT run is driven from, and the fields each section owes. Read back by
+# `load_config` for the performance route, and quoted by the host contract that recomputes the same
+# rates, so the performance manifest cannot report a field no route requires.
+CONTRACT_KEYS = ("base_model_name", "model_path", "model_config_sha256", "dataset", "workload", "gate")
+DATASET_KEYS = ("path", "sha256", "datum_sha256", "renderer", "train_on_what", "reduction", "max_length")
+WORKLOAD_KEYS = ("batch_size", "warmup_steps", "timed_steps", "lora_rank", "adam", "loss_fn", "precision")
+
 
 def resolve_future(value: object) -> Any:
     """Wait for a Tinker future, or return immediately if already resolved."""
@@ -145,44 +157,60 @@ def load_records(path: Path) -> list[dict[str, Any]]:
     return records
 
 
+def json_object(block: Any, where: str) -> Mapping[str, Any]:
+    """Return one block of a compiled configuration once it is an object, naming one that is not.
+
+    Every block read through here is then read key by key. A list or a scalar in place of one would
+    otherwise report each of its required fields as missing, or raise an unnamed membership
+    `TypeError`, and in the performance branch that verdict arrives only after the engine has
+    loaded the model weights.
+    """
+    if not isinstance(block, Mapping):
+        raise TypeError(f"{where} must be a JSON object, not a {type(block).__name__}")
+    return block
+
+
+def complete(block: Any, fields: Sequence[str], where: str) -> Mapping[str, Any]:
+    """Return one block of a compiled configuration once it declares every field it owes.
+
+    One spelling for the document and for each section inside it, so the block a field is missing
+    from is named in the message rather than implied by which check caught it. Three wordings that
+    differ only by the block in front of a shared stem leave a troubleshooting row, and a case
+    written for one of them, standing for all three: a section refusal reworded into the document
+    one would read the same way to every reader of this repository.
+    """
+    found = json_object(block, where)
+    missing = [field for field in fields if field not in found]
+    if missing:
+        raise ValueError(f"{where} is missing fields {missing}")
+    return found
+
+
+def declared(block: Any, field: str, where: str) -> Any:
+    """Return one field of a configuration block, naming the block that declares it nowhere.
+
+    The fields read through here are the ones a route can reach with the field left out: the sets
+    a whole route owes are read back by `load_config`, which knows the route, while a block this
+    driver indexes on its own - the tokenizer files only one renderer reads, the Adam block and the
+    rates inside it, the fields of an optional learning-rate schedule - is named where it is read.
+    Read as a bare key error, the same field name appears under more than one block of the compiled
+    configuration the operator is holding, and the recorder of a frozen curve asset builds a driver
+    from a configuration no required-field check ever saw.
+    """
+    if field not in json_object(block, where):
+        raise ValueError(f"{where} declares no {field}: {sorted(map(str, block))}")
+    return block[field]
+
+
 def load_config(path: Path) -> dict[str, Any]:
     """Load SFT verifier config and validate required top-level fields."""
     config = json.loads(path.read_text())
-    if not isinstance(config, dict):
-        raise TypeError(f"{path} must be a JSON object")
-    required = (
-        "base_model_name",
-        "model_path",
-        "model_config_sha256",
-        "dataset",
-        "workload",
-        "gate",
-    )
-    missing = [key for key in required if key not in config]
-    if missing:
-        raise ValueError(f"{path} missing fields {missing}")
-    # Both sections are indexed by key below. A section that is a list or a scalar would otherwise
-    # report every required field as missing, or raise an unnamed membership TypeError, and in the
-    # performance branch that verdict arrives only after the engine has loaded the model weights.
-    for section in ("dataset", "workload"):
-        if not isinstance(config[section], Mapping):
-            raise TypeError(f"{path} {section} must be a JSON object, not a {type(config[section]).__name__}")
-    dataset_required = (
-        "path",
-        "sha256",
-        "datum_sha256",
-        "renderer",
-        "train_on_what",
-        "reduction",
-        "max_length",
-    )
-    missing = [key for key in dataset_required if key not in config["dataset"]]
-    if missing:
-        raise ValueError(f"{path} dataset missing fields {missing}")
-    workload_required = ("batch_size", "warmup_steps", "timed_steps", "lora_rank", "adam", "loss_fn")
-    missing = [key for key in workload_required if key not in config["workload"]]
-    if missing:
-        raise ValueError(f"{path} workload missing fields {missing}")
+    # The file is the outermost block, read like every block inside it: the shape it arrived as is
+    # named here too, and the sets each section owes are read back here rather than where they are
+    # used, because this is the route that knows a performance branch is what asked for them.
+    complete(config, CONTRACT_KEYS, str(path))
+    complete(config["dataset"], DATASET_KEYS, f"{path} dataset")
+    complete(config["workload"], WORKLOAD_KEYS, f"{path} workload")
     if config["workload"]["loss_fn"] != "cross_entropy":
         raise ValueError(f"{path} workload.loss_fn must be cross_entropy")
     return config
@@ -212,8 +240,9 @@ def scheduled_adam_params(workload: Mapping[str, Any], step: int,
     """
     if type(step) is not int or step < 0:
         raise ValueError("optimizer step must be a non-negative integer")
-    adam = dict(workload["adam"])
-    peak = float(adam["learning_rate"])
+    where = f"{CONTRACT} workload"
+    adam = dict(json_object(declared(workload, "adam", where), f"{where}.adam"))
+    peak = float(declared(adam, "learning_rate", f"{where}.adam"))
     override = peak if peak_learning_rate is None else float(peak_learning_rate)
     if not math.isfinite(override) or override < 0:
         raise ValueError("learning rate must be finite and non-negative")
@@ -221,10 +250,16 @@ def scheduled_adam_params(workload: Mapping[str, Any], step: int,
     if schedule is None:
         adam["learning_rate"] = override
         return adam
-    if schedule["style"] != "cosine" or schedule["warmup_init"] != 0:
+    # A declared schedule is read field by field, and this is the last place that knows the rates
+    # are a schedule rather than the peak beside it: both `lr_schedule.warmup_steps` and
+    # `workload.warmup_steps` exist, so a bare key error would name a field the operator can find
+    # under either block.
+    where = f"{where}.lr_schedule"
+    if declared(schedule, "style", where) != "cosine" or declared(schedule, "warmup_init", where) != 0:
         raise ValueError("only cosine scheduler warming up from 0 is supported")
-    warmup, total = schedule["warmup_steps"], schedule["total_steps"]
-    minimum = float(schedule["min_lr"])
+    warmup = declared(schedule, "warmup_steps", where)
+    total = declared(schedule, "total_steps", where)
+    minimum = float(declared(schedule, "min_lr", where))
     if (type(warmup) is not int or type(total) is not int
             or not 0 <= warmup < total or not 0 <= minimum <= peak or peak <= 0):
         raise ValueError("invalid cosine scheduler parameters")
@@ -249,10 +284,18 @@ class HFChatRenderer:
     def __init__(self, model_path: str, dataset: Mapping[str, Any]):
         from transformers import AutoTokenizer
 
-        self.dataset = dataset
-        if dataset["train_on_what"] != "all_assistant_messages" or dataset["reduction"] != "batch_token_mean":
+        where = f"{CONTRACT} dataset"
+        # Read once, like the processor renderer beside it: `render` is reached once per frozen
+        # record, and the length a sample is refused against belongs to the section, not the record.
+        self.max_length = int(declared(dataset, "max_length", where))
+        if (declared(dataset, "train_on_what", where) != "all_assistant_messages"
+                or declared(dataset, "reduction", where) != "batch_token_mean"):
             raise ValueError("hf_chat_template requires all_assistant_messages/batch_token_mean")
-        for name, expected in dataset["tokenizer_files"].items():
+        # No required-field check reaches this block: `tokenizer_files` is read by this renderer
+        # alone, so a contract that selects it and pins no digests would otherwise be refused by a
+        # bare key error naming neither the renderer that wanted them nor the section they belong to.
+        files = json_object(declared(dataset, "tokenizer_files", where), f"{where}.tokenizer_files")
+        for name, expected in files.items():
             if sha256_file(Path(model_path) / name) != expected:
                 raise ValueError(f"tokenizer file SHA mismatch: {name}")
         # Custom-architecture tokenizers may load local AutoConfig; the model directory is pinned by asset SHA.
@@ -294,7 +337,7 @@ class HFChatRenderer:
             tokens.extend(turn)
         if tokens != self.tokens(messages):
             raise ValueError("turn-by-turn tokenization disagrees with full chat template")
-        if len(tokens) > int(self.dataset["max_length"]):
+        if len(tokens) > self.max_length:
             raise ValueError(f"sample length {len(tokens)} exceeds max_length (truncation=error)")
         if not any(mask[1:]):
             raise ValueError("conversation has no assistant supervised tokens")
@@ -306,19 +349,25 @@ class SFTDriver:
 
     def __init__(self, endpoint: str, config: Mapping[str, Any], *, service_client: Any | None = None):
         self.config = config
-        self.dataset = config["dataset"]
-        self.workload = config["workload"]
+        # Named here rather than left to `load_config`, because only the performance route runs that
+        # check: the recorder of a frozen curve asset reads the configuration file itself and builds
+        # a driver out of it, so being a name every SFT configuration must declare is not by itself
+        # a promise it is there.
+        self.dataset = json_object(declared(config, "dataset", CONTRACT), f"{CONTRACT} dataset")
+        self.workload = json_object(declared(config, "workload", CONTRACT), f"{CONTRACT} workload")
+        model_path = str(declared(config, "model_path", CONTRACT))
         self.calls: list[str] = []
 
         import tinker
         self.tinker = tinker
-        self.multimodal = self.dataset["renderer"] == "hf_processor"
+        renderer = str(declared(self.dataset, "renderer", f"{CONTRACT} dataset"))
+        self.multimodal = renderer == "hf_processor"
         if self.multimodal:
             from sft_multimodal import HFProcessorRenderer
 
-            self.renderer = HFProcessorRenderer(str(config["model_path"]), self.dataset)
-        elif self.dataset["renderer"] == "hf_chat_template":
-            self.renderer = HFChatRenderer(str(config["model_path"]), self.dataset)
+            self.renderer = HFProcessorRenderer(model_path, self.dataset)
+        elif renderer == "hf_chat_template":
+            self.renderer = HFChatRenderer(model_path, self.dataset)
         else:
             from tinker_cookbook import renderers
             from tinker_cookbook.renderers import TrainOnWhat
@@ -326,31 +375,39 @@ class SFTDriver:
             from tinker_cookbook.tokenizer_utils import get_tokenizer
 
             self.conversation_to_datum = conversation_to_datum
-            self.train_on_what = TrainOnWhat(str(self.dataset["train_on_what"]))
-            tokenizer = get_tokenizer(str(config["model_path"]))
-            self.renderer = renderers.get_renderer(str(self.dataset["renderer"]), tokenizer)
+            self.train_on_what = TrainOnWhat(
+                str(declared(self.dataset, "train_on_what", f"{CONTRACT} dataset"))
+            )
+            tokenizer = get_tokenizer(model_path)
+            self.renderer = renderers.get_renderer(renderer, tokenizer)
         # This task fixes all-assistant SFT semantics; suppress per-Datum repeated warnings.
         logging.getLogger("tinker_cookbook.renderers.base").setLevel(logging.ERROR)
         service = service_client if service_client is not None else tinker.ServiceClient(base_url=endpoint)
         self.training_client = service.create_lora_training_client(
-            base_model=str(config["base_model_name"]),
-            rank=int(self.workload["lora_rank"]),
+            base_model=str(declared(config, "base_model_name", CONTRACT)),
+            rank=int(declared(self.workload, "lora_rank", f"{CONTRACT} workload")),
         )
 
     def build_datums(self, records: Sequence[Mapping[str, Any]]) -> list[Any]:
         """Convert frozen messages into cookbook 0.4.x mean-reduced Datums."""
+        where = f"{CONTRACT} dataset"
         if self.multimodal or self.dataset["renderer"] == "hf_chat_template":
             from sft_multimodal import build_batch_datums
 
             return build_batch_datums(self.tinker, [self.renderer.render(record) for record in records],
                                       int(self.workload["batch_size"]))
+        # Read once for the whole window, and named: the recorder route reaches this builder with a
+        # dataset section no required-field check read, and the cookbook renderer is handed both of
+        # these as positional arguments it would fail on without naming either.
+        max_length = int(declared(self.dataset, "max_length", where))
+        reduction = str(declared(self.dataset, "reduction", where))
         return [
             self.conversation_to_datum(
                 list(record["messages"]),
                 self.renderer,
-                int(self.dataset["max_length"]),
+                max_length,
                 self.train_on_what,
-                reduction=str(self.dataset["reduction"]),
+                reduction=reduction,
             )
             for record in records
         ]

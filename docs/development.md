@@ -106,9 +106,12 @@ staged asset. No file is called `agentic_rollout`, and a field an optional secti
 one among them — appears in no shipped contract at all, so the answer is held by the module that
 reads the section rather than by the checkout. A quoted path is answered when one module reaches
 the key it ends in and names every section above it: a key is a mapping subscript, an attribute the
-module reads, a `get`/`pop`/`setdefault` argument, a key of a mapping the module builds, a member of
-the literal collection a validator enumerates its accepted keys with, or a key the module spells
-into a record it writes as text; a section may instead be a name the module binds, because a helper
+module reads, a `get`/`pop`/`setdefault` argument, the field argument of a
+`check_repo_health.FIELD_CALLS` helper — which is how a trusted driver reads a field it owes and
+names the block declaring none of it, so the field reaches no subscript of that module — a key of a
+mapping the module builds, a member of the literal collection a validator enumerates its accepted
+keys with, or a key the module spells into a record it writes as text; a section may instead be a
+name the module binds, because a helper
 usually receives the block as a parameter named after it. A method the module calls is not a key —
 `failures.append(...)` answers for no field named `append` — which is what keeps a path ending in
 the name of some method from being answered by every module that calls it. Only paths are read, so

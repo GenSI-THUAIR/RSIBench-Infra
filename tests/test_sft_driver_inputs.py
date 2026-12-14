@@ -12,19 +12,26 @@ Example: python -m pytest tests/test_sft_driver_inputs.py
 
 from __future__ import annotations
 
+import ast
 import json
+import re
 import sys
 from pathlib import Path
 from types import ModuleType
 
 import pytest
 
+from tests.guide_tables import driven, named_cases, parsed, reachable_rejections, stem
 from verify.resources import payload_dir
 
 sys.path.insert(0, str(payload_dir()))
 
 from sft_train_driver import (
+    CONTRACT,
+    CONTRACT_KEYS,
+    DATASET_KEYS,
     SFTDriver,
+    WORKLOAD_KEYS,
     datum_payload,
     load_config,
     load_performance_datums,
@@ -38,6 +45,16 @@ from test_sft_train_driver import ADAM, FakeDatum, FakeModelInput, FakeTensor, F
 BATCH_SIZE = 2
 RECORD_COUNT = 4
 ENDPOINT = "http://fixture:8000"
+DRIVER = "verify/training/sft/sft_train_driver.py"
+PERF_DRIVER = "verify/training/sft/sft_perf_driver.py"
+SUITE = "tests/test_sft_driver_inputs.py"
+# The two names a route enters this driver through: the contract check the performance route runs,
+# and the constructor both routes build their state with.
+ENTRY_POINTS = ("load_config", "SFTDriver.__init__")
+# The top-level names the constructor itself reads, which is what makes them refusable on the
+# recorder route as well. The other two of `CONTRACT_KEYS` belong to the performance branch - the
+# model config digest it fingerprints and the gate block the replay reads - and are checked there.
+CONSTRUCTED_FROM = ("dataset", "workload", "model_path", "base_model_name")
 
 
 @pytest.fixture
@@ -301,35 +318,115 @@ def test_blank_jsonl_lines_are_skipped_without_shifting_line_numbers(tmp_path):
     assert load_records(path) == [messages(0), messages(1)]
 
 
+def written(root: Path, config: dict) -> Path:
+    """Freeze one profile config to the file the driver is started with."""
+    path = root / "config.json"
+    path.write_text(json.dumps(config))
+    return path
+
+
 def test_the_profile_config_the_driver_runs_reads_back_unchanged(tmp_path):
     config = profile_config(tmp_path)
-    path = tmp_path / "config.json"
-    path.write_text(json.dumps(config))
-    assert load_config(path) == config
+    assert load_config(written(tmp_path, config)) == config
+
+
+def test_a_document_short_of_the_names_every_run_is_driven_from_lists_what_it_missed(tmp_path):
+    """The outermost block is named by the path the driver was started with, and every name it
+    missed is listed rather than the first one checked, so one recompile answers all of them."""
+    config = profile_config(tmp_path)
+    del config["model_config_sha256"]
+    del config["gate"]
+    path = written(tmp_path, config)
+
+    with pytest.raises(ValueError, match=re.escape(
+            f"{path} is missing fields ['model_config_sha256', 'gate']")):
+        load_config(path)
 
 
 @pytest.mark.parametrize("mutate,error", [
-    (lambda config: config.pop("model_config_sha256"), r"missing fields \['model_config_sha256'\]"),
     (lambda config: config.update(dataset=[{"path": "x"}]), "dataset must be a JSON object, not a list"),
     (lambda config: config.update(workload=4), "workload must be a JSON object, not a int"),
-    (lambda config: config["dataset"].pop("datum_sha256"), r"dataset missing fields \['datum_sha256'\]"),
-    (lambda config: config["workload"].pop("adam"), r"workload missing fields \['adam'\]"),
+    (lambda config: config["dataset"].pop("datum_sha256"), r"dataset is missing fields \['datum_sha256'\]"),
+    (lambda config: config["workload"].pop("adam"), r"workload is missing fields \['adam'\]"),
+    (lambda config: config["workload"].pop("precision"), r"workload is missing fields \['precision'\]"),
     (lambda config: config["workload"].update(loss_fn="mse"), "workload.loss_fn must be cross_entropy"),
+], ids=[
+    "a_dataset_section_written_as_a_list_of_sections",
+    "a_workload_section_written_as_a_scalar",
+    "a_dataset_section_short_of_a_digest_the_replay_window_is_pinned_by",
+    "a_workload_short_of_the_adam_block_every_update_is_applied_with",
+    "a_workload_short_of_the_precision_the_performance_manifest_reports",
+    "a_workload_asking_for_an_objective_the_trusted_side_cannot_recompute",
 ])
 def test_an_unreadable_profile_config_is_rejected(tmp_path, mutate, error):
     config = profile_config(tmp_path)
     mutate(config)
-    path = tmp_path / "config.json"
-    path.write_text(json.dumps(config))
     with pytest.raises((TypeError, ValueError), match=error):
-        load_config(path)
+        load_config(written(tmp_path, config))
 
 
 def test_a_profile_config_that_is_not_an_object_is_rejected(tmp_path):
-    path = tmp_path / "config.json"
-    path.write_text(json.dumps(["dataset", "workload"]))
-    with pytest.raises(TypeError, match="must be a JSON object"):
+    """The file is the outermost block, and is refused in the words every block inside it is: the
+    path the driver was started with, and the shape that path held where an object belongs."""
+    path = written(tmp_path, ["dataset", "workload"])
+    with pytest.raises(TypeError, match=re.escape(f"{path} must be a JSON object, not a list")):
         load_config(path)
+
+
+def test_every_top_level_name_the_constructor_reads_is_refused_without_the_contract_check(
+        cookbook, tmp_path):
+    """The recorder of a frozen curve asset reads the configuration file itself and builds a driver
+    out of it, so `load_config` never ran and being a name every SFT contract must declare is not by
+    itself a promise this route was handed it. Read as bare key errors, these four arrive naming the
+    key and nothing about the document it is missing from - two of them only after the renderer has
+    been built - while the branch is already holding a cluster."""
+    assert set(CONSTRUCTED_FROM) <= set(CONTRACT_KEYS), (
+        "the constructor reads top-level names the contract check requires, not names of its own")
+
+    for name in CONSTRUCTED_FROM:
+        config = profile_config(tmp_path)
+        del config[name]
+        with pytest.raises(ValueError, match=re.escape(f"{CONTRACT} declares no {name}")):
+            SFTDriver(ENDPOINT, config)
+
+
+def test_a_section_the_constructor_cannot_read_key_by_key_is_named_rather_than_subscripted(
+        cookbook, tmp_path):
+    config = profile_config(tmp_path)
+    config["dataset"] = [{"renderer": "fixture"}]
+
+    with pytest.raises(TypeError, match=re.escape(
+            f"{CONTRACT} dataset must be a JSON object, not a list")):
+        SFTDriver(ENDPOINT, config)
+
+
+def test_every_section_field_the_constructor_reads_is_named_with_the_section_it_belongs_to(
+        cookbook, tmp_path):
+    """The same route, one level down: the renderer the driver selects, the supervision target the
+    cookbook renderer is built with, and the LoRA rank the training client is created at are read
+    off their sections during construction. Each field name belongs to more than one block of a
+    compiled configuration, so the section is in the message beside it."""
+    for section, field in (("dataset", "renderer"), ("dataset", "train_on_what"),
+                           ("workload", "lora_rank")):
+        config = profile_config(tmp_path)
+        del config[section][field]
+        with pytest.raises(ValueError, match=re.escape(
+                f"{CONTRACT} {section} declares no {field}")):
+            SFTDriver(ENDPOINT, config)
+
+
+def test_the_dataset_fields_a_window_is_built_with_are_named_rather_than_handed_over_positionally(
+        cookbook, tmp_path):
+    """`build_datums` is reached by both routes, and the cookbook renderer takes these two as
+    positional arguments - a length and a reduction - so a section short of either would fail inside
+    the renderer, naming neither the field nor the section it was owed by."""
+    for field in ("max_length", "reduction"):
+        config = profile_config(tmp_path)
+        driver = SFTDriver(ENDPOINT, config)
+        del config["dataset"][field]
+        with pytest.raises(ValueError, match=re.escape(
+                f"{CONTRACT} dataset declares no {field}")):
+            driver.build_datums(load_records(Path(config["dataset"]["path"])))
 
 
 class FakeArray:
@@ -448,3 +545,62 @@ def test_a_later_start_index_selects_a_later_window(cookbook, tmp_path):
     config["dataset"]["start_index"] = BATCH_SIZE + 1
     with pytest.raises(ValueError, match="does not have enough records"):
         load_performance_datums(driver)
+
+
+# --- What the refusals above are worded for ------------------------------------------------------
+
+
+def section_fields(module: str, section: str) -> set[str]:
+    """Return the fields one module reads off a configuration section by name and with no default.
+
+    By the name the section is bound to, local or attribute, which is how this route writes every
+    one of these reads. A key resolved from a variable is left out because no reading here can say
+    which field it names, and so is one reached through `.get` or guarded by a membership test:
+    those are the optional fields, and the point of this reading is the ones that are not.
+    """
+    found: set[str] = set()
+    for node in ast.walk(parsed(module)):
+        if (isinstance(node, ast.Subscript) and isinstance(node.slice, ast.Constant)
+                and isinstance(node.slice.value, str)
+                and section in (getattr(node.value, "id", None), getattr(node.value, "attr", None))):
+            found.add(node.slice.value)
+    return found
+
+
+def test_no_field_this_route_reads_off_a_contract_section_is_one_the_check_lets_through():
+    """What the required sets are for: a field read without a default is a field the contract owes,
+    and the check that reads them back is the only place a run is refused before it is paid for. A
+    field read by one of these modules and required by neither set reaches an operator as a bare key
+    error - which is how `workload.precision`, reported by every performance manifest and required
+    by nothing, would have ended a branch after its timed window rather than before its first step.
+
+    Read over the modules where these names are the contract's own sections. The host contract reads
+    a `dataset` block off the performance manifest under the same name, and the multimodal renderer
+    reads the processor digests that only its own renderer selects - the way the chat renderer reads
+    `dataset.tokenizer_files`, which is named at the read instead of required of every contract."""
+    required = {"dataset": set(DATASET_KEYS), "workload": set(WORKLOAD_KEYS)}
+    unrequired = {f"{module} {section}": sorted(section_fields(module, section) - fields)
+                  for module in (DRIVER, PERF_DRIVER) for section, fields in required.items()}
+
+    assert {name: fields for name, fields in unrequired.items() if fields} == {}, (
+        "every field these modules read off a contract section without a default is required of "
+        "the section by CONTRACT_KEYS, DATASET_KEYS, or WORKLOAD_KEYS"
+    )
+    # Read in both directions, so a required field is one some route needs rather than one the
+    # tuples have outlived: the manifest reports the whole workload the branch was scored under.
+    assert section_fields(PERF_DRIVER, "workload") == set(WORKLOAD_KEYS)
+
+
+def test_every_refusal_a_configuration_meets_before_the_first_step_is_driven_by_a_named_case():
+    """What an operator holds when one of these arrives is the compiled configuration and nothing
+    else: no step has run, no artifact of the branch exists, and the driver log is the only receipt.
+    Each refusal is therefore driven above by a case named for the contract defect it plants, read
+    back against the refusals the two entry points reach, so a reworded or newly added one cannot
+    ship undriven. The refusals of a run that is already stepping are not read here - those are
+    reached with a trial to triage from, which is what the troubleshooting tables are for."""
+    found = driven(reachable_rejections(DRIVER, ENTRY_POINTS), named_cases(SUITE))
+
+    assert found.read, f"{DRIVER} must build the refusals this suite drives"
+    assert [stem(built) for built in found.undriven()] == []
+    assert [stem(built) for built in found.positional()] == []
+    assert found.unspecific() == {}

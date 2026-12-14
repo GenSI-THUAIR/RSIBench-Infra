@@ -556,6 +556,26 @@ def record(trial, failures):
     failures.append(trial.verifier.diagnostics.splitlines()[0])
     return failures
 """
+# A trusted driver as this repository writes one: the block arrives as a parameter, and a field it
+# owes is read through the helper that names the block declaring none of it, so the field appears in
+# no subscript of the module reading it.
+DRIVER_MODULE = """
+def declared(block, field, where):
+    if field not in block:
+        raise ValueError(f"{where} declares no {field}: {sorted(block)}")
+    return block[field]
+
+
+def renderer(dataset):
+    return declared(dataset, "tokenizer_files", "verifier config dataset")
+"""
+# The same two-argument shape with another callee: a string a module hands to some other helper is
+# the block a refusal is to name, or a label, and not a field read out of anything.
+LABELLED_MODULE = """
+def load(dataset):
+    block = json_object(dataset, "verifier config dataset")
+    return render(block, "tokenizer_files")
+"""
 # A probe that prints its record from a format string, so the keys of that record appear in no
 # Python mapping of the module that writes it.
 PROBE_MODULE = """
@@ -716,6 +736,41 @@ def test_module_field_names_still_reads_the_key_a_get_call_names():
     keys, _, _ = module_field_names(ast.parse(CONTRACT_MODULE))
     assert {"warmup_step_count", "warmup_steps"} <= keys
     assert "get" not in keys
+
+
+def test_module_field_names_reads_the_field_a_declared_call_names():
+    """The read a trusted driver makes where a refusal has to name the block: the key is the second
+    argument, the way the key a `get` call reads is its first.
+
+    Nothing else of the call answers for a key - not the helper's own name, and not the block it is
+    handed to put in front of the field - and the block itself stays a bound name, as a parameter is.
+    """
+    keys, bound, _ = module_field_names(ast.parse(DRIVER_MODULE))
+    assert "tokenizer_files" in keys
+    assert not {"declared", "sorted", "verifier config dataset"} & keys
+    assert {"dataset", "block", "field", "where"} <= bound
+
+
+def test_module_field_names_does_not_read_the_second_argument_of_every_call():
+    """The narrowing that keeps the shape above from answering for any word a module passes along.
+
+    A helper outside `FIELD_CALLS` is handed the name of a block to report, or a label, or a path -
+    none of which is a field the module reads - so only the helper named for the read is read.
+    """
+    keys, bound, _ = module_field_names(ast.parse(LABELLED_MODULE))
+    assert not {"tokenizer_files", "verifier config dataset"} & keys
+    assert {"dataset", "block"} <= bound
+
+
+def test_check_documented_fields_accepts_a_field_a_driver_reads_by_naming_its_block(tmp_path):
+    """The shape matters because it is the one no required-field check covers: `tokenizer_files` is
+    pinned only by a contract selecting that renderer, so the module reading it through the helper
+    is the only module of the checkout spelling it at all."""
+    repo = docs_repo(tmp_path, {
+        "docs/training.md": "The renderer verifies `dataset.tokenizer_files` before it renders.\n",
+        "verify/training/sft/sft_train_driver.py": DRIVER_MODULE,
+    })
+    assert check_documented_fields(repo) == []
 
 
 def test_check_documented_fields_does_not_accept_a_field_named_after_a_called_method(tmp_path):

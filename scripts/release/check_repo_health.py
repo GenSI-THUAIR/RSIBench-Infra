@@ -136,6 +136,12 @@ FIELD_EXTENSIONS = frozenset({"cff", "gz", "json", "jsonl", "log", "md", "mp4", 
                               "sh", "tmpl", "toml", "txt", "yaml", "yml"})
 # The calls a module reads a key through instead of subscripting it.
 KEY_CALLS = frozenset({"get", "pop", "setdefault"})
+# The helper a trusted driver reads a required field through, naming the block it is missing from:
+# `declared(dataset, "renderer", where)` is the read `dataset["renderer"]` would be, refused with the
+# block in the message rather than as a bare key error. The key is the second argument, the way the
+# key a KEY_CALLS call reads is its first, and the helper is called by its own name, so the branch
+# below looks for a plain name in the `func` position rather than an attribute.
+FIELD_CALLS = frozenset({"declared"})
 # A key a module spells into a record it writes as text: the shell probe of harbor_envs/agents.py
 # prints its JSON record from a format string, so `sha256` is a key of that record and appears in no
 # Python mapping.
@@ -643,9 +649,11 @@ def module_field_names(tree: ast.Module) -> tuple[set[str], set[str], set[str]]:
     """Return the keys a module handles, the names it binds, and the module heads it imports.
 
     A key is a name the module reaches a value by: a mapping subscript, an attribute it reads, the
-    first argument of `get`/`pop`/`setdefault`, a key of a mapping it builds, a member of a literal
-    collection - which is how a validator enumerates the keys a section accepts - or a key it spells
-    into a record it writes as text rather than as a mapping. A bound name is a name the module
+    first argument of `get`/`pop`/`setdefault`, the field argument of a `FIELD_CALLS` helper - which
+    is how a trusted driver reads a required field and names the block declaring none - a key of a
+    mapping it builds, a member of a literal collection - which is how a validator enumerates the
+    keys a section accepts - or a key it spells into a record it writes as text rather than as a
+    mapping. A bound name is a name the module
     assigns or takes as a parameter, which is how a section reaches the function that validates it:
     `sft_performance_contract.py` is handed the `summary` block and reads `warmup_step_count` out of
     it, and the section name appears nowhere else in the module.
@@ -673,6 +681,10 @@ def module_field_names(tree: ast.Module) -> tuple[set[str], set[str], set[str]]:
                     and isinstance(node.args[0], ast.Constant)
                     and isinstance(node.args[0].value, str)):
                 keys.add(node.args[0].value)
+            elif (isinstance(node.func, ast.Name) and node.func.id in FIELD_CALLS
+                    and len(node.args) > 1 and isinstance(node.args[1], ast.Constant)
+                    and isinstance(node.args[1].value, str)):
+                keys.add(node.args[1].value)
         elif isinstance(node, ast.Dict):
             keys.update(key.value for key in node.keys
                         if isinstance(key, ast.Constant) and isinstance(key.value, str))
