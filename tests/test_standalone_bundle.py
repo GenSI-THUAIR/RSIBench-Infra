@@ -1,4 +1,15 @@
-"""Offline checks for the standalone verifier bundle builder: layout, identities, and guard rails."""
+"""Offline checks for the standalone verifier bundle builder: layout, identities, and guard rails.
+
+The bundle is the only artifact an outside reproducer runs: it carries the evaluator sources, the
+compiled scoring contract, the frozen manifests, and the denominator every speedup divides by, and
+it is assembled by hand before anyone mounts it in a container. Nothing downstream re-derives what
+went into it, so a defect this tool admits does not fail a run - it scores one, against the wrong
+data or the wrong denominator, and reports a reward that looks exactly like a sound one.
+
+The refusals below are therefore each driven by a case named for the defect it plants, asserted to
+leave no bundle behind, and read back against the module so a reworded or newly added refusal
+cannot ship undriven.
+"""
 from __future__ import annotations
 
 import hashlib
@@ -8,6 +19,7 @@ import shutil
 import stat
 
 import pytest
+import yaml
 
 from schemas.build import is_training_scoring, load_yaml
 from scripts.release.build_standalone_bundle import (
@@ -19,9 +31,12 @@ from scripts.release.build_standalone_bundle import (
     main,
     stage_data,
 )
+from tests.guide_tables import driven, named_cases, rejections, stem
 from verify.resources import PAYLOADS, source_file
 
 ROOT = Path(__file__).resolve().parents[1]
+BUILDER = "scripts/release/build_standalone_bundle.py"
+SUITE = "tests/test_standalone_bundle.py"
 GENERATED_FILES = (
     "verifier-config.json",
     "model-manifest.json",
@@ -109,8 +124,11 @@ def test_single_node_bundle_carries_the_h20_sol_reference(tmp_path):
 
 def test_h200_scoring_requires_the_matching_calibration(tmp_path):
     task_dir = ROOT / "tasks/infer-qwen3p8-27b"
-    with pytest.raises(ValueError, match="SOL reference does not match the selected baseline"):
+    with pytest.raises(
+        ValueError, match="pass --baseline for the matching calibration or --no-sol"
+    ) as raised:
         build_bundle(task_dir, output_dir=tmp_path / "mixed", hardware="H200")
+    assert "SOL reference does not match the selected baseline" in str(raised.value)
 
     receipt = build_bundle(
         task_dir,
@@ -197,15 +215,6 @@ def test_rebuild_only_overwrites_a_bundle_this_tool_built(tmp_path):
     assert build_bundle(task_dir, output_dir=output, force=True)["bundle_sha256"] == first["bundle_sha256"]
 
 
-def test_baseline_unit_mismatch_is_rejected(tmp_path):
-    baseline = tmp_path / "baseline.json"
-    baseline.write_text(json.dumps({"performance_baseline": {"unit": "videos/hour", "output_throughput": 1.0}}))
-    with pytest.raises(ValueError, match="differs from the task unit"):
-        build_bundle(
-            ROOT / "tasks/infer-glm5p3-744b", output_dir=tmp_path / "out", baseline_file=baseline
-        )
-
-
 def data_fixture(tmp_path: Path, contents: dict[str, bytes]) -> tuple[dict, Path]:
     """Build a synthetic frozen-data manifest and its source tree."""
     source = tmp_path / "frozen"
@@ -231,7 +240,7 @@ def bundle_dir(tmp_path: Path, name: str) -> Path:
     return target
 
 
-def test_stage_data_pre_flights_paths_and_sizes(tmp_path):
+def test_stage_data_copies_or_links_the_frozen_tree_and_receipts_what_it_staged(tmp_path):
     manifest, source = data_fixture(tmp_path, {"gate/questions.jsonl": b"{}\n", "audio/ref.wav": b"RIFF"})
 
     receipt = stage_data(manifest, source, bundle_dir(tmp_path, "copied"), copy=True)
@@ -244,42 +253,77 @@ def test_stage_data_pre_flights_paths_and_sizes(tmp_path):
     assert (tmp_path / "linked/data").is_symlink()
     assert (tmp_path / "linked/data/audio/ref.wav").read_bytes() == b"RIFF"
 
-    (source / "audio/ref.wav").write_bytes(b"RIFFRIFF")
-    with pytest.raises(ValueError, match=r"size: audio/ref\.wav \(8 bytes, expected 4\)"):
-        stage_data(manifest, source, bundle_dir(tmp_path, "resized"), copy=True)
 
-    (source / "gate/questions.jsonl").unlink()
-    with pytest.raises(ValueError, match=r"missing: gate/questions\.jsonl"):
-        stage_data(manifest, source, bundle_dir(tmp_path, "missing"), copy=True)
+@pytest.mark.parametrize(
+    ("files", "refusal"),
+    [
+        ([], "Evaluation data manifest has no files"),
+        ({"gate/questions.jsonl": 3}, "Evaluation data manifest has no files"),
+        (["gate/questions.jsonl"], "is not an object"),
+        ([{"bytes": 3}], "needs both 'path' and 'bytes'"),
+        ([{"path": "gate/questions.jsonl"}], "needs both 'path' and 'bytes'"),
+        ([{"path": "gate/questions.jsonl", "bytes": "many"}], "declares a non-integer size"),
+        ([{"path": "gate/questions.jsonl", "bytes": None}], "declares a non-integer size"),
+        ([{"path": "gate/questions.jsonl", "bytes": -1}], "declares a negative size"),
+        ([{"path": "/etc/passwd", "bytes": 3}], "Manifest entry path must be safe and relative"),
+        ([{"path": "../outside.jsonl", "bytes": 3}], "Manifest entry path must be safe and relative"),
+        ([{"path": "", "bytes": 3}], "Manifest entry path must be safe and relative"),
+    ],
+    ids=[
+        "a_manifest_listing_no_files",
+        "a_files_block_that_is_not_a_list",
+        "an_entry_that_is_not_an_object",
+        "an_entry_declaring_no_path",
+        "an_entry_declaring_no_size",
+        "a_size_recorded_as_text",
+        "a_size_recorded_as_null",
+        "a_size_recorded_as_negative",
+        "an_entry_path_rooted_outside_the_data_tree",
+        "an_entry_path_escaping_the_data_tree",
+        "an_entry_path_naming_nothing",
+    ],
+)
+def test_a_hand_edited_data_manifest_is_refused_entry_by_entry(tmp_path, files, refusal):
+    """A manifest edited by hand must be reported by name, never as a bare KeyError or TypeError.
 
-    with pytest.raises(ValueError, match="no files"):
-        stage_data({"files": []}, source, bundle_dir(tmp_path, "empty"), copy=True)
-
-
-@pytest.mark.parametrize("unsafe", ["/etc/passwd", "../outside.jsonl", ""])
-def test_stage_data_rejects_unsafe_manifest_paths(tmp_path, unsafe):
-    manifest = {"files": [{"path": unsafe, "bytes": 1, "sha256": "0" * 64}]}
-    with pytest.raises(ValueError, match="safe and relative"):
-        stage_data(manifest, tmp_path, tmp_path / "out", copy=True)
+    The manifest is what `run_eval.py` later re-reads to check the staged bytes against, so an
+    entry this pre-flight lets through is an entry nothing else in the bundle can hold the data to:
+    an unreadable size reaches the run as a crash, and an entry path leaving the data tree reaches
+    it as a file copied somewhere the manifest never claimed.
+    """
+    output = tmp_path / "out"
+    with pytest.raises(ValueError, match=refusal):
+        stage_data({"files": files}, tmp_path, output, copy=True)
+    assert not output.exists()
 
 
 @pytest.mark.parametrize(
-    ("files", "expected"),
+    ("defect", "detail"),
     [
-        (["questions.jsonl"], "entry 0 is not an object"),
-        ([{"bytes": 1}], "needs both 'path' and 'bytes'"),
-        ([{"path": "a.bin"}], "needs both 'path' and 'bytes'"),
-        ([{"path": "a.bin", "bytes": "many"}], "non-integer size"),
-        ([{"path": "a.bin", "bytes": None}], "non-integer size"),
-        ([{"path": "a.bin", "bytes": -1}], "negative size"),
-        ({"a.bin": 1}, "no files"),
+        ("absent", "missing: gate/questions.jsonl"),
+        ("resized", "size: audio/ref.wav (8 bytes, expected 4)"),
+    ],
+    ids=[
+        "a_file_the_manifest_lists_that_the_source_does_not_hold",
+        "a_file_whose_size_drifted_from_the_manifest",
     ],
 )
-def test_stage_data_names_every_malformed_manifest_entry(tmp_path, files, expected):
-    """A hand-edited manifest must be reported by name, never as a bare KeyError or TypeError."""
+def test_staged_data_that_drifts_from_the_frozen_manifest_is_refused(tmp_path, defect, detail):
+    """Staging reports the drift by file, because that is what tells an operator which copy is wrong.
+
+    Only presence and size are read here; the digests are checked at run time. What a wrong copy
+    would otherwise produce is not an error but a measurement over other inputs.
+    """
+    manifest, source = data_fixture(tmp_path, {"gate/questions.jsonl": b"{}\n", "audio/ref.wav": b"RIFF"})
+    if defect == "absent":
+        (source / "gate/questions.jsonl").unlink()
+    else:
+        (source / "audio/ref.wav").write_bytes(b"RIFFRIFF")
+
     output = tmp_path / "out"
-    with pytest.raises(ValueError, match=expected):
-        stage_data({"files": files}, tmp_path, output, copy=True)
+    with pytest.raises(ValueError, match="does not match the frozen manifest") as raised:
+        stage_data(manifest, source, output, copy=True)
+    assert detail in str(raised.value)
     assert not output.exists()
 
 
@@ -333,16 +377,32 @@ def test_a_rejected_data_source_leaves_every_bundle_as_it_was(tmp_path):
     first = build_bundle(task_dir, output_dir=output, data_source=source)
 
     drifted, _ = frozen_data_source(tmp_path / "drifted", task_dir, size_delta=1)
-    with pytest.raises(ValueError, match="wrong size"):
+    with pytest.raises(ValueError, match="does not match the frozen manifest") as raised:
         build_bundle(task_dir, output_dir=output, data_source=drifted, force=True)
+    assert "size:" in str(raised.value)
     manifest = json.loads((output / "bundle-manifest.json").read_text())
     assert manifest["bundle_sha256"] == first["bundle_sha256"]
     assert (output / "data").is_symlink()
 
     fresh = tmp_path / "fresh"
-    with pytest.raises(ValueError, match="missing: "):
+    with pytest.raises(ValueError, match="does not match the frozen manifest") as raised:
         build_bundle(task_dir, output_dir=fresh, data_source=tmp_path / "absent")
+    assert "missing:" in str(raised.value)
     assert not fresh.exists()
+
+
+def test_a_task_declaring_no_scoring_contract_cannot_be_bundled(tmp_path):
+    """The compiled contract is what a bundle scores with, so a task without one must not ship."""
+    task_dir = tmp_path / "infer-minimaxh3-64b"
+    shutil.copytree(ROOT / "tasks/infer-minimaxh3-64b", task_dir)
+    cfg = load_yaml(task_dir / "task.yaml")
+    cfg["verifier"].pop("scoring")
+    (task_dir / "task.yaml").write_text(yaml.safe_dump(cfg, sort_keys=False))
+
+    output = tmp_path / "out"
+    with pytest.raises(ValueError, match=": task.yaml declares no verifier scoring contract"):
+        build_bundle(task_dir, output_dir=output)
+    assert not output.exists()
 
 
 def test_a_gpu_type_without_a_sol_hardware_key_is_rejected(tmp_path):
@@ -353,7 +413,7 @@ def test_a_gpu_type_without_a_sol_hardware_key_is_rejected(tmp_path):
     yaml_path.write_text(yaml_path.read_text().replace("NVIDIA_H20", "NVIDIA_B200"))
 
     output = tmp_path / "out"
-    with pytest.raises(ValueError, match="unsupported GPU type 'NVIDIA_B200'"):
+    with pytest.raises(ValueError, match=": unsupported GPU type 'NVIDIA_B200'"):
         build_bundle(task_dir, output_dir=output)
     assert not output.exists()
 
@@ -365,48 +425,73 @@ def test_a_missing_runtime_setup_script_is_rejected_before_the_bundle_is_created
     (task_dir / setup).unlink()
 
     output = tmp_path / "out"
-    with pytest.raises(ValueError, match=f"platforms.modal.setup names {setup}"):
+    with pytest.raises(
+        ValueError, match=f"setup names {setup}, which this task directory does not contain"
+    ):
         build_bundle(task_dir, output_dir=output)
     assert not output.exists()
 
 
 @pytest.mark.parametrize(
-    ("payload", "expected"),
+    ("payload", "refusal"),
     [
+        (None, "baseline file does not exist"),
+        ("{", "is not valid JSON"),
         ({}, "declares no performance_baseline object"),
         ([], "declares no performance_baseline object"),
         ({"performance_baseline": 3}, "declares no performance_baseline object"),
-        ({"performance_baseline": {"output_throughput": 1.0}}, "declares no 'unit'"),
-        ({"performance_baseline": {"unit": "videos/hour"}}, "declares no 'output_throughput'"),
+        (
+            {"performance_baseline": {"output_throughput": 1.0}},
+            "the performance_baseline declares no",
+        ),
+        (
+            {"performance_baseline": {"unit": "videos/hour"}},
+            "the performance_baseline declares no",
+        ),
         (
             {"performance_baseline": {"unit": "videos/hour", "output_throughput": "fast"}},
-            "non-numeric output_throughput",
+            "declares a non-numeric output_throughput",
         ),
         (
             {"performance_baseline": {"unit": "videos/hour", "output_throughput": 0}},
-            "non-positive output_throughput",
+            "declares a non-positive output_throughput",
+        ),
+        (
+            {"performance_baseline": {"unit": "tokens/s", "output_throughput": 1.0}},
+            "differs from the task unit",
         ),
     ],
+    ids=[
+        "a_baseline_file_that_was_never_written",
+        "a_baseline_file_that_is_not_json",
+        "a_calibration_carrying_no_baseline_block",
+        "a_calibration_that_is_not_an_object",
+        "a_baseline_block_that_is_not_an_object",
+        "a_baseline_block_declaring_no_unit",
+        "a_baseline_block_declaring_no_throughput",
+        "a_throughput_recorded_as_text",
+        "a_throughput_recorded_as_zero",
+        "a_throughput_measured_in_another_unit",
+    ],
 )
-def test_a_malformed_baseline_is_rejected_before_the_bundle_is_created(tmp_path, payload, expected):
-    """The baseline is the score denominator, so every unusable shape is named, not raised raw."""
+def test_an_unusable_baseline_is_refused_before_the_bundle_is_created(tmp_path, payload, refusal):
+    """The baseline is the denominator every speedup in the bundle divides by.
+
+    None of these is visible in a score: a bundle built over an unusable or mismatched denominator
+    still measures the submission and still reports a reward, so the refusal here is the only
+    record that the number it would have divided by was not a calibration of this task.
+    """
     baseline = tmp_path / "baseline.json"
-    baseline.write_text(json.dumps(payload))
+    if isinstance(payload, str):
+        baseline.write_text(payload)
+    elif payload is not None:
+        baseline.write_text(json.dumps(payload))
 
     output = tmp_path / "out"
-    with pytest.raises(ValueError, match=expected):
+    with pytest.raises(ValueError, match=refusal) as raised:
         build_bundle(ROOT / "tasks/infer-minimaxh3-64b", output_dir=output, baseline_file=baseline)
+    assert str(raised.value).startswith("infer-minimaxh3-64b: ")
     assert not output.exists()
-
-
-def test_an_unreadable_baseline_file_names_the_path(tmp_path):
-    task_dir = ROOT / "tasks/infer-minimaxh3-64b"
-    broken = tmp_path / "baseline.json"
-    broken.write_text("{")
-    with pytest.raises(ValueError, match="is not valid JSON"):
-        build_bundle(task_dir, output_dir=tmp_path / "broken", baseline_file=broken)
-    with pytest.raises(ValueError, match="does not exist"):
-        build_bundle(task_dir, output_dir=tmp_path / "absent", baseline_file=tmp_path / "none.json")
 
 
 def test_bundle_manifest_skips_operator_symlinks(tmp_path):
@@ -486,3 +571,19 @@ def test_cli_requires_a_task_directory_that_holds_a_contract(tmp_path, capsys):
     assert raised.value.code == 2
     assert "does not contain task.yaml" in capsys.readouterr().err
     assert not (tmp_path / "out").exists()
+
+
+def test_every_refusal_of_the_bundle_builder_is_driven_by_a_named_case():
+    """A refusal no case names cannot be cited, so a reworded or newly added one cannot ship undriven.
+
+    The builder is run by hand, once, by whoever publishes the bundle an outside reproducer scores
+    against, and nothing downstream re-derives what went into it. The sentence a refusal leads with
+    is therefore the whole of what its operator is given, and reading the module back is what holds
+    the cases above to it: a branch added here, or a message reworded so its distinguishing clause
+    moves behind an interpolated value, is reported rather than quietly left to no case at all.
+    """
+    found = driven(rejections(BUILDER), named_cases(SUITE))
+    assert found.read, f"{BUILDER} must build the refusals this suite drives"
+    assert [stem(built) for built in found.undriven()] == []
+    assert [stem(built) for built in found.positional()] == []
+    assert found.unspecific() == {}

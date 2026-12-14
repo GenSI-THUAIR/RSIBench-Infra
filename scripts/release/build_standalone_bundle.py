@@ -192,10 +192,14 @@ def stage_data(manifest: dict, source_dir: Path, bundle_dir: Path, *, copy: bool
 
 
 def _read_baseline(baseline_file: Path, task_id: str) -> dict:
-    """Read a calibrated `performance_baseline` block, rejecting payloads a bundle cannot score."""
+    """Read a calibrated `performance_baseline` block, rejecting payloads a bundle cannot score.
+
+    Every refusal here leads with the clause naming what is wrong and interpolates the path after
+    it, so the sentence an operator reads first is the one a case can be named for.
+    """
     path = Path(baseline_file)
     if not path.is_file():
-        raise ValueError(f"{task_id}: baseline file {path} does not exist")
+        raise ValueError(f"{task_id}: baseline file does not exist: {path}")
     try:
         payload = json.loads(path.read_text())
     except json.JSONDecodeError as exc:
@@ -209,7 +213,7 @@ def _read_baseline(baseline_file: Path, task_id: str) -> dict:
         )
     for key in ("unit", "output_throughput"):
         if key not in block:
-            raise ValueError(f"{task_id}: the performance_baseline in {path} declares no {key!r}")
+            raise ValueError(f"{task_id}: the performance_baseline declares no {key!r} in {path}")
     try:
         throughput = float(block["output_throughput"])
     except (TypeError, ValueError) as exc:
