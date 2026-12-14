@@ -1,6 +1,6 @@
 """Unit tests for the Modal-path wiring of the GRM verifier funnel: step budgets and infrastructure receipts.
 
-Eleven properties are covered:
+Twelve properties are covered:
   - the phase budget the funnel enforces equals the deadline Harbor itself derives for a step
     verifier, so `verifier/phases` records the real deadline instead of an optimistic copy; every
     Modal run is a step verifier, because schemas/run_config.py emits a single `optimize` step;
@@ -13,6 +13,9 @@ Eleven properties are covered:
   - its field tables list exactly those fields and nothing else, read against the union over every
     way the work a receipt describes can end and against the statements that write the record;
   - the statuses a table lists are the ones a record ends on, never one it only opens with;
+  - the half of that reading a status falls in - first written against updated to - is the half the
+    phases themselves put it in, so the statuses the prose and the tables are held to cannot drift
+    from the records a trial leaves;
   - every phase this guide names in a sentence is one some route really opens, and the trial-wide
     phase the funnel itself opens is named, so a renamed phase cannot leave the prose stale;
   - every record its sentences send an operator to is one the verification tree or the adapters it
@@ -25,7 +28,6 @@ Example: PYTHONPATH=. python -m unittest tests.test_grm_verifier_wiring
 
 from __future__ import annotations
 
-import ast
 import asyncio
 import json
 import sys
@@ -68,8 +70,6 @@ _GUIDE = Guide("verify/README.md")
 _GUIDE_SECTION = _GUIDE_HEADING.removeprefix("## ")
 # The other section of this guide that names a phase, by the contract field budgeting it.
 _PREFLIGHT_SECTION = "Optional network preflight"
-# Written while a phase is open, so it is not one of the terminal statuses the guide lists.
-_IN_FLIGHT_STATUS = "RUNNING"
 
 # The funnel itself, which opens the one trial-wide phase every other phase of a run is nested in.
 _FUNNEL = "verify/grading/grm_verifier.py"
@@ -279,14 +279,6 @@ class ReceiptDocumentationTest(_FunnelCase):
         body = guide.split(_GUIDE_HEADING, 1)[1]
         return body.split("\n## ", 1)[0]
 
-    @staticmethod
-    def _status_literals(module) -> set[str]:
-        """Every all-caps string constant the module writes into a record."""
-        tree = ast.parse(Path(module.__file__).read_text())
-        return {node.value for node in ast.walk(tree)
-                if isinstance(node, ast.Constant) and isinstance(node.value, str)
-                and node.value.replace("_", "").isalpha() and node.value.isupper()}
-
     async def _every_phase_shape(self) -> dict[str, dict]:
         """Drive one phase per way a phase can end, and return the record each one left.
 
@@ -392,27 +384,67 @@ class ReceiptDocumentationTest(_FunnelCase):
                         self.assertNotIn(f"`{status}`", section,
                                          f"{status} is only carried while a {schema} record is open")
 
+    async def test_the_status_a_phase_receipt_only_declares_is_the_one_it_carries_while_open(
+            self) -> None:
+        """The split the cases above and below read a status by - what the record is first written
+        with against what it is updated to - is held against the phases themselves, so it cannot
+        drift from what a trial really leaves behind.
+
+        Reading the writer is what lets those cases state the terminal statuses of a receipt without
+        driving every path to each of them, and nothing else says the halves land where they claim:
+        a module whose terminal statuses moved into the opening literal would describe a running
+        phase as finished, and every assertion built on the halves would go on passing.
+        """
+        records, written = await self._every_phase_shape(), receipt(*_PHASE_RECEIPT)
+        self.assertEqual(written.only_declared("status"), {records[_WHILE_OPEN]["status"]},
+                         f"{_PHASE_RECEIPT[0]} must open a phase on the status it only declares")
+        self.assertEqual(written.updated_to("status"),
+                         {record["status"] for label, record in records.items()
+                          if label != _WHILE_OPEN},
+                         f"{_PHASE_RECEIPT[0]} must end a phase on a status it is updated to")
+
     async def test_the_guide_names_every_receipt_field_and_status(self) -> None:
+        """The prose of the section is held to the receipts as well as its tables are: a reviewer
+        who meets a status while reading it must find that status named, and the one a phase carries
+        only while it is open must appear nowhere, because naming it beside the terminal ones would
+        offer a verdict for a trial that has not reached one.
+
+        Which status that is comes from the statements writing the record - the terminal ones are
+        what it is updated to, the unfinished shape is what it is only first written with - rather
+        than from a name held here or from every all-caps constant the module happens to carry, a
+        reading that would demand the guide name an environment variable. That the record really is
+        rewritten is asserted before the halves are used: were it written once, the terminal half
+        would empty out and every assertion over it would pass without reading anything.
+        """
         verifier = self._verifier(ServiceExitedError("serve exited"))
         with patch.object(grm, "grade_best_effort", return_value={}):
             with self.assertRaises(ServiceExitedError):
                 await verifier.verify()
-        receipt = json.loads((verifier.trial_paths.verifier_dir / "infrastructure-error.json").read_text())
+        infra_record = json.loads(
+            (verifier.trial_paths.verifier_dir / "infrastructure-error.json").read_text())
         section = self._section()
         # A phase that ends on this failure carries the error fields too, so one record covers them all.
         phase_record = self._phase_records(verifier)[0]
         self.assertEqual(phase_record["status"], "FAILED")
-        for receipt_name, fields in ((receipt["schema"], receipt), (phase_record["schema"], phase_record)):
+        for receipt_name, fields in ((infra_record["schema"], infra_record),
+                                     (phase_record["schema"], phase_record)):
             for field in fields:
                 with self.subTest(receipt=receipt_name, field=field):
                     self.assertIn(f"`{field}`", section)
-        self.assertIn(f"`{receipt['schema']}`", section)
-        self.assertIn(f"`{receipt['status']}`", section)
+        self.assertIn(f"`{infra_record['schema']}`", section)
+        self.assertIn(f"`{infra_record['status']}`", section)
         self.assertIn(f"`{phase_record['schema']}`", section)
-        for status in self._status_literals(phase_budget) - {_IN_FLIGHT_STATUS}:
-            with self.subTest(status):
+        written = receipt(*_PHASE_RECEIPT)
+        in_flight, terminal = written.only_declared("status"), written.updated_to("status")
+        self.assertEqual(len(in_flight), 1,
+                         f"{_PHASE_RECEIPT[0]} must state one status while a phase is open")
+        self.assertTrue(terminal, f"{_PHASE_RECEIPT[0]} no longer rewrites the status of a phase")
+        for status in terminal:
+            with self.subTest(status=status):
                 self.assertIn(f"`{status}`", section)
-        self.assertNotIn(f"`{_IN_FLIGHT_STATUS}`", section)
+        for status in in_flight:
+            with self.subTest(status=status):
+                self.assertNotIn(f"`{status}`", section)
 
 
 class PhaseNameDocumentationTest(unittest.TestCase):

@@ -502,7 +502,14 @@ import below except PyAV.
   passing as documented. A status is read the same way, against the paths rather than against a
   name held in the test: the statuses a table lists are the ones a finished receipt reports, and
   one a record only carries while it is open is named nowhere in the section, because publishing it
-  beside the terminal ones would offer a verdict for a trial that has not reached one.
+  beside the terminal ones would offer a verdict for a trial that has not reached one. Which of
+  those two a status is comes from the statements that write it — `Receipt.updated_to()` holds what
+  a key is rewritten with, `Receipt.only_declared()` what it is only first written with — so the
+  prose of a section answers to the same writer its tables do, rather than to every all-caps
+  constant the module happens to carry, which would demand a row for an environment variable. The
+  halves are named after those statements and not after a stage of the work, because a receipt
+  written once states its whole verdict in the first of them; a case reading the first half as an
+  unfinished run therefore holds the split against the paths it drives before relying on it.
 - A table that documents the phases a run opens is read in both directions too, off the
   `phase(...)` calls that open them: a phase with no row leaves an operator whose run was cut short
   with no budget to read, and a row naming a phase nothing opens, or the wrong deadline for one,

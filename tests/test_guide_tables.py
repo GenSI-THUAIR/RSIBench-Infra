@@ -960,6 +960,42 @@ def test_a_record_rewritten_when_it_ends_is_read_as_one_receipt(tmp_path):
     assert found.declared["status"] == ("RUNNING",)
     assert set(found.updated["status"]) == {"COMPLETED", "FAILED"}
     assert found.literals("status") == frozenset({"RUNNING", "COMPLETED", "FAILED"})
+    assert found.only_declared("status") == frozenset({"RUNNING"})
+    assert found.updated_to("status") == frozenset({"COMPLETED", "FAILED"})
+    # A key no statement writes answers either half emptily, rather than raising on the lookup.
+    assert found.only_declared("deadline_at_unix") == found.updated_to("deadline_at_unix") == frozenset()
+
+
+def test_a_record_written_once_states_its_whole_verdict_in_the_literal(tmp_path):
+    """The two halves say which statement wrote a value, not which stage of the work it describes:
+    a receipt written once and never rewritten has no updated half at all, so a caller reading the
+    first half as `the run is unfinished` would have to establish that the record is rewritten. The
+    halves are kept separable here so such a caller can assert that before relying on it."""
+    found = receipt(written(tmp_path, """
+        def report(path, exc):
+            record = {"schema": "infrastructure-error/1", "status": "INFRA_ERROR"}
+            return record
+    """), "infrastructure-error/1")
+
+    assert found.only_declared("status") == frozenset({"INFRA_ERROR"})
+    assert found.updated_to("status") == frozenset()
+    assert found.literals("status") == frozenset({"INFRA_ERROR"})
+
+
+def test_a_status_both_written_and_updated_to_belongs_to_the_updated_half(tmp_path):
+    """A record that opens on the status it can also end on is one the first half cannot describe
+    as unfinished: pooling it into both halves would publish a terminal status as the shape of a
+    running trial, and leaving it out of the updated half would hide one a guide owes a row for."""
+    found = receipt(written(tmp_path, """
+        def watch(path):
+            record = {"schema": "phase/1", "status": "COMPLETED"}
+            record.update(status="COMPLETED")
+            return record
+    """), "phase/1")
+
+    assert found.only_declared("status") == frozenset()
+    assert found.updated_to("status") == frozenset({"COMPLETED"})
+    assert found.literals("status") == frozenset({"COMPLETED"})
 
 
 def test_a_second_receipt_of_the_same_module_keeps_its_own_fields(tmp_path):

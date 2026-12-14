@@ -2325,9 +2325,23 @@ class Receipt:
         """Return every key the record can carry, on any path."""
         return frozenset(self.declared) | frozenset(self.updated)
 
+    def only_declared(self, field: str) -> frozenset[str]:
+        """Return every value one key is first written with and no later statement updates it to.
+
+        For a record rewritten when the work it describes ends, this is what that record states
+        while the work is still running, which is the shape an operator reads from an unfinished
+        trial. A record written once states its whole verdict here instead, so the two halves are
+        named after the statements they are read off rather than after a stage of the work.
+        """
+        return frozenset(self.declared.get(field, ())) - self.updated_to(field)
+
+    def updated_to(self, field: str) -> frozenset[str]:
+        """Return every value one key is updated to after the record was first written."""
+        return frozenset(self.updated.get(field, ()))
+
     def literals(self, field: str) -> frozenset[str]:
         """Return every value one key of the record can be written with, on any path."""
-        return frozenset(self.declared.get(field, ())) | frozenset(self.updated.get(field, ()))
+        return self.only_declared(field) | self.updated_to(field)
 
 
 def declares_schema(node: ast.Dict, schema: str) -> bool:
