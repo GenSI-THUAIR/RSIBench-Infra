@@ -32,8 +32,9 @@ from tests.guide_tables import (
 from verify.training import train_verifier
 from verify.training.rl_gate import NON_SCOREABLE_STATUSES, GateStatus
 from verify.training.train_verifier import (
-    CONTRACT, CONTRACT_KEYS, EXPERIMENT_KEYS, PROFILE_NAMES, READINESS_KEYS, _build_rewards,
-    _load_train_config, _select_protocol, build_profile_payload, validate_rl_performance_manifest,
+    CONTRACT, CONTRACT_KEYS, EXPERIMENT_KEYS, OBJECT_SECTIONS, PROFILE_NAMES, READINESS_KEYS,
+    _build_rewards, _load_train_config, _select_protocol, build_profile_payload,
+    validate_rl_performance_manifest,
 )
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -65,8 +66,10 @@ def write_tests_dir(tmp_path, scoring, task=TASK):
     tests_dir = tmp_path / "tests"
     tests_dir.mkdir(exist_ok=True)
     (tests_dir / "verifier-config.json").write_text(json.dumps(scoring))
-    if "fp8_coverage" in scoring:
-        name = scoring["fp8_coverage"]["modules_asset"]
+    policy = scoring.get("fp8_coverage")
+    # A contract mistyping that block names no asset to stage, and is refused before one is read.
+    if isinstance(policy, dict):
+        name = policy["modules_asset"]
         (tests_dir / name).write_bytes((task / "tests" / name).read_bytes())
     return tests_dir
 
@@ -576,6 +579,11 @@ A_MIS_SHAPED_SECTION = " must be a JSON object, got "
 # How a contract that omits a block the loader reads used to end a trial, which is also what the
 # reading in the other direction below holds every requirement in front of.
 A_BARE_READ = (KeyError, AttributeError, IndexError)
+# How a contract that declares a block as something other than an object used to end one. The named
+# refusal raises a `TypeError` too, so a mistyped block is told apart by what its message is about
+# rather than by its class: these are the phrases the interpreter writes, none of which can name a
+# section of a contract.
+ABOUT_PYTHON = ("list indices must be", "object has no attribute", "object is not subscriptable")
 # Each section the loader descends into, by the path an author reads it off, against what it owes:
 # the fields of the document itself, of the readiness probe, the two profiles the branches are run
 # from, and the fields each of those profiles declares.
@@ -796,9 +804,20 @@ def test_every_field_one_section_owes_is_named_at_once(tmp_path):
         _load_train_config(write_tests_dir(tmp_path, scoring))
 
 
+def mis_shaped(scoring, parts: tuple[str, ...]):
+    """Return a contract declaring one of its sections as a list, as a mistyped block reads."""
+    block = scoring
+    for part in parts[:-1]:
+        block = block[part]
+    block[parts[-1]] = []
+    return scoring
+
+
 @pytest.mark.parametrize(
-    "parts", [("readiness",), ("experiments",), ("experiments", "gate")],
-    ids=["readiness", "experiments", "gate-profile"],
+    "parts",
+    [("readiness",), ("experiments",), ("experiments", "gate"),
+     *((section,) for section in OBJECT_SECTIONS)],
+    ids=["readiness", "experiments", "gate-profile", *OBJECT_SECTIONS],
 )
 def test_a_section_that_is_not_an_object_is_refused_by_the_section_it_names(tmp_path, parts):
     """A section declared as something other than a block is refused before it is indexed.
@@ -806,16 +825,72 @@ def test_a_section_that_is_not_an_object_is_refused_by_the_section_it_names(tmp_
     Indexing one reaches an author as a message about Python list indices, or as a missing `get`
     on a list, which names no part of the contract at all - and the baseline check this loader
     calls descends into the performance profile, so the shape of a section has to be settled
-    before anything reads a value out of it.
+    before anything reads a value out of it. The sections carrying no field set of their own are
+    expanded off the module, so one added beside them is driven here without being listed twice.
     """
-    scoring = scoring_config()
-    block = scoring
-    for part in parts[:-1]:
-        block = block[part]
-    block[parts[-1]] = []
+    scoring = mis_shaped(scoring_config(), parts)
     expected = f"{section_path(parts)}{A_MIS_SHAPED_SECTION}list"
     with pytest.raises(TypeError, match=f"^{re.escape(expected)}$"):
         _load_train_config(write_tests_dir(tmp_path, scoring))
+
+
+@pytest.mark.parametrize("task", [TASK, RL_TASK], ids=["sft", "rl"])
+def test_no_block_of_a_published_contract_is_mistyped_into_a_message_about_python(tmp_path, task):
+    """Read over the whole document: no block either published contract declares may be mistyped
+    into a refusal that talks about Python types.
+
+    The case above holds the sections read for shape today; this holds the blocks themselves, which
+    is what a contract gaining one has to pass. A block read key by key somewhere the loader cannot
+    name - the curve protocol and the baseline check both read several - is invisible to that case,
+    and a contract declaring it as a list ends a trial quoting a Python type instead of the section
+    an author has to fix. A block no reader descends into either loads cleanly or is refused under
+    a sentence of its own; either answers this.
+    """
+    published = scoring_config(task)
+    mistyped = {}
+    for name, block in sorted(published.items()):
+        if not isinstance(block, dict):
+            continue
+        try:
+            scoring = mis_shaped(scoring_config(task), (name,))
+            _load_train_config(write_tests_dir(tmp_path, scoring, task))
+        except A_BARE_READ as exc:
+            mistyped[f"{CONTRACT}.{name}"] = f"{type(exc).__name__}: {exc}"
+        except (ValueError, TypeError) as exc:
+            if any(phrase in str(exc) for phrase in ABOUT_PYTHON):
+                mistyped[f"{CONTRACT}.{name}"] = f"{type(exc).__name__}: {exc}"
+    assert mistyped == {}, (
+        f"{VERIFIER} ends a trial quoting a Python type for a contract that mistypes: {mistyped}; "
+        f"read the block for shape, so the refusal names the section an author has to fix"
+    )
+
+
+def test_every_section_read_for_shape_alone_stands_in_front_of_a_read_that_needs_it(
+    tmp_path, monkeypatch
+):
+    """Read in the other direction: none of those sections is read for a shape nothing relies on.
+
+    A section whose readers have all moved on would be the one requirement of this loader that no
+    other case could report stale - it owns no field set to be held against a read, and the shape
+    refusal fires before the read that would have proved it. So each is lifted in turn and the
+    mistyped contract is loaded anyway: it has to end in the Python-level message the shape read
+    stands in front of.
+    """
+    assert OBJECT_SECTIONS, f"{VERIFIER} reads no section for shape alone, so this reading is empty"
+    for section in OBJECT_SECTIONS:
+        monkeypatch.setattr(
+            train_verifier, "OBJECT_SECTIONS",
+            tuple(name for name in OBJECT_SECTIONS if name != section),
+        )
+        scoring = mis_shaped(scoring_config(), (section,))
+        with pytest.raises((*A_BARE_READ, TypeError)) as refusal:
+            _load_train_config(write_tests_dir(tmp_path, scoring))
+        assert isinstance(refusal.value, A_BARE_READ) or any(
+            phrase in str(refusal.value) for phrase in ABOUT_PYTHON
+        ), (
+            f"{CONTRACT}.{section} is refused under {refusal.value!r} with no shape read, so "
+            f"reading it for shape no longer stands in front of anything"
+        )
 
 
 @pytest.mark.parametrize("task", [TASK, RL_TASK], ids=["sft", "rl"])

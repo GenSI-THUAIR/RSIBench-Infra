@@ -247,6 +247,13 @@ READINESS_KEYS = ("path", "accept_statuses", "timeout_sec")
 PROFILE_NAMES = ("gate", "performance")
 EXPERIMENT_KEYS = ("driver", "nodes", "gpus_per_node", "readiness_timeout_sec",
                    "driver_timeout_sec", "environment_request_env")
+# The remaining blocks read key by key before a cluster is held, by checks that own the field sets
+# this loader cannot name: the curve protocol reads both gate blocks against the admitted identity
+# and schedule, and the baseline check and the FP8 route read the workload. Their shape is settled
+# here all the same, since a block declared as anything other than an object reaches an author from
+# inside one of those reads as a message about Python list indices or a missing `get`, which names
+# no part of the contract they are holding.
+OBJECT_SECTIONS = ("workload", "gate", "gate_policy")
 
 
 def _declared(block: object, fields: Sequence[str], where: str) -> Mapping[str, object]:
@@ -285,13 +292,18 @@ def _load_train_config(tests_dir: Path, *, for_calibration: bool = False) -> Tra
     training_kind = str(raw.get("training_kind", "rl"))
     if training_kind not in KIND_CONTRACTS:
         raise ValueError(f"training_kind must be one of {sorted(KIND_CONTRACTS)}, got {training_kind!r}")
-    # Read the document, and the two sections it descends into, for shape before any of them is
-    # read for a value: a contract that never declares a block is then refused by the block it
-    # owes rather than by whichever read of it happened to come first. The baseline check below is
-    # one of those reads - it walks into the performance profile to find an overridden workload.
+    # Read the document, and every section it descends into, for shape before any of them is read
+    # for a value: a contract that never declares a block is then refused by the block it owes
+    # rather than by whichever read of it happened to come first. The baseline check below is one
+    # of those reads - it walks into the performance profile to find an overridden workload, and
+    # into the top-level workload for the step count that profile inherits.
     _declared(raw, CONTRACT_KEYS, CONTRACT)
     readiness = _declared(raw["readiness"], READINESS_KEYS, f"{CONTRACT}.readiness")
     profiles = _declared(raw["experiments"], PROFILE_NAMES, f"{CONTRACT}.experiments")
+    for section in OBJECT_SECTIONS:
+        # No field set of its own: what each owes is read by the protocol and by the drivers, which
+        # quote the per-branch file they were started with rather than the document an author edits.
+        _declared(raw[section], (), f"{CONTRACT}.{section}")
     if raw.get("evaluation_baseline") is not None:
         from verify.delivery.evaluation_baseline import validate_hashes
 
