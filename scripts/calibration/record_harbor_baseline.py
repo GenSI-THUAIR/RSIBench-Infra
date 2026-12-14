@@ -170,12 +170,19 @@ def aggregate_video_baselines(pending):
     return [(path, result)]
 
 
-if __name__=='__main__':
+def main(argv=None):
+    """Publish the baselines one validated job earns, refusing to replace a published denominator.
+
+    The two refusals here decide publication rather than evidence: which file each validated run
+    targets, and that no file already holds a denominator. Both are settled before anything is
+    written, so a job carrying several runs of one task cannot leave a partly rewritten set of
+    denominators behind for the next score run to divide by.
+    """
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('job_dir',type=Path)
     parser.add_argument('--video-median', action='store_true',
                         help='Require three complete native video calibrations and register their median')
-    args=parser.parse_args()
+    args=parser.parse_args(argv)
     pending=validated_baselines(args.job_dir)
     if args.video_median:
         pending=aggregate_video_baselines(pending)
@@ -187,3 +194,7 @@ if __name__=='__main__':
     for path,value in pending:
         path.write_text(json.dumps(value,indent=2)+'\n')
         print(path)
+
+
+if __name__=='__main__':
+    main()
