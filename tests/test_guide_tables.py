@@ -72,11 +72,13 @@ from tests.guide_tables import (
     Guide,
     Note,
     ROOT,
+    abstract_methods,
     artifact_names,
     budget_figures,
     calls_to,
     command_entry_points,
     coverage,
+    declared_hooks,
     definitions,
     dispatched_names,
     driven,
@@ -101,6 +103,7 @@ from tests.guide_tables import (
     rejections,
     reports,
     returned_texts,
+    self_calls,
     shapes,
     stem,
     unexplained,
@@ -495,10 +498,11 @@ def test_a_module_a_job_starts_as_a_command_is_entered_through_its_own_guard(tmp
 
 
 # One class a harness holds and runs, as the verifier of a route is, beside the base class it
-# extends. The harness awaits the base's own entry point, which dispatches to the hook it calls on
-# `self`; that hook reaches the rest of the class the same way and the loader beside it by name.
-# Two methods are reached by nothing: one left behind by whatever used to call it, and one a second
-# class declares under the name the first reaches on `self`.
+# extends. The harness awaits the base's own entry point, which dispatches to the hook it declares
+# and calls on `self`; that hook reaches the rest of the class the same way and the loader beside it
+# by name. Three methods are reached by nothing: one left behind by whatever used to call it, one a
+# second class declares under the name the first reaches on `self`, and one declaring the name of a
+# step of the base's own, which the base dispatches to on itself and declares no hook for.
 A_HOSTED_CLASS = """
     def load_config(raw):
         if not raw:
@@ -519,15 +523,28 @@ A_HOSTED_CLASS = """
         def _retired(self):
             raise RuntimeError("nothing starts this branch any more")
 
+        def _grade(self, rewards):
+            raise RuntimeError("a subclass grades nothing")
+
     class Plan:
         def _collect(self, config):
             raise RuntimeError("a plan collects nothing")
 """
-# The base class it extends, which is what the harness actually enters. It calls two hooks on
-# `self`, one of which the class above leaves to the base to answer.
+# The base class it extends, which is what the harness actually enters. It declares two hooks - one
+# a subclass has to answer and one it answers itself, which the class above leaves to it - and
+# reaches both through a step of its own that it declares no hook for.
 A_BASE_CLASS = """
+    SUBCLASS_HOOKS = ("_verify_impl", "_finalize")
+
     class Graded:
+        @abstractmethod
+        async def _verify_impl(self):
+            'Run the domain evaluation and hand back its rewards.'
+
         async def verify(self):
+            return await self._grade()
+
+        async def _grade(self):
             outcome = await self._verify_impl()
             return self._finalize(outcome)
 
@@ -543,27 +560,42 @@ def based(tmp_path: Path, source: str) -> str:
     return str(module)
 
 
-def test_a_class_a_harness_runs_is_entered_at_the_hook_its_base_calls_on_self(tmp_path):
+def test_a_class_a_harness_runs_is_entered_at_the_hooks_its_base_declares(tmp_path):
     """Such a class is never called by name: the harness holds an instance of the class a contract
-    names and awaits the base class's own entry point, so the hooks that base calls on `self` are
-    where a route enters the subclass. A method the base never calls is not one of them, and
+    names and awaits the base class's own entry point, so the hooks that base declares are where a
+    route enters the subclass. A method the base declares no hook for is not one of them - not the
+    one nothing calls, and not the one named after a step the base dispatches to on itself - and
     neither is a hook this class leaves to its base to answer."""
+    base = based(tmp_path, A_BASE_CLASS)
     module = written(tmp_path, A_HOSTED_CLASS)
 
+    assert declared_hooks(base) == ("_verify_impl", "_finalize")
     assert set(definitions(module)) == {
         "load_config", "Verifier._verify_impl", "Verifier._collect", "Verifier._retired",
-        "Plan._collect",
+        "Verifier._grade", "Plan._collect",
     }
-    assert hook_entry_points(based(tmp_path, A_BASE_CLASS), module, "Verifier") == {
-        "Verifier._verify_impl",
-    }
+    assert hook_entry_points(base, module, "Verifier") == {"Verifier._verify_impl"}
+
+
+def test_a_step_the_base_runs_on_itself_is_not_a_hook_a_subclass_is_entered_at(tmp_path):
+    """The calls a base makes on `self` reach its own steps as well as its hooks, and nothing in a
+    call says which of the two a name is. Read off those calls, a subclass declaring a method under
+    the name of such a step would be entered there, and the failures that method builds would be
+    credited to a route that never reaches it; read off the declaration, they are not."""
+    base = based(tmp_path, A_BASE_CLASS)
+    module = written(tmp_path, A_HOSTED_CLASS)
+
+    assert self_calls(base) == {"_grade", "_verify_impl", "_finalize"}
+    assert "_grade" not in declared_hooks(base)
+    assert "Verifier._grade" not in reached(module, hook_entry_points(base, module, "Verifier"))
 
 
 def test_a_route_reaches_the_methods_the_hook_it_enters_at_calls_on_self(tmp_path):
     """The work of such a class is in its methods, so a reading that stopped at the module level
     would report every failure it builds as one nothing reaches. What is reported instead is the
-    method nothing reaches - the one left behind by whatever used to call it, and the one a second
-    class declares under the name the first reaches on `self`, which belongs to that class alone."""
+    method nothing reaches - the one left behind by whatever used to call it, the one a second
+    class declares under the name the first reaches on `self`, which belongs to that class alone,
+    and the one named after a step of the base's own."""
     module = written(tmp_path, A_HOSTED_CLASS)
     entry_points = hook_entry_points(based(tmp_path, A_BASE_CLASS), module, "Verifier")
 
@@ -574,6 +606,115 @@ def test_a_route_reaches_the_methods_the_hook_it_enters_at_calls_on_self(tmp_pat
         ("verifier-config.json declares no experiment",),
         ("Missing artifact: driver.log",),
     }
+
+
+@pytest.mark.parametrize("declaration", [
+    "",
+    'SUBCLASS_HOOKS = ("_verify_impl",)\n        SUBCLASS_HOOKS = ("_verify_impl",)',
+])
+def test_a_base_class_declaring_its_hooks_other_than_once_is_refused(tmp_path, declaration):
+    """A base that declares nothing leaves no reading of where a route enters its subclasses, and
+    one that declares twice leaves two, so neither may be read past into an empty entry point set:
+    that would report every failure of the subclass as one nothing reaches and still pass."""
+    base = based(tmp_path, f"""
+        {declaration}
+
+        class Graded:
+            async def verify(self):
+                return await self._verify_impl()
+
+            async def _verify_impl(self):
+                raise NotImplementedError
+    """)
+
+    with pytest.raises(AssertionError, match="exactly one declaration of its hooks"):
+        declared_hooks(base)
+
+
+def test_a_hook_declaration_that_is_not_a_tuple_of_names_is_refused(tmp_path):
+    """A declaration assembled at run time does not say which names it holds, and a reading that
+    passed over one would under-report what a route reaches while still passing."""
+    base = based(tmp_path, """
+        SUBCLASS_HOOKS = tuple(["_verify_impl"])
+
+        class Graded:
+            async def verify(self):
+                return await self._verify_impl()
+    """)
+
+    with pytest.raises(AssertionError, match="must bind SUBCLASS_HOOKS to a tuple literal"):
+        declared_hooks(base)
+
+
+def test_a_hook_entry_built_rather_than_named_is_refused(tmp_path):
+    """One entry of a readable tuple may still be assembled, and the name it ends up holding is no
+    more in the source than the whole declaration was."""
+    base = based(tmp_path, """
+        PREFIX = "_verify"
+
+        SUBCLASS_HOOKS = (PREFIX + "_impl",)
+
+        class Graded:
+            async def verify(self):
+                return await self._verify_impl()
+    """)
+
+    with pytest.raises(AssertionError, match="built rather than named"):
+        declared_hooks(base)
+
+
+def test_a_declared_hook_no_class_of_the_base_declares_is_refused(tmp_path):
+    """A hook a subclass answers is one the base declares for it, abstract or with a default of its
+    own. A name no class of the base declares is a renamed or misspelled hook, and reading past it
+    would leave the declaration naming an entry point no subclass is ever entered at."""
+    base = based(tmp_path, """
+        SUBCLASS_HOOKS = ("_verify_impl", "_finalise")
+
+        class Graded:
+            async def verify(self):
+                return await self._verify_impl()
+
+            async def _verify_impl(self):
+                raise NotImplementedError
+
+            def _finalize(self, outcome):
+                return outcome
+    """)
+
+    with pytest.raises(AssertionError, match="no class of that module declares such a method"):
+        declared_hooks(base)
+
+
+def test_a_declared_hook_the_base_never_dispatches_to_is_refused(tmp_path):
+    """A name the base declares but never calls on `self` reaches nothing: whatever the subclass
+    puts there is not run by the base, so a route does not enter the subclass at it."""
+    base = based(tmp_path, """
+        SUBCLASS_HOOKS = ("_verify_impl", "_finalize")
+
+        class Graded:
+            async def verify(self):
+                return await self._verify_impl()
+
+            async def _verify_impl(self):
+                raise NotImplementedError
+
+            def _finalize(self, outcome):
+                return outcome
+    """)
+
+    with pytest.raises(AssertionError, match=r"never calls it on `self`"):
+        declared_hooks(base)
+
+
+def test_the_hooks_a_subclass_must_answer_are_read_off_the_decorator_that_says_so(tmp_path):
+    """An abstract method is a hook by construction - a subclass cannot be instantiated without
+    answering it - so a declaration that left one out would be read as a route entering nowhere.
+    What the base answers itself is not one, however it is reached, which is why the declaration
+    says more than the decorator does and both directions are held."""
+    base = based(tmp_path, A_BASE_CLASS)
+
+    assert abstract_methods(base, "Graded") == {"_verify_impl"}
+    assert abstract_methods(base, "Graded") <= set(declared_hooks(base))
 
 
 def test_a_method_reached_through_an_instance_a_caller_holds_is_left_unread(tmp_path):

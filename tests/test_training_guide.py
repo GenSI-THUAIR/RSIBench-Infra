@@ -544,9 +544,10 @@ def verifier_entry_points() -> set[str]:
     """Return the methods of that class a scored trial enters the host verifier through.
 
     The harness never calls one by name: it holds an instance of the class the contracts name and
-    awaits the base class's own entry point, which dispatches to the hooks it calls on `self`. Read
-    out of that base module, so a renamed hook is reported rather than leaving this guide owning
-    rows for failures nothing can reach any more.
+    awaits the base class's own entry point, which dispatches to the hooks that base declares. Read
+    out of that declaration, so a renamed hook is reported rather than leaving this guide owning
+    rows for failures nothing can reach any more, and so a step the base runs on itself is not
+    offered as a hook a method of this class could be entered at.
     """
     return hook_entry_points(GRADED_VERIFIER, VERIFIER, verifier_class())
 

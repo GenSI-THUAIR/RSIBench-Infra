@@ -18,6 +18,15 @@ from verify.delivery.patch_eval import ServiceEndpointError
 from verify.grading.service_liveness import ServiceExitedError, ServiceProbeError
 
 
+# The methods a domain verifier overrides, and the only names a scored trial enters one through:
+# the harness holds an instance of the class a task contract names and awaits `verify`, which
+# dispatches to these. Declared here rather than left to be read back off the calls this module
+# makes on `self`, because those calls do not say which name is an extension point:
+# `_verify_and_grade` is this class's own step, and a subclass that happened to declare a method
+# under that name would be read as entering the funnel at a hook the funnel never dispatches to.
+SUBCLASS_HOOKS = ("_verify_impl", "_finalize_rewards")
+
+
 @dataclass(frozen=True)
 class VerifyOutcome:
     """Result returned by `_verify_impl`: domain rewards plus artifact context for GRM."""

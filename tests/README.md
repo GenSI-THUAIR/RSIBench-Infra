@@ -137,10 +137,17 @@ import below except PyAV.
   builds, so a helper nothing calls cannot leave the guide owing a row for a refusal no caller can
   meet. A verifier a harness runs is entered through no name at all — the harness holds an instance
   of the class a contract names and runs the base class's own entry point — so the entry points of
-  the host verifier are read as the hooks that base calls on `self`
-  (`tests/guide_tables.py:hook_entry_points()`), and `reached()` follows the class from there the
+  the host verifier are read as the hooks that base declares, in `grm_verifier.SUBCLASS_HOOKS`
+  (`tests/guide_tables.py:declared_hooks()`, which `hook_entry_points()` keeps the holder's own
+  methods out of), and `reached()` follows the class from there the
   same way: a call on `self` resolves to the method the calling class declares, and any other call
-  to the module-level function of the name it states. A method reached only through an instance a
+  to the module-level function of the name it states. Read off the calls the base makes on `self`
+  (`self_calls()`) instead, a step of the base's own would be offered as a hook, and a subclass
+  declaring a method under that name would be read as a route entering there; the declaration is
+  refused where a name it holds is not one the base both declares and dispatches to, and the funnel
+  is held to declaring every method a subclass must answer
+  (`tests/test_grm_gate.py:test_the_funnel_declares_the_hooks_a_published_verifier_overrides`,
+  reading `abstractmethod` through `abstract_methods()`). A method reached only through an instance a
   caller holds is left unread, which under-reports rather than over-reports what the route produces.
   Where such a module rejects two different kinds of thing, the split is read off the
   exception each `raise` builds rather than off an entry point, because every caller reaches both:

@@ -18,6 +18,15 @@ identities, workload sizes, quality thresholds, and scoring semantics remain fro
 grading, the veto gate, and the single `reward.json` write. Two of its receipts are worth reading
 when a trial ends without a score.
 
+`grm_verifier.SUBCLASS_HOOKS` is the declaration of what a domain verifier may replace -
+`_verify_impl`, which it must answer, and `_finalize_rewards`, which derives metrics after every
+gate - and therefore of where a scored trial enters one, since the harness calls no method of such a
+class by name. Everything else the funnel runs is its own: a subclass that replaced a step between
+`verify` and those hooks would keep the funnel's entry point and still skip the judge, the gate, or
+the receipt below. Both route guides read their entry points off that declaration, so a hook renamed
+without it following is reported rather than leaving a guide owning rows for failures no run can
+reach.
+
 The whole run is wrapped in one `verifier` phase whose budget is derived from the task contract and
 the Harbor trial configuration, in this order:
 

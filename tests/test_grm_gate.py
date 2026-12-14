@@ -1,11 +1,14 @@
 """Unit tests for the GRM hard gate, the rubric contract, and the verifier funnel.
 
-Four properties are covered:
+Five properties are covered:
   - the gate really blocks: a veto criterion scored 0 zeroes the reward, so it is not a
     decoration that always passes;
   - the gate must *not* zero a healthy patch when a GRM score is missing or errored;
   - the rubric TOML contract (polarity, veto set, required_pass) is not changed by accident;
-  - every verifier funnels through GrmGradedVerifier; TrainVerifier once missed the funnel entirely.
+  - every verifier funnels through GrmGradedVerifier; TrainVerifier once missed the funnel entirely;
+  - the funnel declares the hooks a published verifier is entered at, which both route guides read
+    their entry points off: every abstract method is declared, a declared name is one the funnel
+    owns, and nothing else of it is overridden but the entry point the unscoreable modes wrap.
 
 Example: PYTHONPATH=. python -m unittest tests.test_grm_gate
 """
@@ -26,11 +29,28 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from verify.grading import grm  # noqa: E402
 from verify.grading.grm_verifier import (  # noqa: E402
+    SUBCLASS_HOOKS,
     GrmGradedVerifier,
     VerifyOutcome,
 )
 
 _RUBRIC = Path(grm.__file__).resolve().parent / "grm_rubric"
+
+
+def _published(base: type) -> set[type]:
+    """Return every verifier of the verification tree that extends *base*, however deep.
+
+    Read off the class tree rather than listed here, because a verifier reached through another one
+    - the runtime dispatcher extends the inference verifier - extends the funnel just as directly.
+    A subclass declared by the test suite is left out: a stub stands in for a route rather than
+    being one, so what it overrides says nothing about what a published run enters.
+    """
+    found = set()
+    for cls in base.__subclasses__():
+        if cls.__module__.startswith("verify."):
+            found.add(cls)
+        found |= _published(cls)
+    return found
 
 
 class GrmGateTest(unittest.TestCase):
@@ -414,6 +434,36 @@ class GrmWiringTest(unittest.IsolatedAsyncioTestCase):
                 GrmGradedVerifier.verify,
                 f"{cls.__name__} overrides verify() and would bypass the GRM funnel",
             )
+
+    def test_the_funnel_declares_the_hooks_a_published_verifier_overrides(self) -> None:
+        """A route enters a published verifier at a hook the funnel declares rather than at a name
+        a test spelled out, and the guides of both routes read their entry points off that
+        declaration. Every abstract method has to be declared, because a subclass cannot be built
+        without answering it, and a declared name has to be one the funnel itself owns. Nothing
+        else of the funnel may be overridden but `verify`, which the unscoreable smoke and
+        calibrate modes wrap while the scored mode delegates back to it: an override of
+        `_verify_and_grade` would keep the funnel's own entry point and still skip the
+        infrastructure receipt, the judge, and the gate.
+        """
+        from verify.inference.infer_verifier import InferVerifier
+        from verify.inference.runtime_infer_verifier import RuntimeInferVerifier
+        from verify.training.train_verifier import TrainVerifier
+
+        hooks = set(SUBCLASS_HOOKS)
+        owned = {name for name, value in vars(GrmGradedVerifier).items()
+                 if callable(value) and not name.startswith("__")}
+        self.assertLessEqual(set(GrmGradedVerifier.__abstractmethods__), hooks,
+                             "a method a subclass must answer is not declared a hook")
+        self.assertLessEqual(hooks, owned, "a declared hook is not a method the funnel declares")
+        self.assertEqual(_published(GrmGradedVerifier),
+                         {InferVerifier, RuntimeInferVerifier, TrainVerifier},
+                         "a verifier was published or retired without reviewing the funnel it funnels through")
+        for cls in sorted(_published(GrmGradedVerifier), key=lambda cls: cls.__name__):
+            overridden = {name for name in owned
+                          if getattr(cls, name) is not getattr(GrmGradedVerifier, name)}
+            self.assertLessEqual(
+                overridden - {"verify"}, hooks,
+                f"{cls.__name__} overrides a step of the funnel that is not a declared hook")
 
 
 if __name__ == "__main__":

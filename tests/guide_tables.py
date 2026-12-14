@@ -258,6 +258,13 @@ A_CHECK = "check_"
 # the name alone, which is read against the module-level functions as it always was.
 SELF = "self"
 
+# How a base class a harness runs declares the names it enters a subclass of itself through, and
+# the decorator saying a subclass has to answer one. The declaration is what a per-route reading of
+# such a subclass rests on: the calls the base makes on `self` reach its own steps as well as its
+# hooks, and nothing in a call says which of the two it is.
+HOOKS = "SUBCLASS_HOOKS"
+ABSTRACT = "abstractmethod"
+
 
 # The annotations a function uses to promise a container of failure texts to its caller.
 STRING_CONTAINERS = frozenset({
@@ -1627,19 +1634,66 @@ def reached(module: str, entry_points: Iterable[str]) -> dict[str, ast.AST]:
     return found
 
 
-def hook_entry_points(base: str, module: str, holder: str) -> set[str]:
+def self_calls(module: str) -> set[str]:
+    """Return the method names one module calls on `self`, wherever in the module it calls them."""
+    return {node.func.attr for node in ast.walk(parsed(module))
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+            and isinstance(node.func.value, ast.Name) and node.func.value.id == SELF}
+
+
+def abstract_methods(module: str, holder: str) -> set[str]:
+    """Return the methods of one class of *module* that are left for a subclass to answer."""
+    return {definition.node.name for definition in definitions(module).values()
+            if definition.owner == holder
+            and ABSTRACT in {stated_name(node) for node in definition.node.decorator_list}}
+
+
+def declared_hooks(base: str, declaration: str = HOOKS) -> tuple[str, ...]:
+    """Return the hooks a base class declares as the names it enters a subclass of itself through.
+
+    Read off the declaration the base module binds rather than off the calls it makes on `self`,
+    because a call does not say whether the name it reaches is an extension point or a step of the
+    base's own: a reading that collected them all would offer a base-internal step as a hook, and a
+    subclass that declared a method under that name would be read as a route entering there, which
+    reports more as reachable than any route runs. A declaration built by a call, bound twice, or
+    holding anything but a name is refused rather than read past, as is a name the base class does
+    not both declare and dispatch to, because a declaration no longer answered by the source would
+    otherwise keep naming an entry point the subclass is never entered at.
+    """
+    bound = [node.value for node in parsed(base).body
+             if isinstance(node, (ast.Assign, ast.AnnAssign))
+             and any(isinstance(target, ast.Name) and target.id == declaration
+                     for target in (node.targets if isinstance(node, ast.Assign) else [node.target]))]
+    assert len(bound) == 1, f"{base} must bind {declaration} to exactly one declaration of its hooks"
+    assert isinstance(bound[0], ast.Tuple), (
+        f"{base} must bind {declaration} to a tuple literal, so the hooks it declares are readable")
+    names = [element.value if isinstance(element, ast.Constant) and isinstance(element.value, str)
+             else None for element in bound[0].elts]
+    assert None not in names, f"{base}: an entry of {declaration} is built rather than named"
+    declared = {definition.node.name for definition in definitions(base).values()
+                if definition.owner is not None}
+    dispatched = self_calls(base)
+    for name in names:
+        assert name in declared, (
+            f"{base} declares {name} in {declaration}, but no class of that module declares such a"
+            f" method, so nothing enters a subclass there")
+        assert name in dispatched, (
+            f"{base} declares {name} in {declaration}, but never calls it on `self`, so a subclass"
+            f" is not entered at it")
+    return tuple(names)
+
+
+def hook_entry_points(base: str, module: str, holder: str, declaration: str = HOOKS) -> set[str]:
     """Return the methods of one class a base class of another module enters it through.
 
     A verifier a harness runs is not called by name: the harness holds an instance of the class a
-    contract names and awaits the base class's own entry point, which dispatches to the hooks it
-    calls on `self`. Those hooks are where the route enters the subclass, so reading them out of
-    the base module is what keeps a per-route reading of such a class from resting on a method name
-    a test spelled out, which renaming the hook would leave behind. A method the base never calls
-    is not an entry point: whatever reaches it does so from inside the class.
+    contract names and awaits the base class's own entry point, which dispatches to the hooks that
+    base declares. Those hooks are where the route enters the subclass, so reading them out of the
+    base module is what keeps a per-route reading of such a class from resting on a method name a
+    test spelled out, which renaming the hook would leave behind. A method the base declares no hook
+    for is not an entry point: whatever reaches it does so from inside the class.
     """
-    hooks = {node.func.attr for node in ast.walk(parsed(base))
-             if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
-             and isinstance(node.func.value, ast.Name) and node.func.value.id == SELF}
+    hooks = declared_hooks(base, declaration)
     return {name for name, definition in definitions(module).items()
             if definition.owner == holder and definition.node.name in hooks}
 
