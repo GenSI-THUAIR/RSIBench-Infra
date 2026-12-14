@@ -156,6 +156,7 @@ import ast
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from functools import lru_cache
+import inspect
 from pathlib import Path, PurePosixPath
 import re
 
@@ -1073,26 +1074,37 @@ def held_refusals(suite: str) -> dict[str, tuple[str, ...]]:
     refuses before it reads anything is driven from the command-line suite beside its own, and every
     sentence held there is one this reading has to weigh against the other modules as well.
 
+    Which argument of that call carries which is bound by the names the crediting reading declares,
+    not by the order this checkout's suites write them in, so a suite reworded into keywords keeps
+    the module it holds in the ledger instead of dropping out of it unread.
+
     A module built by a call is not read: a case of the readings' own suite writes a synthetic module
     into a tree of its own and holds the reading to that, which is no module of this checkout and
-    nothing another module could collide with. A name that resolves to no spelling, and a call whose
-    cases come from somewhere this reading cannot follow, are refused instead - both are a module of
-    the checkout this reading would otherwise stop at.
+    nothing another module could collide with. A name that resolves to no spelling, a call whose
+    cases come from somewhere this reading cannot follow, and a call handing the rejections of a
+    module through arguments this reading cannot bind at all, are refused instead - each is a module
+    of the checkout this reading would otherwise stop at.
     """
     tree = parsed(suite)
     found: dict[str, list[str]] = {}
     for node in ast.walk(tree):
-        if not (isinstance(node, ast.Call) and stated_name(node.func) == HELD_BY
-                and len(node.args) > 1):
+        if not (isinstance(node, ast.Call) and stated_name(node.func) == HELD_BY):
             continue
-        over = node.args[0]
+        handed = crediting_arguments(node)
+        if handed is None:
+            if not any(isinstance(inner, ast.Call) and stated_name(inner.func) == HELD_OVER
+                       for inner in ast.walk(node)):
+                continue
+            raise ValueError(f"{suite}: a refusal reading is held over the rejections of a module "
+                             "through arguments this reading cannot bind")
+        over, cases = handed
         if not (isinstance(over, ast.Call) and stated_name(over.func) == HELD_OVER and over.args):
             continue
         named = over.args[0]
         if not isinstance(named, (ast.Constant, ast.Name)):
             continue
         held = module_spellings(tree, node, named, suite)
-        credited = [spelling for read in ast.walk(node.args[1])
+        credited = [spelling for read in ast.walk(cases)
                     if isinstance(read, ast.Call) and stated_name(read.func) == CREDITED_TO
                     and read.args and isinstance(read.args[0], (ast.Constant, ast.Name))
                     for spelling in module_spellings(tree, node, read.args[0], suite)]
@@ -1102,6 +1114,36 @@ def held_refusals(suite: str) -> dict[str, tuple[str, ...]]:
         for module in held:
             found.setdefault(module, []).extend(credited)
     return {module: tuple(dict.fromkeys(suites)) for module, suites in found.items()}
+
+
+def crediting_arguments(call: ast.Call) -> tuple[ast.AST, ast.AST] | None:
+    """Return the refusals and the cases one crediting call hands the reading, or nothing.
+
+    The two are bound by the names the crediting reading declares rather than by position, because
+    position is only how this checkout's suites happen to write the call today: a suite reworded
+    into `driven(cases=..., found=...)` states the same thing, and reading position alone would drop
+    the module it holds out of the ledger with nothing saying so. The names are read off that
+    reading's own signature, so renaming a parameter cannot leave this one answering to a name the
+    call can no longer spell.
+
+    Nothing is returned for a call this binding cannot follow - an argument unpacked from a sequence
+    or a mapping, one spelled both ways, one the reading does not declare, or a call handed too few
+    arguments to read. Whether that is a module leaving the ledger or a reading of something else
+    entirely is the caller's to judge: the readings of the two guides credit the rows of a table
+    rather than the rejections of a module, and are handed what a table attributes in the first
+    position, so a call this binding does follow is read on by what stands there.
+    """
+    declared = tuple(inspect.signature(driven).parameters)
+    if (len(call.args) > len(declared)
+            or any(isinstance(handed, ast.Starred) for handed in call.args)):
+        return None
+    bound: dict[str, ast.AST] = dict(zip(declared, call.args))
+    for keyword in call.keywords:
+        if keyword.arg is None or keyword.arg not in declared or keyword.arg in bound:
+            return None
+        bound[keyword.arg] = keyword.value
+    over, cases = declared[:2]
+    return (bound[over], bound[cases]) if over in bound and cases in bound else None
 
 
 def held_across(suites: Iterable[str]) -> dict[str, tuple[str, ...]]:

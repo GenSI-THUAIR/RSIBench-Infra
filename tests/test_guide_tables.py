@@ -53,10 +53,12 @@ two failures at once.
 That crediting reads one module at a time, so the modules those readings are called on, and the
 suites each call is handed, are read off the calls themselves and held here as well: a module
 spelled outright, bound to a constant of the suite, or carried by the table driving a case, a
-reading handed the cases of a second suite beside its own, and the shapes refused rather than
-passed over - a name in either position that nothing spells, and cases this reading cannot follow -
+reading handed the cases of a second suite beside its own, an argument spelled by the name the
+crediting reading declares it under rather than by position, and the shapes refused rather than
+passed over - a name in either position that nothing spells, cases this reading cannot follow, and
+the rejections of a module handed over through arguments nothing binds to a parameter at all -
 since a reading that stopped early would report the modules it did reach as the whole of what the
-suites hold. What
+suites hold, while a call handed what a table attributes instead holds no module to report. What
 reading them together says is which sentence names the refusals of two modules at once, so that
 either reading credits a case that may have driven the other: it is held here on two tools worded
 alike, on a joiner some other tool carries inside a sentence of its own, on the sentence no shared
@@ -73,6 +75,7 @@ case and no row of a guide could cite either.
 """
 from __future__ import annotations
 
+import inspect
 from pathlib import Path, PurePosixPath
 from textwrap import dedent
 
@@ -2137,6 +2140,34 @@ def test_a_re_raise_that_spells_only_punctuation_is_left_out_of_the_reading(tmp_
     assert found.undriven() == () and found.positional() == () and found.unspecific() == {}
 
 
+# The names the crediting reading declares its two arguments under, read off that reading rather
+# than copied beside it: the ledger below binds a call by these names, and a copy is what would be
+# left describing a parameter nobody renamed it along with.
+CREDITING_ARGUMENTS = tuple(inspect.signature(driven).parameters)[:2]
+# How a suite may hand that reading the rejections of a module through a shape nothing can bind to a
+# parameter: supplied by a sequence or a mapping the call unpacks, left out altogether, spelled in
+# both positions at once, or named as a parameter the reading does not declare. Each shape names the
+# module plainly, so a ledger passing over them would drop a tool of this checkout from the modules
+# it reports while every reading of it stayed green.
+UNBOUND_CREDITS = {
+    "unpacked_from_a_sequence": "driven(*[rejections(WATCHER), named_cases(SUITE)])",
+    "unpacked_from_a_mapping":
+        "driven(**{{{over!r}: rejections(WATCHER), {credited!r}: named_cases(SUITE)}})",
+    "handed_no_cases_at_all": "driven(rejections(WATCHER))",
+    "spelled_in_both_positions_at_once": "driven(rejections(WATCHER), {over}=rejections(WATCHER))",
+    "named_as_a_parameter_the_reading_does_not_declare":
+        "driven(rejections(WATCHER), named_cases(SUITE), beside=named_cases(SUITE))",
+}
+# How the suites of the two guides call the same reading over what a table attributes instead of
+# over the rejections of a module: in the position those rejections would stand in, and - were the
+# pair ever unpacked - out of a sequence. Neither holds a module this ledger reports on.
+LEFT_ALONE_CREDITS = {
+    "standing_where_the_rejections_of_a_module_would": "driven(attributed_rows.read, "
+                                                       "driving_cases(module))",
+    "unpacked_from_a_sequence_of_their_own": "driven(*attributed_rows(module))",
+}
+
+
 def test_a_suite_says_which_module_it_holds_by_the_call_it_makes(tmp_path):
     """What a suite holds is read off the reading it calls rather than off a list kept beside these
     readings, because a list is what goes stale: a suite added, renamed, or pointed at a second tool
@@ -2273,6 +2304,78 @@ def test_a_reading_credited_to_cases_this_reading_cannot_follow_is_refused(tmp_p
             def test_every_refusal_of_the_watcher_is_driven():
                 assert driven(rejections(WATCHER), collected_cases()).undriven() == ()
         '''))
+
+
+def test_a_reading_spelling_its_arguments_by_keyword_is_read_through_their_names(tmp_path):
+    """Position is how the suites of this checkout write the call today rather than what the call
+    says: a suite reworded into keywords, in whichever order reads better, holds the same module,
+    and a ledger reading position alone would let that rewording take the module out of it with
+    every other reading still green. The names are the crediting reading's own, read off its
+    signature here as the ledger reads them, so renaming a parameter cannot desync the two."""
+    module = written(tmp_path, A_WATCHED_RUN)
+    cases = str(tmp_path / "test_subject.py")
+    over, credited = CREDITING_ARGUMENTS
+
+    assert held_refusals(suite(tmp_path, f'''
+        def test_every_refusal_of_the_watcher_is_driven():
+            found = driven({credited}=named_cases("{cases}"), {over}=rejections("{module}"))
+            assert found.undriven() == ()
+    ''')) == {module: (cases,)}
+
+
+def test_a_reading_spelling_one_of_them_by_keyword_is_read_through_the_binding_too(tmp_path):
+    """Naming the second argument while the first stands where it always has is the rewording a
+    suite arrives at first, and it has to be read as the same claim about the same module."""
+    module = written(tmp_path, A_WATCHED_RUN)
+    cases = str(tmp_path / "test_subject.py")
+    _, credited = CREDITING_ARGUMENTS
+
+    assert held_refusals(suite(tmp_path, f'''
+        WATCHER = "{module}"
+        SUITE = "{cases}"
+
+
+        def test_every_refusal_of_the_watcher_is_driven():
+            assert driven(rejections(WATCHER), {credited}=named_cases(SUITE)).undriven() == ()
+    ''')) == {module: (cases,)}
+
+
+@pytest.mark.parametrize("shape", sorted(UNBOUND_CREDITS))
+def test_a_reading_held_over_a_module_through_arguments_nothing_binds_is_refused(tmp_path, shape):
+    """A call handing the rejections of a module through a shape this binding cannot follow is read
+    that far and no further, and the module in it is one of this checkout: passing over the call
+    would report the modules this ledger did reach as the whole of what the suites hold, which is
+    the one answer it must not arrive at quietly. The shapes are refused rather than guessed at
+    because each of them states something this reading would have to invent - which argument a
+    sequence or a mapping supplies, which of two spellings of one argument the call runs with."""
+    module = written(tmp_path, A_WATCHED_RUN)
+    cases = str(tmp_path / "test_subject.py")
+    over, credited = CREDITING_ARGUMENTS
+    call = UNBOUND_CREDITS[shape].format(over=over, credited=credited)
+
+    with pytest.raises(ValueError, match="through arguments this reading cannot bind"):
+        held_refusals(suite(tmp_path, f'''
+            WATCHER = "{module}"
+            SUITE = "{cases}"
+
+
+            def test_every_refusal_of_the_watcher_is_driven():
+                assert {call}.undriven() == ()
+        '''))
+
+
+@pytest.mark.parametrize("shape", sorted(LEFT_ALONE_CREDITS))
+def test_a_crediting_call_holding_no_module_of_this_checkout_is_left_alone(tmp_path, shape):
+    """The readings of the two guides credit the rows of a table rather than the rejections of a
+    module, so a call handed those rows holds no module that could drop out of this ledger - and
+    that holds however the rows reach it, whether they stand in the position the rejections of a
+    module would or come out of a sequence this binding cannot follow. Refusing either shape on its
+    own account would report the guides of this checkout as a fault in the suites reading them."""
+    assert held_refusals(suite(tmp_path, f'''
+        def test_every_failure_the_guide_documents_is_driven(module):
+            found = {LEFT_ALONE_CREDITS[shape]}
+            assert found.undriven() == ()
+    ''')) == {}
 
 
 def test_the_suites_holding_one_module_are_collected_across_the_whole_group(tmp_path):

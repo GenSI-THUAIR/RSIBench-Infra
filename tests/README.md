@@ -312,10 +312,19 @@ import below except PyAV.
   covered. Two tools sharing a sentence that no shared suite reaches are left alone, since neither
   reading is handed the other's cases — the two SOL analysis tools refuse an unusable run path in
   the same words and are each read from a suite of their own, which is what a reading pointed at a
-  suite driving both tools would take away. A name in either position that these readings cannot
-  resolve to a module, and a call handed cases they cannot follow, are refused rather than passed
-  over: a reading that stopped early would report the modules it did reach as the whole of what the
-  suites hold, and nothing would say otherwise.
+  suite driving both tools would take away. Which argument of such a call carries the module and
+  which the cases is bound by the names `driven()` declares them under, read off its own signature
+  by `crediting_arguments()`, because position is how the suites of this checkout write the call
+  today rather than what it says: a suite reworded into keyword arguments holds the same module,
+  and a ledger reading position alone would let that rewording take it out with every other reading
+  still green. A name in either position that these readings cannot resolve to a module, a
+  call handed cases they cannot follow, and a call handing the rejections of a module through
+  arguments nothing binds to a parameter — unpacked from a sequence or a mapping, left out, spelled
+  twice, or named as a parameter `driven()` does not declare — are refused rather than passed over:
+  a reading that stopped early would report the modules it did reach as the whole of what the suites
+  hold, and nothing would say otherwise. A call handed what a table attributes instead, as the
+  readings of the two guides make it, holds no module of this checkout and is left alone however the
+  rows reach it.
   A tool that hands a reviewer a report instead of raising refuses the same way, and
   `tests/guide_tables.py:verdicts()` reads those refusals where `rejections()` finds none: the
   offline SOL audit files one verdict per check — a name, a status, and the sentence a reviewer
