@@ -121,7 +121,7 @@ def export(output: Path | None = None, *, root: Path = ROOT) -> int:
         raise ValueError('Release scan failed:\n' + '\n'.join(problems))
     if output is not None:
         if output.exists():
-            raise FileExistsError(output)
+            raise FileExistsError(f'Source export refuses to overwrite an existing archive: {output}')
         output.parent.mkdir(parents=True, exist_ok=True)
         # Zero the gzip timestamp and name fields and take permissions from the index, so the same
         # index exports the same bytes from any checkout, output path, umask, or clock.

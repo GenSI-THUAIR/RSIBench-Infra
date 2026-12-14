@@ -1,9 +1,19 @@
-"""Real local verification of the public source scan, the history-free export, and the complete Modal task statement."""
+"""Real local verification of the public source scan, the history-free export, and the complete Modal task statement.
+
+The export is run by hand, once, by whoever publishes an archive of a commit, and what it refuses
+is the last chance to keep a credential, a private path, or an unreviewable file out of a release
+that cannot be recalled once it is downloaded. The sentence a refusal leads with is the whole of
+what its publisher is given, so each one below is driven by a case named for the defect it plants,
+asserted to leave no archive behind, and read back against the module so a reworded or newly added
+refusal cannot ship undriven.
+"""
 import io
 import gzip
 import hashlib
 import json
+import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tarfile
@@ -14,9 +24,30 @@ import yaml
 
 from schemas.run_config import prepare_run
 from schemas.build import load_yaml
-from scripts.release.export_source import export, findings, report
+from scripts.release.export_source import export, findings, index_entries, report
+from tests.guide_tables import driven, named_cases, rejections, stem
 
 ROOT = Path(__file__).resolve().parents[1]
+EXPORT = 'scripts/release/export_source.py'
+SUITE = 'tests/test_public_release.py'
+
+
+def indexed(root: Path, files: dict[str, str]) -> Path:
+    """Stage the given files in a fresh repository, which is the index an export reads its sources off.
+
+    The export resolves everything through `git ls-files --stage`, so a case plants its defect by
+    what it stages rather than by what the checkout happens to hold; a file written and left
+    unstaged is the untracked case, and one staged and then changed on disk is the drifted one.
+    """
+    root.mkdir(parents=True, exist_ok=True)
+    subprocess.run(['git', 'init', '-q', '-b', 'main', str(root)], check=True)
+    for name, body in files.items():
+        path = root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(body)
+    if files:
+        subprocess.run(['git', 'add', '--', *files], cwd=root, check=True)
+    return root
 
 
 def test_frozen_lite_protocol_and_asset_identities():
@@ -120,29 +151,101 @@ def test_public_docs_reject_private_paths_and_dated_narratives():
 
 
 def test_export_uses_index_without_git_history_or_untracked_credentials(tmp_path):
-    repo = tmp_path / 'repo'
-    repo.mkdir()
-    subprocess.run(['git', 'init', '-q', str(repo)], check=True)
-    (repo / 'README.md').write_text('public\n')
+    repo = indexed(tmp_path / 'repo', {'README.md': 'public\n'})
     (repo / '.env').write_text('private local authentication\n')
-    subprocess.run(['git', 'add', 'README.md'], cwd=repo, check=True)
     output = tmp_path / 'release.tar.gz'
     assert export(output, root=repo) == 1
     with tarfile.open(output) as archive:
         assert archive.getnames() == ['rsibench-lite/README.md']
         assert archive.extractfile(archive.getmembers()[0]).read() == b'public\n'
-    subprocess.run(['git', 'add', '.env'], cwd=repo, check=True)
-    with pytest.raises(ValueError, match='Private/runtime path'):
-        export(root=repo)
+
+
+@pytest.mark.parametrize(
+    'tracked',
+    ('.env', 'jobs/run-1/result.json', '.env.staging'),
+    ids=('a local credential file', 'a run directory the harness writes',
+         'a per-environment credential file'),
+)
+def test_a_tracked_private_or_runtime_path_is_refused(tmp_path, tracked):
+    repo = indexed(tmp_path / 'repo', {'README.md': 'public\n', tracked: 'private\n'})
+    output = tmp_path / 'release.tar.gz'
+    with pytest.raises(ValueError, match=re.escape(f'Private/runtime path tracked: {tracked}')):
+        export(output, root=repo)
+    assert not output.exists()
+
+
+@pytest.mark.parametrize(
+    'replaced', (False, True),
+    ids=('the index records a symlink', 'a tracked file was replaced by a symlink'),
+)
+def test_a_tracked_symlink_is_refused(tmp_path, replaced):
+    repo = indexed(tmp_path / 'repo', {'README.md': 'public\n'})
+    link = repo / 'link.md'
+    if replaced:
+        # The index still records an ordinary file, so only the checkout says this is a symlink:
+        # exporting it would copy the target's bytes under a name the index does not describe.
+        link.write_text('public\n')
+        subprocess.run(['git', 'add', '--', 'link.md'], cwd=repo, check=True)
+        link.unlink()
+    link.symlink_to('README.md')
+    if not replaced:
+        subprocess.run(['git', 'add', '--', 'link.md'], cwd=repo, check=True)
+    assert dict(index_entries(repo))['link.md'] == (0o100644 if replaced else 0o120000)
+    output = tmp_path / 'release.tar.gz'
+    with pytest.raises(ValueError, match=re.escape('Source export refuses symlink: link.md')):
+        export(output, root=repo)
+    assert not output.exists()
+
+
+def test_a_tracked_path_that_is_not_an_ordinary_file_is_refused(tmp_path):
+    repo = indexed(tmp_path / 'repo', {'README.md': 'public\n', 'stream.txt': 'public\n'})
+    # A named pipe left where a tracked file was is still a path that exists, and reading it would
+    # block the scan with no output to show for it, so the export refuses it by shape instead.
+    (repo / 'stream.txt').unlink()
+    os.mkfifo(repo / 'stream.txt')
+    output = tmp_path / 'release.tar.gz'
+    with pytest.raises(ValueError, match=re.escape('Source export requires ordinary files: stream.txt')):
+        export(output, root=repo)
+    assert not output.exists()
+
+
+@pytest.mark.parametrize(
+    'staged', ({}, {'README.md': 'public\n'}),
+    ids=('an index with nothing staged', 'every staged file deleted from the checkout'),
+)
+def test_an_index_with_no_source_files_to_scan_is_refused(tmp_path, staged):
+    repo = indexed(tmp_path / 'repo', staged)
+    for name in staged:
+        (repo / name).unlink()
+    output = tmp_path / 'release.tar.gz'
+    with pytest.raises(ValueError, match=re.escape('No indexed source files')):
+        export(output, root=repo)
+    assert not output.exists()
+
+
+def test_a_credential_in_a_tracked_file_blocks_the_release(tmp_path):
+    secret = 'sk-' + '0123456789abcdefghijklmnopqrstuvwxyz'
+    repo = indexed(tmp_path / 'repo', {'README.md': 'public\n', 'settings.py': f'TOKEN = "{secret}"\n'})
+    output = tmp_path / 'release.tar.gz'
+    with pytest.raises(ValueError, match=re.escape(
+            'Release scan failed:\nsettings.py:1: credential token')) as raised:
+        export(output, root=repo)
+    assert secret not in str(raised.value), 'the refusal names the location, never the credential'
+    assert not output.exists()
+
+
+def test_an_existing_archive_is_never_overwritten(tmp_path):
+    repo = indexed(tmp_path / 'repo', {'README.md': 'public\n'})
+    output = tmp_path / 'release.tar.gz'
+    output.write_bytes(b'an earlier export\n')
+    with pytest.raises(FileExistsError, match=re.escape(
+            f'Source export refuses to overwrite an existing archive: {output}')):
+        export(output, root=repo)
+    assert output.read_bytes() == b'an earlier export\n', 'the earlier archive is left as it was'
 
 
 def test_export_archive_is_reproducible_from_the_index(tmp_path):
-    repo = tmp_path / 'repo'
-    repo.mkdir()
-    subprocess.run(['git', 'init', '-q', str(repo)], check=True)
-    (repo / 'README.md').write_text('public\n')
-    (repo / 'run.sh').write_text('echo public\n')
-    subprocess.run(['git', 'add', 'README.md', 'run.sh'], cwd=repo, check=True)
+    repo = indexed(tmp_path / 'repo', {'README.md': 'public\n', 'run.sh': 'echo public\n'})
     subprocess.run(['git', 'update-index', '--chmod=+x', 'run.sh'], cwd=repo, check=True)
     first, second = tmp_path / 'first.tar.gz', tmp_path / 'second.tar.gz'
     assert export(first, root=repo) == 2
@@ -161,27 +264,33 @@ def test_export_archive_is_reproducible_from_the_index(tmp_path):
             assert (member.mtime, member.uid, member.gid, member.uname, member.gname) == (0, 0, 0, '', '')
 
 
-def test_export_refuses_an_unmerged_index(tmp_path):
-    repo = tmp_path / 'repo'
-    repo.mkdir()
-    subprocess.run(['git', 'init', '-q', str(repo)], check=True)
-    (repo / 'README.md').write_text('public\n')
-    subprocess.run(['git', 'add', 'README.md'], cwd=repo, check=True)
+def test_an_index_entry_left_unmerged_is_refused(tmp_path):
+    repo = indexed(tmp_path / 'repo', {'README.md': 'public\n'})
     blob = subprocess.run(['git', 'hash-object', '-w', '--stdin'], cwd=repo, input=b'conflicted\n',
                           stdout=subprocess.PIPE, check=True).stdout.decode().strip()
     subprocess.run(['git', 'update-index', '--force-remove', 'README.md'], cwd=repo, check=True)
     subprocess.run(['git', 'update-index', '--index-info'], cwd=repo, check=True,
                    input=f'100644 {blob} 2\tREADME.md\n100644 {blob} 3\tREADME.md\n'.encode())
-    with pytest.raises(ValueError, match='refuses unmerged index entry: README.md'):
-        export(root=repo)
+    output = tmp_path / 'release.tar.gz'
+    with pytest.raises(ValueError, match=re.escape(
+            'Source export refuses unmerged index entry: README.md')):
+        export(output, root=repo)
+    assert not output.exists()
+
+
+def test_every_refusal_of_the_source_export_is_driven_by_a_named_case():
+    """A release cannot be recalled once it is downloaded, so each refusal the export spells must be
+    driven here by a case whose name states the defect it plants in the index it reads."""
+    found = driven(rejections(EXPORT), named_cases(SUITE))
+
+    assert found.read, f'{EXPORT} must build the refusals this suite drives'
+    assert [stem(built) for built in found.undriven()] == []
+    assert [stem(built) for built in found.positional()] == []
+    assert found.unspecific() == {}
 
 
 def test_report_pairs_the_scan_verdict_with_the_archive_it_wrote(tmp_path):
-    repo = tmp_path / 'repo'
-    repo.mkdir()
-    subprocess.run(['git', 'init', '-q', str(repo)], check=True)
-    (repo / 'README.md').write_text('public\n')
-    subprocess.run(['git', 'add', 'README.md'], cwd=repo, check=True)
+    repo = indexed(tmp_path / 'repo', {'README.md': 'public\n'})
     output = tmp_path / 'release.tar.gz'
     count = export(output, root=repo)
     verdict = 'PASS: scanned 1 source files; no detected release blockers'
