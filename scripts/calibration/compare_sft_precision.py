@@ -129,7 +129,7 @@ def compare(fp8_run: Path, bf16_run: Path) -> dict:
         workload.pop("fp8", None)
         workloads.append(workload)
     if identities[0] != identities[1] or workloads[0] != workloads[1]:
-        raise ValueError("Precision controls changed model initialization, optimizer, MTP or workload")
+        raise ValueError("Precision controls differ in model initialization, optimizer, MTP or workload")
     for key in ("dataset", "model_path", "serve_node_count", "serve_gpus_per_node"):
         if fp8["config"][key] != bf16["config"][key]:
             raise ValueError(f"Precision controls changed {key}")
@@ -161,16 +161,21 @@ def compare(fp8_run: Path, bf16_run: Path) -> dict:
             "evidence_sha256": {"fp8": fp8["evidence_sha256"], "bf16": bf16["evidence_sha256"]}}
 
 
-def main():
+def main(argv=None) -> int:
+    """Publish the comparison of one recorded pair and report whether it stayed within tolerance.
+
+    The status is returned rather than raised, so the decision this entry point makes - a comparison
+    that was published but failed its tolerances exits non-zero - is one a caller can drive and read.
+    """
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("fp8", type=Path)
     parser.add_argument("bf16", type=Path)
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     report = compare(args.fp8, args.bf16)
     (args.fp8 / "bf16-quality-comparison.json").write_text(json.dumps(report, indent=2) + "\n")
     print(json.dumps({key: value for key, value in report.items() if key not in {"steps", "evidence_sha256"}}, indent=2))
-    raise SystemExit(0 if report["all_observed_within_tolerance"] else 1)
+    return 0 if report["all_observed_within_tolerance"] else 1
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

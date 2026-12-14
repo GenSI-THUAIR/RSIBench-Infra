@@ -32,8 +32,11 @@ sft_driver = payload_module("sft_train_driver.py")
 from scripts.calibration import train_record_curve as recorder
 from test_sft_multimodal import SDK as MULTIMODAL_SDK
 from test_train_curve_driver import GRAD_NORMS, PATCH_SHA, Engine, Service, curve_config, frozen_for, write_asset
+from tests.guide_tables import driven, named_cases, rejections, stem
 
 ENDPOINT = "http://fixture:8000"
+RECORDER = "scripts/calibration/train_record_curve.py"
+SUITE = "tests/test_train_record_curve.py"
 # The recorder replays what it captures, so the SDK double needs both the chunked ModelInput the
 # renderer builds and the optimizer parameters the replay submits.
 SDK = SimpleNamespace(types=SimpleNamespace(**vars(MULTIMODAL_SDK.types),
@@ -311,3 +314,21 @@ def test_main_refuses_an_unusable_invocation_before_it_creates_anything(tmp_path
     assert error.value.code == 2
     assert message in capsys.readouterr().err
     assert not output.exists() and opened == []
+
+
+def test_every_refusal_of_the_recorder_is_driven_by_a_named_case():
+    """A refusal no case names cannot be cited, so a reworded or newly added one cannot ship undriven.
+
+    The recorder is run by hand against a clean endpoint, and what it refuses is evidence rather than
+    a run: a dataset whose bytes drifted and a window the schedule cannot fill both produce assets
+    that read as self-consistent afterwards, so the sentence each one leads with is what tells its
+    operator which of the two they are holding.
+
+    The reading covers what the recorder raises. The three unusable invocations it rejects at the
+    command line are argparse errors rather than raised messages - they are driven by the two cases
+    above that read them off stderr and assert the output directory was never created.
+    """
+    found = driven(rejections(RECORDER), named_cases(SUITE))
+    assert [stem(built) for built in found.undriven()] == []
+    assert [stem(built) for built in found.positional()] == []
+    assert found.unspecific() == {}
