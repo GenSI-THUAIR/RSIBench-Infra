@@ -143,10 +143,13 @@ nothing behind. A configuration that compiles writes two things:
 tree is only read and hashed, never written to.
 
 Compilation also loads the compiled `tests/verifier-config.json` through the verifier's own strict
-loader. A contract defect — a driver name the protocol does not expect, a readiness block with no
-acceptable status, a gate and performance pair whose critical configuration fingerprints differ, or
-a recipe still pending real-cluster calibration — is therefore reported here rather than hours into
-a cluster run.
+loader. A contract defect — a section the loader reads that the contract never declares or declares
+as something other than a JSON object, a driver name the protocol does not expect, a readiness block
+with no acceptable status, a gate and performance pair whose critical configuration fingerprints
+differ, or a recipe still pending real-cluster calibration — is therefore reported here rather than
+hours into a cluster run. The first of those names the section an author has to fix and every field
+it owes at once, so a block left out of a `verifier.scoring` recipe reads as that block rather than
+as whichever read of it the loader happened to reach first.
 
 ## 4. Launch the scored run
 

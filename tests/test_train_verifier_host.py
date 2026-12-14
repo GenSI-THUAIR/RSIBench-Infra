@@ -32,8 +32,8 @@ from tests.guide_tables import (
 from verify.training import train_verifier
 from verify.training.rl_gate import NON_SCOREABLE_STATUSES, GateStatus
 from verify.training.train_verifier import (
-    _build_rewards, _load_train_config, _select_protocol, build_profile_payload,
-    validate_rl_performance_manifest,
+    CONTRACT, CONTRACT_KEYS, EXPERIMENT_KEYS, PROFILE_NAMES, READINESS_KEYS, _build_rewards,
+    _load_train_config, _select_protocol, build_profile_payload, validate_rl_performance_manifest,
 )
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -568,6 +568,28 @@ UNUSABLE_RATE = (
 # no stem of its own: it leads with the contract path an author has to fix, which is what the case
 # below drives it by, one declared path at a time.
 A_POSITIVE_COUNT = " must be a positive integer"
+# What a contract the loader cannot read a section out of is refused by. Neither of these has a
+# stem of its own either: both lead with the path of the section an author has to fix, which is
+# what the cases below drive them by, one declared section at a time.
+AN_OMITTED_FIELD = " is missing the fields this verifier loads: "
+A_MIS_SHAPED_SECTION = " must be a JSON object, got "
+# How a contract that omits a block the loader reads used to end a trial, which is also what the
+# reading in the other direction below holds every requirement in front of.
+A_BARE_READ = (KeyError, AttributeError, IndexError)
+# Each section the loader descends into, by the path an author reads it off, against what it owes:
+# the fields of the document itself, of the readiness probe, the two profiles the branches are run
+# from, and the fields each of those profiles declares.
+REQUIRED_FIELD_SETS = (
+    ((), "CONTRACT_KEYS"),
+    (("readiness",), "READINESS_KEYS"),
+    (("experiments", "gate"), "EXPERIMENT_KEYS"),
+)
+REQUIRED_SECTIONS = (
+    ((), CONTRACT_KEYS),
+    (("readiness",), READINESS_KEYS),
+    (("experiments",), PROFILE_NAMES),
+    *((("experiments", name), EXPERIMENT_KEYS) for name in PROFILE_NAMES),
+)
 
 
 def test_scoring_refuses_unusable_measurements():
@@ -646,7 +668,8 @@ CONTRACT_DEFECTS = (
 
 # Every sentence a case of this file drives a verdict by, read back against the module below.
 DRIVEN_HERE = tuple(match for _, _, match in CONTRACT_DEFECTS) + (
-    A_POSITIVE_COUNT, UNUSABLE_BASELINE, UNUSABLE_TIMING, UNUSABLE_COUNT, UNUSABLE_RATE,
+    A_POSITIVE_COUNT, AN_OMITTED_FIELD, A_MIS_SHAPED_SECTION, UNUSABLE_BASELINE, UNUSABLE_TIMING,
+    UNUSABLE_COUNT, UNUSABLE_RATE,
 )
 
 
@@ -721,6 +744,135 @@ def test_every_count_a_branch_is_sized_by_names_the_contract_path_to_fix(tmp_pat
         assert key in block, f"{path} names no field of the compiled contract"
         block[key] = bad
         with pytest.raises(ValueError, match=f"^{re.escape(path)}{A_POSITIVE_COUNT}$"):
+            _load_train_config(write_tests_dir(tmp_path, scoring))
+
+
+def section_path(parts: tuple[str, ...]) -> str:
+    """Return the path an author reads one section of the compiled contract off."""
+    return ".".join((CONTRACT, *parts))
+
+
+def without(scoring, parts: tuple[str, ...], field: str):
+    """Return a contract with one field dropped, as one that never declared it reads."""
+    block = scoring
+    for part in parts:
+        block = block[part]
+    block.pop(field)
+    return scoring
+
+
+@pytest.mark.parametrize(
+    "parts,field",
+    [(parts, field) for parts, fields in REQUIRED_SECTIONS for field in fields],
+    ids=[f"{'.'.join(parts) or 'contract'}:{field}"
+         for parts, fields in REQUIRED_SECTIONS for field in fields],
+)
+def test_a_contract_that_never_declares_a_field_is_refused_by_the_section_that_owes_it(
+    tmp_path, parts, field
+):
+    """A block the loader reads and the contract never declares is named by section, not by key.
+
+    Read as a bare key error instead - which is how every one of these arrived before the sections
+    were read for shape - an author holds a trial that ended inside the verifier quoting one key
+    name, and these names repeat across the document: `driver_timeout_sec` is declared beside the
+    readiness probe and again in each branch profile, and a contract that drops the `gate` profile
+    spells its key exactly like one that drops the top-level `gate` block.
+    """
+    scoring = without(scoring_config(), parts, field)
+    expected = f"{section_path(parts)}{AN_OMITTED_FIELD}['{field}']"
+    with pytest.raises(ValueError, match=f"^{re.escape(expected)}$"):
+        _load_train_config(write_tests_dir(tmp_path, scoring))
+
+
+def test_every_field_one_section_owes_is_named_at_once(tmp_path):
+    """One refusal per section, listing all of it, because nothing is held between these reads.
+
+    An author meeting this has the compiled contract in front of them and no run to inspect, so a
+    contract owing a section two fields is worth one reading of that section rather than two loads.
+    """
+    scoring = without(without(scoring_config(), (), "python"), (), "workload")
+    expected = f"{CONTRACT}{AN_OMITTED_FIELD}['python', 'workload']"
+    with pytest.raises(ValueError, match=f"^{re.escape(expected)}$"):
+        _load_train_config(write_tests_dir(tmp_path, scoring))
+
+
+@pytest.mark.parametrize(
+    "parts", [("readiness",), ("experiments",), ("experiments", "gate")],
+    ids=["readiness", "experiments", "gate-profile"],
+)
+def test_a_section_that_is_not_an_object_is_refused_by_the_section_it_names(tmp_path, parts):
+    """A section declared as something other than a block is refused before it is indexed.
+
+    Indexing one reaches an author as a message about Python list indices, or as a missing `get`
+    on a list, which names no part of the contract at all - and the baseline check this loader
+    calls descends into the performance profile, so the shape of a section has to be settled
+    before anything reads a value out of it.
+    """
+    scoring = scoring_config()
+    block = scoring
+    for part in parts[:-1]:
+        block = block[part]
+    block[parts[-1]] = []
+    expected = f"{section_path(parts)}{A_MIS_SHAPED_SECTION}list"
+    with pytest.raises(TypeError, match=f"^{re.escape(expected)}$"):
+        _load_train_config(write_tests_dir(tmp_path, scoring))
+
+
+@pytest.mark.parametrize("task", [TASK, RL_TASK], ids=["sft", "rl"])
+def test_no_omission_from_a_published_contract_reaches_an_author_as_a_bare_read(tmp_path, task):
+    """Read over the whole document: no field either published contract declares may be dropped
+    into a bare read of it.
+
+    The cases above hold the sections the loader requires today; this holds the sections themselves,
+    which is what a contract gaining a block has to pass. A field the loader reads but no required
+    set names is invisible to those cases - it is still declared by both published contracts, so
+    every one of them loads - and reaches an author only as the key error it ends a trial with.
+    Dropping an optional field loads cleanly or is refused under its own name; either answers this.
+    """
+    published = scoring_config(task)
+    sections = {(): published, ("readiness",): published["readiness"],
+                ("experiments",): published["experiments"],
+                **{("experiments", name): profile
+                   for name, profile in published["experiments"].items()}}
+    bare = {}
+    for parts, block in sections.items():
+        for field in sorted(block):
+            try:
+                scoring = without(scoring_config(task), parts, field)
+                _load_train_config(write_tests_dir(tmp_path, scoring, task))
+            except (ValueError, TypeError):
+                continue
+            except A_BARE_READ as exc:
+                bare[f"{section_path(parts)}.{field}"] = f"{type(exc).__name__}: {exc}"
+    assert bare == {}, (
+        f"{VERIFIER} ends a trial with a bare read for a contract that omits: {bare}; require the "
+        f"field of the section that owes it, so the refusal names the block an author has to fix"
+    )
+
+
+@pytest.mark.parametrize(
+    "parts,required", REQUIRED_FIELD_SETS,
+    ids=[".".join(parts) or "contract" for parts, _ in REQUIRED_FIELD_SETS],
+)
+def test_every_field_a_section_is_required_to_declare_is_one_a_read_really_needs(
+    tmp_path, monkeypatch, parts, required
+):
+    """Read in the other direction: each required field stands in front of a read that needs it.
+
+    A field a set has outlived would be asked of every future contract for nothing, and no reading
+    of the module could report it - the refusal fires before the read that would have proved it. So
+    each requirement is lifted in turn and the contract that omits that field is loaded anyway: it
+    has to end in the bare read the requirement stands in front of. The profile names are left out
+    because the loop over the branches drives them itself, pairing each with the driver its route
+    runs under `strict=True`.
+    """
+    declared = tuple(getattr(train_verifier, required))
+    for field in declared:
+        monkeypatch.setattr(
+            train_verifier, required, tuple(name for name in declared if name != field)
+        )
+        scoring = without(scoring_config(), parts, field)
+        with pytest.raises(A_BARE_READ):
             _load_train_config(write_tests_dir(tmp_path, scoring))
 
 

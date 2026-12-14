@@ -226,6 +226,48 @@ def parse_network_preflight(
     )
 
 
+# The document every section this loader reads is named by: the `verifier.scoring` block a task
+# declares in its task.yaml, which the compiler emits into tests/verifier-config.json verbatim and
+# which is therefore the file an author edits to fix any of the refusals below. The performance
+# baseline check this loader calls already refuses under the same name.
+CONTRACT = "verifier.scoring"
+# What this loader, and the curve protocol it hands the whole contract to, read off that document
+# with no default. Nothing between an author and a held cluster reads these names first - the
+# compiler emits the block verbatim - so a contract that omits one is a defect this loader is the
+# only reader of, and reporting it as a bare key error names neither the document nor the block.
+CONTRACT_KEYS = (
+    "base_model_name", "dataset", "driver_timeout_sec", "engine_repo", "experiments", "gate",
+    "gate_policy", "model_config_sha256", "model_path", "python", "readiness", "service_label",
+    "workload",
+)
+# The readiness probe and the two branch profiles, whose names repeat across the document: a
+# timeout is declared once for the probe and once more in each profile, and a contract that drops
+# the `gate` profile reads exactly like one that drops the top-level `gate` block.
+READINESS_KEYS = ("path", "accept_statuses", "timeout_sec")
+PROFILE_NAMES = ("gate", "performance")
+EXPERIMENT_KEYS = ("driver", "nodes", "gpus_per_node", "readiness_timeout_sec",
+                   "driver_timeout_sec", "environment_request_env")
+
+
+def _declared(block: object, fields: Sequence[str], where: str) -> Mapping[str, object]:
+    """Return one section of a compiled training contract once it declares what the loader reads.
+
+    Every field absent from the section is named at once, rather than one refusal per read, since
+    an author holding this has the compiled contract in front of them and nothing else: no cluster
+    was held, no branch ran, and the loader is the only reader that got this far.
+
+    A section that is not an object at all is refused here too. Indexing one reaches an author as a
+    message about Python list indices, which says nothing about which section of their contract is
+    shaped wrong.
+    """
+    if not isinstance(block, Mapping):
+        raise TypeError(f"{where} must be a JSON object, got {type(block).__name__}")
+    absent = [field for field in fields if field not in block]
+    if absent:
+        raise ValueError(f"{where} is missing the fields this verifier loads: {absent}")
+    return block
+
+
 def _select_protocol(training_kind: str, raw: Mapping[str, object]):
     protocol, curve_driver, perf_driver = KIND_CONTRACTS[training_kind]
     if training_kind == "rl":
@@ -243,6 +285,13 @@ def _load_train_config(tests_dir: Path, *, for_calibration: bool = False) -> Tra
     training_kind = str(raw.get("training_kind", "rl"))
     if training_kind not in KIND_CONTRACTS:
         raise ValueError(f"training_kind must be one of {sorted(KIND_CONTRACTS)}, got {training_kind!r}")
+    # Read the document, and the two sections it descends into, for shape before any of them is
+    # read for a value: a contract that never declares a block is then refused by the block it
+    # owes rather than by whichever read of it happened to come first. The baseline check below is
+    # one of those reads - it walks into the performance profile to find an overridden workload.
+    _declared(raw, CONTRACT_KEYS, CONTRACT)
+    readiness = _declared(raw["readiness"], READINESS_KEYS, f"{CONTRACT}.readiness")
+    profiles = _declared(raw["experiments"], PROFILE_NAMES, f"{CONTRACT}.experiments")
     if raw.get("evaluation_baseline") is not None:
         from verify.delivery.evaluation_baseline import validate_hashes
 
@@ -258,7 +307,6 @@ def _load_train_config(tests_dir: Path, *, for_calibration: bool = False) -> Tra
         raise TypeError("ray_isolation must be a bool")
     if type(raw.get("parallel_experiments", True)) is not bool:
         raise TypeError("parallel_experiments must be a bool")
-    readiness = raw["readiness"]
     statuses = readiness["accept_statuses"]
     if (
         not isinstance(statuses, list)
@@ -267,8 +315,10 @@ def _load_train_config(tests_dir: Path, *, for_calibration: bool = False) -> Tra
     ):
         raise ValueError("readiness.accept_statuses must be a non-empty list of HTTP status codes")
     experiments: dict[str, ExperimentConfig] = {}
-    for name, expected_driver in (("gate", expected_gate_driver), ("performance", expected_perf_driver)):
-        value = raw["experiments"][name]
+    for name, expected_driver in zip(
+        PROFILE_NAMES, (expected_gate_driver, expected_perf_driver), strict=True
+    ):
+        value = _declared(profiles[name], EXPERIMENT_KEYS, f"{CONTRACT}.experiments.{name}")
         if value["driver"] != expected_driver:
             raise ValueError(f"{name} driver must be {expected_driver}, got {value['driver']!r}")
         overrides = value.get("overrides", {})
