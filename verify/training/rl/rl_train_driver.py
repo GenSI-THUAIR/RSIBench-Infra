@@ -70,6 +70,15 @@ import rl_rewards
 from rl_performance_contract import length_observations
 from rl_objective import group_advantages as _group_advantages, validate_ppo_workload, validate_ppo_kl_workload
 
+# The top-level names of a contract this driver reads on either route: the three blocks it reads
+# key by key, and the two model names it creates the training client with. Shared by the contract
+# check the performance route runs and the one the constructor runs, so the two cannot name
+# different sets; the fields *inside* a block stay with the check that knows the route, because a
+# curve gate legally declares a different set of them than a legacy one does.
+CONTRACT_KEYS = ("base_model_name", "model_path", "dataset", "workload", "gate")
+# What a refusal reached from the constructor names, since only the performance route arrives with
+# a file path to quote: both routes are handed the compiled contract of the run under this name.
+CONTRACT = "verifier config"
 WORKLOAD_KEYS = (
     "reward",
     "group_size",
@@ -277,12 +286,14 @@ def complete(block: Any, fields: Sequence[str], where: str) -> Mapping[str, Any]
 def declared(block: Any, field: str, where: str) -> Any:
     """Return one field of a compiled contract block, naming the block that leaves it out.
 
-    The blocks read through here are the ones a contract may legally omit a field of: a reward names
-    its kind, and a workload that switches batch balancing on owes the order and the parallel width
-    it is balanced across. Read where they are used, a bare key error names the field and nothing
-    else, while the operator is holding a compiled contract in which the same field name appears
-    under more than one block - and the curve route reaches this driver with a config `load_config`
-    never saw, so being the required field of a block is not by itself a promise it is there.
+    The blocks read through here are the ones a route can reach with a field left out: a workload
+    names the reward it is scored by, that reward names its kind, and a workload that switches batch
+    balancing on owes the order and the parallel width it is balanced across, while a set of fields
+    a whole route owes is read back by `complete` instead. Read where they are used, a bare key
+    error names the field and nothing else, while the operator is holding a compiled contract in
+    which the same field name appears under more than one block - and the curve route reaches this
+    driver with a config `load_config` never saw, so being the required field of a block is not by
+    itself a promise it is there.
     """
     if field not in json_object(block, where):
         raise ValueError(f"{where} declares no {field}: {sorted(map(str, block))}")
@@ -292,9 +303,7 @@ def declared(block: Any, field: str, where: str) -> Any:
 def load_config(config_path: Path) -> dict[str, Any]:
     """Load task config and validate every required field, failing loudly on omissions."""
     config = json.loads(config_path.read_text())
-    complete(
-        config, ("base_model_name", "model_path", "dataset", "workload", "gate"), str(config_path)
-    )
+    complete(config, CONTRACT_KEYS, str(config_path))
     complete(config["workload"], WORKLOAD_KEYS, f"{config_path} workload")
     gate_keys = GATE_KEYS
     if config.get("gate_policy", {}).get("version") in CURVE_PROTOCOLS or config.get("diagnostic_only") is True:
@@ -419,25 +428,35 @@ class RLDriver:
         *,
         service_client: Any | None = None,
     ):
+        # Repeated here rather than left to `load_config`, because only the performance route runs
+        # that check: the curve route reads the contract file itself and builds a driver from it,
+        # so being a name every contract must declare is not by itself a promise it is there.
+        # Only the top-level names are read back - the fields of a block belong to the route that
+        # knows which set that block owes.
+        complete(config, CONTRACT_KEYS, CONTRACT)
         self.config = config
         self.output_dir = output_dir
         self.durable_output_dir = durable_output_dir
-        self.workload = config["workload"]
-        self.gate_config = config["gate"]
-        self.reward_kind = str(declared(self.workload["reward"], "kind", "workload.reward"))
-        self.reward_scorer = rl_rewards.load_scorer(self.workload["reward"])
+        self.workload = json_object(config["workload"], f"{CONTRACT} workload")
+        self.gate_config = json_object(config["gate"], f"{CONTRACT} gate")
+        dataset = json_object(config["dataset"], f"{CONTRACT} dataset")
+        reward = declared(self.workload, "reward", f"{CONTRACT} workload")
+        self.reward_kind = str(declared(reward, "kind", f"{CONTRACT} workload.reward"))
+        self.reward_scorer = rl_rewards.load_scorer(reward)
         self.batch_order = None
         if self.workload.get("balance_batch"):
             from trusted_source import load_function
-            self.batch_order = load_function(declared(self.workload, "batch_order", "workload"))
+            self.batch_order = load_function(
+                declared(self.workload, "batch_order", f"{CONTRACT} workload")
+            )
             # Read here as well as at the reorder itself: the reorder runs once a step has sampled
             # and scored its rollouts, so a workload that balances without declaring the width it
             # balances across would otherwise end a scored run after paying for the rollouts.
-            declared(self.workload, "data_parallel_size", "workload")
+            declared(self.workload, "data_parallel_size", f"{CONTRACT} workload")
         self.image_transform = None
-        if config["dataset"].get("image_transform") is not None:
+        if dataset.get("image_transform") is not None:
             from trusted_source import load_function
-            self.image_transform = load_function(config["dataset"]["image_transform"])
+            self.image_transform = load_function(dataset["image_transform"])
         self.group_size = int(self.workload["group_size"])
         self.groups_per_batch = int(self.workload["groups_per_batch"])
         self.max_prompt_tokens = int(self.workload["max_prompt_tokens"])
@@ -815,7 +834,9 @@ class RLDriver:
         if self.batch_order is None:
             return list(range(len(datums)))
         lengths = [len(d.loss_fn_inputs["target_tokens"].data) + 1 for d in datums]
-        data_parallel_size = int(declared(self.workload, "data_parallel_size", "workload"))
+        data_parallel_size = int(
+            declared(self.workload, "data_parallel_size", f"{CONTRACT} workload")
+        )
         indices = self.batch_order(lengths, data_parallel_size, int(self.workload["minibatch_size"]))
         if any(type(i) is not int for i in indices) or sorted(indices) != list(range(len(datums))):
             raise ValueError("batch balancing must retain every datum exactly once")

@@ -7,8 +7,10 @@ Why this exists: `verify/training/rl/rl_train_driver.py` is entered by two route
 them passes the contract through `load_config` first - the curve route reads the file itself and
 hands it straight to the driver. Everything either route rejects about that contract is rejected
 here, during construction, while the operator still has nothing but the compiled contract to read:
-the blocks it left out, the reward kind it named, the rollout arithmetic, the dataset the digests
-pin, and the two fields a workload owes once it switches batch balancing on. Each refusal is driven
+the blocks it left out or wrote as something other than an object - read back by the constructor as
+well, because the route that skips the check reaches every one of them - the reward kind it named,
+the rollout arithmetic, the dataset the digests pin, and the two fields a workload owes once it
+switches batch balancing on. Each refusal is driven
 by a case named for the contract defect it plants and read back against the refusals those two entry
 points reach, so a reworded or newly added one cannot ship undriven.
 
@@ -160,6 +162,91 @@ def test_a_gate_missing_a_required_field_names_the_gate_and_the_field(tmp_path):
 
     with pytest.raises(ValueError, match=re.escape(f"{path} gate is missing fields ['tolerances']")):
         driver_module.load_config(path)
+
+
+def test_a_contract_missing_a_top_level_block_is_named_on_the_route_that_skips_the_check(tmp_path):
+    """The curve route hands the constructor the contract file it read itself, so the constructor
+    reads the same top-level names back. Without that, a contract short of one of them reaches the
+    read that needs it as a bare key error - naming the key and nothing about the contract it is
+    missing from - and the two model names are not read until after the prompt file has been."""
+    config = contract(tmp_path)
+    del config["gate"]
+
+    with pytest.raises(ValueError, match=re.escape("verifier config is missing fields ['gate']")):
+        driver_module.RLDriver(ENDPOINT, config, tmp_path / "out")
+
+
+def test_every_top_level_name_either_route_checks_is_refused_by_the_constructor_too(tmp_path):
+    """One tuple, read by both checks, so neither route can gain or drop a name in silence: the
+    three blocks read key by key below, and the two model names the training client is created
+    from. The fields *inside* a block stay with `load_config`, which knows the route."""
+    assert driver_module.CONTRACT_KEYS == (
+        "base_model_name", "model_path", "dataset", "workload", "gate")
+
+    for name in driver_module.CONTRACT_KEYS:
+        config = contract(tmp_path)
+        del config[name]
+        with pytest.raises(ValueError, match=re.escape(
+                f"verifier config is missing fields ['{name}']")):
+            driver_module.RLDriver(ENDPOINT, config, tmp_path / "out")
+
+
+def test_a_workload_the_constructor_cannot_read_key_by_key_is_named_rather_than_subscripted(tmp_path):
+    config = contract(tmp_path)
+    config["workload"] = ["grpo"]
+
+    with pytest.raises(TypeError, match=re.escape(
+            "verifier config workload must be a JSON object, not a list")):
+        driver_module.RLDriver(ENDPOINT, config, tmp_path / "out")
+
+
+def test_a_gate_that_is_not_an_object_is_named_before_the_prompt_window_is_sized_from_it(tmp_path):
+    """The gate is read for the replay steps and batch size the prompt window must also cover, so a
+    list in its place would otherwise be a `TypeError` about list indices raised from the sizing."""
+    config = contract(tmp_path)
+    config["gate"] = ["frozen.json"]
+
+    with pytest.raises(TypeError, match=re.escape(
+            "verifier config gate must be a JSON object, not a list")):
+        driver_module.RLDriver(ENDPOINT, config, tmp_path / "out")
+
+
+def test_a_dataset_written_as_the_prompt_path_itself_is_named_as_the_block(tmp_path):
+    """A contract that writes the prompt file where the dataset block belongs is named as a block,
+    because what the constructor asks that block for first is an optional image transform, and a
+    string has no `get` at all."""
+    config = contract(tmp_path)
+    config["dataset"] = str(tmp_path / "prompts.jsonl")
+
+    with pytest.raises(TypeError, match=re.escape(
+            "verifier config dataset must be a JSON object, not a str")):
+        driver_module.RLDriver(ENDPOINT, config, tmp_path / "out")
+
+
+def test_a_workload_that_declares_no_reward_names_the_workload_and_what_it_did_declare(tmp_path):
+    """The performance route reads this as one of the fields a workload owes whole. The curve route
+    reaches the constructor with whatever the file held, and the reward block is read there before
+    anything is sampled, so the workload that left it out is named instead of the key."""
+    config = contract(tmp_path)
+    del config["workload"]["reward"]
+
+    with pytest.raises(ValueError, match=re.escape(
+            "verifier config workload declares no reward: [")):
+        driver_module.RLDriver(ENDPOINT, config, tmp_path / "out")
+
+
+def test_a_curve_gate_passes_the_constructor_check_and_reaches_the_reads_below_it(tmp_path):
+    """What the constructor reads back is the top-level names and nothing inside them: the fields a
+    gate owes differ by route - a curve gate declares three where the legacy one declares eight - so
+    a contract in the shipping curve shape is refused for the defect it was planted with instead."""
+    replay = {key: GATE[key] for key in ("frozen_trajectories", "replay_steps", "replay_batch_size")}
+    config = contract(tmp_path, gate_policy={"version": "rl-curve/5"},
+                      workload={"balance_batch": True, "batch_order": asset(tmp_path)})
+    config["gate"] = replay
+
+    with pytest.raises(ValueError, match=re.escape(
+            "verifier config workload declares no data_parallel_size")):
+        driver_module.RLDriver(ENDPOINT, config, tmp_path / "out")
 
 
 def test_a_curve_protocol_gate_owes_only_the_three_fields_its_replay_reads(tmp_path):
