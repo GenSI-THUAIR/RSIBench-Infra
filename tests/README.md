@@ -321,8 +321,8 @@ import below except PyAV.
   reaches it. The offline repository health check appends its findings to a list: there is no
   statement for a case to name, no row filed at a status, and each sentence is assembled out of a
   path, a line, and a fragment of the defect — pieces no case is held to one by one. The unit there
-  is the group an operator runs by name, so `tests/guide_tables.py:groups()` reads the eleven
-  entries `check_repo_health.CHECKS` registers, `reports()` reads what each case of
+  is the group an operator runs by name, so `tests/guide_tables.py:groups()` reads the entries
+  `check_repo_health.CHECKS` registers, `reports()` reads what each case of
   `tests/test_repo_health.py` asserts the report of one of them carries — a report compared against
   a non-empty list, a length the comparison requires to be at least one, a sentence among the
   problems, a row read back by index, or a fragment matched over the report — and `exercised()`
@@ -344,7 +344,14 @@ import below except PyAV.
   counting it among the findings, so `rejections()` and `driven()` hold those refusals to a case
   named for the tree it plants, the same way they hold the refusals of the hand-run export. Nothing
   there is exempted for being an input error: the reading by group would leave a refusal added beside
-  them driven by nothing, since a readable checkout never reaches one.
+  them driven by nothing, since a readable checkout never reaches one. The pages that summarise what
+  that tool covers are held to the same table: `tests/test_repo_health.py:summarised_groups()` reads
+  the bare backticked words of one block — the paragraph of [CONTRIBUTING.md](../CONTRIBUTING.md)
+  and the row of [scripts/README.md](../scripts/README.md) — and each has to name every registered
+  group once, in the order a run reports them, so registering a group is not finished until a
+  contributor reading either page can see it. The sentence of [README.md](../README.md), the item
+  of the pull request template, and the opening line of the development guide abbreviate on
+  purpose and are left unread.
 - What a failure row writes beside its quote is held too, because the piece it quotes goes on
   matching whatever the rest of the message becomes. A row usually spells the whole message out in
   its fix, with a placeholder where the message interpolates a value, and that spelling is the form

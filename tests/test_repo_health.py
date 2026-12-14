@@ -1969,6 +1969,89 @@ def test_the_help_text_names_every_health_check_group():
     assert re.findall(r"^  (\w+) ", groups, re.MULTILINE) == list(CHECKS)
 
 
+# A page that summarises the audit for a reader deciding whether to run it, and names the groups
+# `--only` takes: the paragraph of the contributor checklist, and the row of the script index. Each
+# opens with a line nothing else in its document writes, and holds one block - a paragraph of prose,
+# or a single row of a table.
+SUMMARIES = (("CONTRIBUTING.md", "The health check is the fastest way", False),
+             ("scripts/README.md", f"| `{TOOL}` |", True))
+# A group name as a summary writes one: a bare lowercase word inside backticks. A summary needing to
+# quote some other bare word spells it the way the group reading it does - with the module that
+# binds it, or the path it sits at - because inside these blocks a bare word answers for a group.
+SUMMARISED_GROUP = re.compile(r"[a-z]+")
+
+
+def summary_block(text: str, opens: str, row: bool) -> str:
+    """Return the one block of `text` that `opens` starts: a row of a table, or a prose paragraph."""
+    lines = text.splitlines()
+    starts = [number for number, line in enumerate(lines) if line.startswith(opens)]
+    if len(starts) != 1:
+        raise ValueError(f"{len(starts)} lines open the summary {opens!r}; exactly one must")
+    if row:
+        return lines[starts[0]]
+    end = starts[0]
+    while end < len(lines) and lines[end].strip():
+        end += 1
+    return "\n".join(lines[starts[0]:end])
+
+
+def summarised_groups(block: str) -> list[str]:
+    """Return the group names a summary block writes, in the order it writes them."""
+    return [match.group(1) for match in BACKTICKED.finditer(block)
+            if SUMMARISED_GROUP.fullmatch(match.group(1))]
+
+
+@pytest.mark.parametrize("document,opens,row", SUMMARIES, ids=[name for name, _, _ in SUMMARIES])
+def test_every_summary_of_the_audit_names_every_group_it_runs(document, opens, row):
+    """Registering a group means editing five places: CHECKS, the help text, and the group table of
+    the development guide, each pinned by a case above, and these two summaries, kept by hand until
+    now - so a group added to the table reached a contributor through three of the five.
+
+    A summary is not asked to explain a group, only to name it, which leaves the prose beside the
+    name free and still reports the three ways such a sentence goes wrong: a group left out, a group
+    the tool stopped running, and an order a run does not report them in. The sentence of README.md,
+    the item of the pull request template, and the opening line of the development guide abbreviate
+    on purpose - they name a few of the covers and link to the group table for the rest - so they
+    are left unread rather than reported for a shortness that is the point of them.
+    """
+    block = summary_block(Repo.from_git(ROOT).read_text(document), opens, row)
+    assert summarised_groups(block) == list(CHECKS)
+
+
+def test_a_summary_names_a_group_by_a_bare_word_and_nothing_else_it_quotes():
+    block = ("Offline audit, one group per `--only`: documentation `links`, the `modules` a page "
+             "names, `verifier.timeout_sec`, `rl_gate.NON_SCOREABLE_STATUSES`, `run_eval.py`, and "
+             "`scripts/release/check_repo_health.py` itself")
+    assert summarised_groups(block) == ["links", "modules"]
+
+
+def test_a_summary_that_stops_naming_a_group_no_longer_answers_for_the_registry():
+    kept = [name for name in CHECKS if name != "canary"]
+    block = ", ".join(f"`{name}`" for name in kept)
+    assert summarised_groups(block) == kept != list(CHECKS)
+
+
+def test_a_prose_summary_is_the_paragraph_its_opening_line_starts():
+    text = "Before.\n\nThe audit covers `links`\nand `paths`.\n\nAnd `tasks` elsewhere.\n"
+    assert summarised_groups(summary_block(text, "The audit covers", False)) == ["links", "paths"]
+
+
+def test_a_tabulated_summary_is_the_one_row_its_opening_cell_starts():
+    text = "| Script | Purpose |\n| --- | --- |\n| `a.py` | Audits `links` |\n| `b.py` | And `tasks` |\n"
+    assert summarised_groups(summary_block(text, "| `a.py` |", True)) == ["links"]
+
+
+def test_summary_block_refuses_an_opening_line_no_document_writes():
+    with pytest.raises(ValueError, match=re.escape("0 lines open the summary 'The audit covers'")):
+        summary_block("Nothing opens it.\n", "The audit covers", False)
+
+
+def test_summary_block_refuses_an_opening_line_written_twice():
+    text = "The audit covers `links`.\n\nThe audit covers `tasks`.\n"
+    with pytest.raises(ValueError, match=re.escape("2 lines open the summary 'The audit covers'")):
+        summary_block(text, "The audit covers", False)
+
+
 def test_command_line_reports_a_clean_repository(capsys):
     assert main([]) == 0
     captured = capsys.readouterr().out

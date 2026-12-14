@@ -37,16 +37,18 @@ stay untracked, so the first command is what a fresh clone needs before anything
 [tests/README.md](tests/README.md) maps the suite to its areas and explains how to run one module or
 one topic, which fixtures are committed, and which cases skip when an optional dependency is absent.
 
-The health check is the fastest way to catch documentation and contract rot: it resolves every
-relative documentation link, anchor, and quoted repository path, holds every module a page names by
-file name alone to a module this checkout still carries, holds every versioned record or
-protocol name documentation quotes to the module that declares it, every contract field path it
-quotes to the module that still reads it, and every module constant it quotes to the module that
-still binds it, holds every function and method this repository's own modules define to a reference
-the checkout still makes, holds the checks a workflow runs to the checklist above and back, and
-re-reads each task contract for pinned digests, public mount prefixes, a positive baseline
-denominator, and an intact contamination canary. See
-[docs/development.md](docs/development.md#repository-health-check) for the check groups.
+The health check is the fastest way to catch documentation and contract rot, and `--only <group>`
+runs one of its groups at a time: `links` and `paths` resolve every relative documentation link,
+anchor, and quoted repository path; `modules`, `records`, `fields`, and `constants` hold every
+module a page names by file name alone, every versioned record or protocol name, every contract
+field path, and every module constant to the module that still carries, declares, reads, or binds
+it; `callables` holds every function and method this repository's own modules define to a reference
+the checkout still makes; `tasks` re-reads each task contract for pinned digests, public mount
+prefixes, and a positive baseline denominator; `configs` resolves every Harbor run configuration;
+`workflows` holds the checks a workflow runs to the checklist above and back; `canary` keeps the
+contamination marker in the documents and in every compiled instruction; and `language` holds every
+tracked file to the English-only rule below. See
+[docs/development.md](docs/development.md#repository-health-check) for what each group reads.
 
 ## Task Contract Rules
 

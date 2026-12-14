@@ -53,7 +53,7 @@ See [Audit results](../docs/sol-audit.md) for the submission review procedure an
 | Script | Purpose |
 | --- | --- |
 | `scripts/release/export_source.py` | Scans tracked files for credentials, private paths, and symlinks, and optionally exports a byte-reproducible source archive and prints its size and SHA-256 |
-| `scripts/release/check_repo_health.py` | Offline audit of documentation links, quoted repository paths, the modules a page names by file name, record names, contract fields and module constants, the callables its own modules still name, task contracts, run configurations, the checks the CI workflow and the contributor checklist share, and the contamination canary |
+| `scripts/release/check_repo_health.py` | Offline audit, one group per `--only`: documentation `links` and quoted repository `paths`, the `modules` a page names by file name, the `records`, `fields`, and `constants` it quotes, the `callables` its own modules still name, the public `tasks` contracts, the Harbor run `configs`, the `workflows` the CI gate and the contributor checklist share, the contamination `canary`, and the English-only `language` rule |
 | `scripts/release/build_standalone_bundle.py` | Assembles the verifier `/tests` layout of one task so it can be scored outside Modal |
 | `scripts/release/build_harbor_dataset.py` | Builds the self-contained Harbor Hub dataset directory for the Lite task set ([release guide](../datasets/rsibench-open-lite/README.md)) |
 
