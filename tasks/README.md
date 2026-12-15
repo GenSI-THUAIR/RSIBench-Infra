@@ -44,6 +44,27 @@ and `prepare/` exist only where a task needs them.
 - Model precision, workload identity, correctness thresholds, and the contamination canary are
   preserved across changes. A reduced workload is a wiring check, never a score.
 
+## Recorded, not read
+
+A contract also carries pointers that nothing reads. They belong to the record an author and a
+reviewer read, not to the run, so editing one changes what the contract says about an engine rather
+than which engine is served.
+
+environment.cookbook_url is the upstream cookbook or recipe the clean launch follows, kept so that
+whoever reviews `environment/launch.sh` can compare it against the source it came from.
+environment.image_name is the readable tag of the image a run is served from, kept beside the
+`platforms.modal.image` digest the run actually pulls; the tag names the same public registry as
+that digest, which is what keeps the two from describing artifacts from different places. Neither
+field reaches a module of this repository or the instruction template, so neither is a knob: change
+the digest to change the image.
+
+[`tests/test_contract_section_reads.py`](../tests/test_contract_section_reads.py) holds both
+directions of that claim over every published contract — a field declared outside the scoring block
+and read by nothing is reported, and a recorded pointer some module has started reading stops being
+a recorded one. The fields the scoring block itself records are in
+[the evaluation guide](../docs/evaluation.md#recorded-not-scored) and
+[the training guide](../docs/training.md).
+
 ## Changing or adding a task
 
 ```bash
