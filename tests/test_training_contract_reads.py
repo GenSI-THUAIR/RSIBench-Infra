@@ -87,12 +87,21 @@ def declared(block: dict, prefix: str = ""):
 
     A path is spelled relative to the section it is walked from, which is how a guide quotes one:
     `gate_policy.retry_on_inconclusive`, not the whole route to it through `verifier.scoring`.
+
+    The rows of a list of objects are walked under the path of the list itself, so a field declared
+    once per row is reached as the key a module reads it by. A training contract carries no such
+    list, which the case below holds it to; an inference contract carries one, and the walk in
+    `test_inference_contract_reads.py` reaches those fields through this same descent.
     """
     for key, value in block.items():
         path = f"{prefix}{key}"
         yield path, value
         if isinstance(value, dict) and value:
             yield from declared(value, f"{path}.")
+        elif isinstance(value, list):
+            for row in value:
+                if isinstance(row, dict):
+                    yield from declared(row, f"{path}.")
 
 
 def answered(path: str, ledger) -> bool:
@@ -161,12 +170,14 @@ def test_the_walk_reports_a_field_no_module_reads():
 
 @pytest.mark.parametrize("task", TASKS)
 def test_a_published_training_contract_hides_no_field_inside_a_list(task):
-    """A list of objects would carry fields the walk never visits, so hold the contracts to none.
+    """Every path of this walk is one a guide can quote as it stands, so hold the contracts to that.
 
     Every list a training contract declares is a list of values - family names, accepted statuses,
-    the per-step seconds of a recorded baseline - so stopping at the list loses no field. A block
-    that starts arriving as a list of objects has to be walked into before this file can go on
-    answering for the fields inside it.
+    the per-step seconds of a recorded baseline - so every path above reads as a route from the
+    contract root through named sections, which is how `docs/training.md` quotes one. A block that
+    starts arriving as a list of objects is walked into rather than skipped, but the fields inside
+    it are reached under the path of the list, and a guide quoting one of those would be quoting a
+    key that exists once per row.
     """
     nested = sorted(path for path, value in declared(published(task))
                     if isinstance(value, list) and any(isinstance(row, dict) for row in value))

@@ -62,6 +62,35 @@ identities. Set `baseline_policy: strict` to require matching resource condition
 Single-GPU local mode records its CPU-driver conditions in `baseline-usage.json`.
 Reusing a denominator is not a new calibration.
 
+### Recorded, not scored
+
+A contract also carries measurements and notes that nothing reads. They belong to the record an
+author and a reviewer read, not to the run, so editing one changes what the contract says about a
+measurement rather than what the next run measures.
+
+`bench_serving_random`, `bench_serving_random_ids`, `performance_baseline_random`, and
+`performance_baseline_random_ids` are a benchmark client and the throughput it reached on a
+random-prompt or random-token-id workload. `performance_baseline_pre_256k_window` is the throughput
+a task reached before its measurement window grew. Each of them names a protocol or a dataset its
+scored sibling does not, which is what keeps the two apart: a run is always scored against
+`performance_baseline`, selected as described above.
+
+Beside that denominator, performance_baseline.gate_reference records what the reference gate
+measured during the same calibration run; a scored run is held to the thresholds of `gate` instead.
+gate_gsm8k_reference.source and gate_gpqa_reference.source record where a reference gate's
+thresholds came from, and bench_serving.bench_timeout_note explains how the benchmark timeout was
+arrived at.
+
+`performance_baseline.extra` keeps the measurement detail behind the timing the baseline schema
+reads: the digests of the client, configuration, and launch command that produced the denominator,
+the requests that completed, and the latencies of that run. A scored run is compared against the
+rate alone, so the detail is there for whoever reproduces or questions the measurement. Every
+training contract keeps the same field, which [the training guide](training.md) states as well.
+
+Every other field these contracts declare is read by a module of this repository, which
+`tests/test_inference_contract_reads.py` holds in both directions — a declared field no module reads
+is reported, and so is a recorded field some module has started reading.
+
 ## Register a baseline
 
 Run the complete Oracle workload under the intended measurement conditions:
