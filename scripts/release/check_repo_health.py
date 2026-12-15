@@ -71,6 +71,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+from collections.abc import Mapping, Sequence
 import fnmatch
 import hashlib
 import json
@@ -684,7 +685,44 @@ def check_documented_records(repo: Repo) -> list[str]:
     return problems
 
 
-def module_field_names(tree: ast.Module) -> tuple[set[str], set[str], set[str]]:
+def constant_spellings(tree: ast.Module) -> dict[str, set[str]]:
+    """Return the string each top-level constant of a module is bound to, by the name it binds it to.
+
+    A module that names a contract block through a constant - `config[POLICY_BLOCK]`, the way the
+    curve protocols name the block every refusal raised under it is built from - reaches the key
+    that constant spells, and nothing is reached under the name `POLICY_BLOCK`, which is no key a
+    contract declares. So the reading below resolves a name standing in a key position through this
+    mapping. The value is a set because the mappings of several modules are merged into one: a
+    constant name two modules bind answers for both spellings, which is the same direction the rest
+    of this reading takes, to answer rather than to report.
+    """
+    spelled: dict[str, set[str]] = {}
+    for node in tree.body:
+        if (isinstance(node, ast.Assign) and isinstance(node.value, ast.Constant)
+                and isinstance(node.value.value, str)):
+            for target in node.targets:
+                if isinstance(target, ast.Name) and CONSTANT_NAME.fullmatch(target.id):
+                    spelled.setdefault(target.id, set()).add(node.value.value)
+    return spelled
+
+
+def named_key(node: ast.expr, spelled: Mapping[str, set[str]]) -> set[str]:
+    """Return the keys one expression standing in a key position names.
+
+    A string literal names itself. A name or an attribute names whatever constant spellings answer
+    for it, which is how a block reached through a constant is read as the block rather than as the
+    constant: an attribute is taken by its last segment, so `base.POLICY_BLOCK` resolves through the
+    same mapping as the bare name the module importing it spells. Anything else - a loop variable, a
+    parameter, an expression - names nothing, because what it stands for is not readable here.
+    """
+    if isinstance(node, ast.Constant):
+        return {node.value} if isinstance(node.value, str) else set()
+    name = getattr(node, "id", None) or getattr(node, "attr", None)
+    return set(spelled.get(name, ()))
+
+
+def module_field_names(tree: ast.Module,
+                       spelled: Mapping[str, set[str]] | None = None) -> tuple[set[str], set[str], set[str]]:
     """Return the keys a module handles, the names it binds, and the module heads it imports.
 
     A key is a name the module reaches a value by: a mapping subscript, an attribute it reads, the
@@ -705,7 +743,13 @@ def module_field_names(tree: ast.Module) -> tuple[set[str], set[str], set[str]]:
     the reading from answering for a path whose leaf is a method of anything; the key a
     `get`/`pop`/`setdefault` call reads is its first argument, which the call branch below takes, so
     the narrowing leaves that branch whole.
+
+    Each of those three key positions is read through `named_key`, so a key the module names through
+    a constant is the key that constant spells. The spellings default to the ones this module binds
+    itself; a caller reading a whole checkout passes the merged mapping instead, which is what lets
+    a module answer for a block it was handed the name of by the module that binds it.
     """
+    spelled = constant_spellings(tree) if spelled is None else spelled
     called = {node.func for node in ast.walk(tree)
               if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)}
     keys: set[str] = {statement.target.id
@@ -717,20 +761,16 @@ def module_field_names(tree: ast.Module) -> tuple[set[str], set[str], set[str]]:
     imported: set[str] = set()
     for node in ast.walk(tree):
         if isinstance(node, ast.Subscript):
-            if isinstance(node.slice, ast.Constant) and isinstance(node.slice.value, str):
-                keys.add(node.slice.value)
+            keys |= named_key(node.slice, spelled)
         elif isinstance(node, ast.Attribute):
             if node not in called:
                 keys.add(node.attr)
         elif isinstance(node, ast.Call):
-            if (isinstance(node.func, ast.Attribute) and node.func.attr in KEY_CALLS and node.args
-                    and isinstance(node.args[0], ast.Constant)
-                    and isinstance(node.args[0].value, str)):
-                keys.add(node.args[0].value)
+            if isinstance(node.func, ast.Attribute) and node.func.attr in KEY_CALLS and node.args:
+                keys |= named_key(node.args[0], spelled)
             elif (isinstance(node.func, ast.Name) and node.func.id in FIELD_CALLS
-                    and len(node.args) > 1 and isinstance(node.args[1], ast.Constant)
-                    and isinstance(node.args[1].value, str)):
-                keys.add(node.args[1].value)
+                    and len(node.args) > 1):
+                keys |= named_key(node.args[1], spelled)
         elif isinstance(node, ast.Dict):
             keys.update(key.value for key in node.keys
                         if isinstance(key, ast.Constant) and isinstance(key.value, str))
@@ -750,32 +790,45 @@ def module_field_names(tree: ast.Module) -> tuple[set[str], set[str], set[str]]:
     return keys, bound, imported
 
 
-def field_readers(repo: Repo) -> tuple[list[tuple[set[str], set[str]]], set[str], list[str]]:
+def field_readers(repo: Repo,
+                  skip: Sequence[str] = ()) -> tuple[list[tuple[set[str], set[str]]], set[str], list[str]]:
     """Return what each module reads, the module heads the code imports, and unreadable modules.
 
     The test suite answers nothing, for the reason given at `NOT_DECLARING`: a fixture goes on
-    spelling a field long after the contract stopped carrying it. The imported heads are collected
-    here because the same parse already has them, and because they are what tells a contract field
-    apart from a dotted Python name - `sys.executable` and `schemas.build` are answered by the
-    import graph rather than by any contract.
+    spelling a field long after the contract stopped carrying it. A caller may name further modules
+    to skip, which is how the walk over a published contract leaves out the module carrying the
+    ledger of fields that walk cannot answer for. The imported heads are collected here because the
+    same parse already has them, and because they are what tells a contract field apart from a
+    dotted Python name - `sys.executable` and `schemas.build` are answered by the import graph
+    rather than by any contract.
+
+    Every module is parsed before any is read, because the constant spellings of all of them answer
+    for a key named through a constant: the module that binds the name and the modules handed it are
+    rarely the same one, and neither a subscript nor an import tells a reader what the name spells.
     """
-    readers: list[tuple[set[str], set[str]]] = []
-    imported: set[str] = set()
+    trees: list[ast.Module] = []
     problems: list[str] = []
     for name in sorted(repo.tracked):
-        if not name.endswith(".py") or name.startswith(NOT_DECLARING):
+        if not name.endswith(".py") or name.startswith(NOT_DECLARING) or name in skip:
             continue
         text, unreadable = read_tracked_text(repo, name, "tracked module")
         if unreadable:
             problems.extend(unreadable)
             continue
         try:
-            tree = ast.parse(text)
+            trees.append(ast.parse(text))
         except SyntaxError as exc:
             problems.append(f"{name}:{exc.lineno or 0}: module does not parse, so the contract"
                             f" fields it reads cannot be read: {exc.msg}")
             continue
-        keys, bound, heads = module_field_names(tree)
+    spelled: dict[str, set[str]] = {}
+    for tree in trees:
+        for constant, values in constant_spellings(tree).items():
+            spelled.setdefault(constant, set()).update(values)
+    readers: list[tuple[set[str], set[str]]] = []
+    imported: set[str] = set()
+    for tree in trees:
+        keys, bound, heads = module_field_names(tree, spelled)
         readers.append((keys, bound))
         imported |= heads
     return readers, imported, problems

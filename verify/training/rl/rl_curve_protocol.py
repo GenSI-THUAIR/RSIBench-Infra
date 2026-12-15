@@ -48,6 +48,15 @@ PRIMARY_PATHS = {
 }
 # The document every curve protocol is handed, under the path an author edits it at.
 CONTRACT = "verifier.scoring"
+# Its two gate blocks and the admission receipt nested in one of them, by the names an author edits
+# them at. Every read of them in this module and in the protocols built on it is spelled through
+# these names, because a block name is also written into the refusals raised under it: the receipt
+# is refused under the policy that carries it, so a name changed at the read and left behind in the
+# path would keep pointing a scored run at a block its contract no longer has - a wrong path rather
+# than an error, which nothing downstream can report.
+POLICY_BLOCK = "gate_policy"
+GATE_BLOCK = "gate"
+RECEIPT_BLOCK = "admission"
 # What each of its two gate blocks is read for with no default, whatever the protocol and whatever
 # the run. The host loader settles the shape of both blocks before handing the whole contract over
 # and leaves what each owes here, because this is also read where that loader is not: on the pod,
@@ -58,7 +67,7 @@ GATE_FIELDS = ("replay_batch_size", "replay_steps")
 # reference is published under, the receipt that admitted them, and the per-family thresholds a
 # verdict is read against. A recording run reaches none of those reads and owes none of them.
 ADMITTED_POLICY_FIELDS = tuple(sorted(
-    POLICY_FIELDS + ("admission", "assets", "reference", "semantic_families")))
+    POLICY_FIELDS + (RECEIPT_BLOCK, "assets", "reference", "semantic_families")))
 ADMITTED_GATE_FIELDS = tuple(sorted(GATE_FIELDS + ("frozen_trajectories",)))
 # What the admission receipt nested inside an admitted policy is read for: the verdict the two PPO
 # protocols refuse a run on, and the identifier every protocol binds the calibration asset to. Both
@@ -439,7 +448,7 @@ def admission_block(policy: Mapping[str, Any]) -> Mapping[str, Any]:
     list, or one missing the verdict, used to end a scored run as a message about Python indices or
     as a bare key error, neither of which names the contract, the policy, or the receipt inside it.
     """
-    return gate_block(policy, "admission", ADMISSION_FIELDS, under=f"{CONTRACT}.gate_policy")
+    return gate_block(policy, RECEIPT_BLOCK, ADMISSION_FIELDS, under=f"{CONTRACT}.{POLICY_BLOCK}")
 
 
 def protocol_for(config: Mapping[str, Any], candidates: Sequence[Any]) -> Any:
@@ -457,12 +466,12 @@ def protocol_for(config: Mapping[str, Any], candidates: Sequence[Any]) -> Any:
     modules instead ends a tool run by hand with a bare key error that names neither the block the
     version came out of nor the versions it would have been answered by.
     """
-    version = gate_block(config, "gate_policy", POLICY_FIELDS)["version"]
+    version = gate_block(config, POLICY_BLOCK, POLICY_FIELDS)["version"]
     for candidate in candidates:
         if candidate.PROTOCOL == version:
             return candidate
     accepted = ", ".join(candidate.PROTOCOL for candidate in candidates)
-    raise ValueError(f"{CONTRACT}.gate_policy pins an unknown RL curve protocol: {version!r}; "
+    raise ValueError(f"{CONTRACT}.{POLICY_BLOCK} pins an unknown RL curve protocol: {version!r}; "
                      f"this reader acts on {accepted}")
 
 
@@ -495,7 +504,7 @@ def workload_fingerprint(config: Mapping[str, Any]) -> str:
 
 def validate_config(config: Mapping[str, Any], *, admitted: bool = True, protocol=PROTOCOL, identity_model=Identity, families_validator=validate_families) -> tuple[Identity, Schedule]:
     """Validate Gate config against workload and identity; admitted=False is for recording only."""
-    policy = gate_block(config, "gate_policy", ADMITTED_POLICY_FIELDS if admitted else POLICY_FIELDS)
+    policy = gate_block(config, POLICY_BLOCK, ADMITTED_POLICY_FIELDS if admitted else POLICY_FIELDS)
     if policy["version"] != protocol:
         raise ValueError(f"requires {protocol}; cannot reuse another protocol version")
     identity = identity_model.model_validate(policy["identity"])
@@ -518,7 +527,7 @@ def validate_config(config: Mapping[str, Any], *, admitted: bool = True, protoco
         raise ValueError("curve optimizer identity mismatch")
     if config["base_model_name"] != identity.base_model_name or config["model_config_sha256"] != identity.model_config_sha256:
         raise ValueError("curve model identity mismatch")
-    gate = gate_block(config, "gate", ADMITTED_GATE_FIELDS if admitted else GATE_FIELDS)
+    gate = gate_block(config, GATE_BLOCK, ADMITTED_GATE_FIELDS if admitted else GATE_FIELDS)
     if gate["replay_steps"] != schedule.batch_count or gate["replay_batch_size"] != schedule.datums_per_batch:
         raise ValueError("curve replay schedule mismatch")
     if admitted:
@@ -546,7 +555,7 @@ def load_curve_assets(config: Mapping[str, Any], paths: Mapping[str, Path] | Non
     calibration_model = Calibration if contract is None else contract.Calibration
     validate_result = validate_signals if contract is None else contract.validate_signals
     identity, schedule = validate(config)
-    policy = config["gate_policy"]
+    policy = config[POLICY_BLOCK]
     # Read by name rather than indexed: the contract check above settles the receipt, and this is
     # also where a per-branch copy on a pod is read, so the name is what the refusal has to carry.
     admission = admission_block(policy)
@@ -589,5 +598,5 @@ def candidate_config_fingerprint(config: Mapping[str, Any]) -> str:
         "base_model_name": config["base_model_name"], "workload_sha256": workload_fingerprint(config),
         "launch_env": launch,
         "nodes": config["serve_node_count"], "gpus_per_node": config["serve_gpus_per_node"],
-        "identity": config["gate_policy"]["identity"],
+        "identity": config[POLICY_BLOCK]["identity"],
     })

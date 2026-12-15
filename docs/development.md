@@ -63,7 +63,7 @@ python scripts/release/check_repo_health.py --only links
 | `paths` | Every repository path quoted in documentation — runner scripts, configs, evaluators, task artifacts — is tracked, at the root or inside `tasks/<task>/`. |
 | `modules` | Every module a document names by its file name alone — `run_eval.py` — or relative to the directory guide quoting it — `grading/grm_verifier.py` — is still carried by a tracked module of this repository. A quote the `paths` group reads as a repository path is left to that group, and an absolute path names a file inside a running job rather than a module of the checkout. |
 | `records` | Every versioned record or protocol name quoted in documentation — `service-failure/1`, or the span `rl-curve/4..6` — is still declared by a module of this repository, as the `schema` key of a record it builds or as the constant its protocol module binds. |
-| `fields` | Every contract field path quoted in documentation — `verifier.timeout_sec`, `agentic_rollout.rollout_timeout_sec` — is still read by a module of this repository, which reaches the key the path ends in and names every section above it. |
+| `fields` | Every contract field path quoted in documentation — `verifier.timeout_sec`, `agentic_rollout.rollout_timeout_sec` — is still read by a module of this repository, which reaches the key the path ends in and names every section above it, whether it spells that name in a literal or reaches it through the constant that spells it. |
 | `constants` | Every module constant quoted in documentation — `rl_gate.NON_SCOREABLE_STATUSES` — is still bound by a module of this repository named by the quote itself. A bare upper-case name is left unread: the guides spell environment variables, receipt statuses, and keywords of upstream tools that way. |
 | `callables` | Every function or method this repository's own modules define is still named by a reference the checkout makes — a call, an attribute, or an import — so a helper nothing reaches is reported instead of outliving its last caller. |
 | `tasks` | Every task keeps the public contract: compiled artifacts present, digest-pinned public image, 40-character model revision, manifest digests matching `runtimes/`, mounts under `/mnt/rsibench`, a positive baseline denominator, and an executable oracle solution that packs the layer artifact. |
@@ -112,7 +112,13 @@ names the block declaring none of it, so the field reaches no subscript of that 
 mapping the module builds, a member of the literal collection a validator enumerates its accepted
 keys with, or a key the module spells into a record it writes as text; a section may instead be a
 name the module binds, because a helper
-usually receives the block as a parameter named after it. A method the module calls is not a key —
+usually receives the block as a parameter named after it. A subscript, a `get`/`pop`/`setdefault`
+argument, or a field argument written as a module constant — `config[POLICY_BLOCK]`, which is how
+`rl_curve_protocol.POLICY_BLOCK` keeps the name a curve gate block is read under and the name every
+refusal raised under it carries as one spelling — is read as the key that constant spells. The
+spellings of every tracked module answer for such a name, because the module binding it and the
+modules handed it are rarely the same one and neither a subscript nor an import says what the name
+stands for. A method the module calls is not a key —
 `failures.append(...)` answers for no field named `append` — which is what keeps a path ending in
 the name of some method from being answered by every module that calls it. Only paths are read, so
 a token with a trailing extension stays with the `paths` group and one led by a module the code

@@ -134,7 +134,7 @@ def validate_config(config, *, admitted=True):
     # check's own descent into it.
     if admitted:
         admission = base.admission_block(
-            base.gate_block(config, 'gate_policy', base.ADMITTED_POLICY_FIELDS))
+            base.gate_block(config, base.POLICY_BLOCK, base.ADMITTED_POLICY_FIELDS))
         if admission['status'] != 'admitted':
             raise ValueError('curve/5 is not admitted and cannot be scored')
     validate_ppo_workload(config["workload"])
@@ -160,7 +160,7 @@ def build_preflight(config, *, contract=None):
     contract = contract or sys.modules[__name__]
     version = contract.PROTOCOL.rsplit('/', 1)[1]
     frozen, reference = contract.load_curve_assets(config)
-    assets = {key: Asset.model_validate(value) for key, value in config['gate_policy']['assets'].items()}
+    assets = {key: Asset.model_validate(value) for key, value in config[base.POLICY_BLOCK]['assets'].items()}
     manifest = contract.FrozenManifest.model_validate({
         'schema':f'rl-curve-frozen-manifest/{version}', 'identity':frozen.identity.model_dump(),
         'schedule':frozen.schedule.model_dump(), 'frozen_sha256':assets['frozen'].sha256,
@@ -178,7 +178,7 @@ def load_preflight(config, payload, *, contract=None):
     contract = contract or sys.modules[__name__]
     identity, schedule = contract.validate_config(config)
     value = contract.Preflight.model_validate(payload)
-    policy = config['gate_policy']
+    policy = config[base.POLICY_BLOCK]
     assets = {key: Asset.model_validate(item) for key,item in policy['assets'].items()}
     frozen = value.frozen
     if (value.assets != assets or frozen.identity != identity or frozen.schedule != schedule

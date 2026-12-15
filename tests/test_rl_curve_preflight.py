@@ -45,7 +45,10 @@ driver_module = payload_module("rl_curve_driver.py")
 TOOL = "rl_ppo_curve_preflight.py"
 # The two branches the tool builds a manifest for, in the order it hands them over.
 BRANCHES = (ppo_protocol, kl_protocol)
-POLICY = f"{base_protocol.CONTRACT}.gate_policy"
+# The block the selection reads first, by the name the protocols spell it under, so this file
+# cannot be left asserting a path a renamed block no longer has.
+POLICY_BLOCK = base_protocol.POLICY_BLOCK
+POLICY = f"{base_protocol.CONTRACT}.{POLICY_BLOCK}"
 # What the interpreter writes when a missing key or a mis-typed block is read without a check in
 # front of it, none of which can name a contract, and which is what the tool used to end with.
 A_BARE_READ = ("KeyError", "list indices must be")
@@ -58,7 +61,7 @@ def pinned(version, **declared):
     field it branches on, so a contract declaring no policy at all is refused by the block it owes
     rather than deeper in; a fixture here carries the other two for that reason alone.
     """
-    return {"gate_policy": {"version": version, "identity": {}, "schedule": {}, **declared}}
+    return {POLICY_BLOCK: {"version": version, "identity": {}, "schedule": {}, **declared}}
 
 
 def recorded(version):
@@ -164,14 +167,14 @@ def test_a_contract_declaring_no_gate_policy_is_refused_by_the_block_it_owes(tmp
     author edits that block at."""
     diagnostics = refused(tmp_path, {"workload": {}})
 
-    assert f"{base_protocol.CONTRACT} is missing the gate_policy block" in diagnostics
+    assert f"{base_protocol.CONTRACT} is missing the {POLICY_BLOCK} block" in diagnostics
     assert not any(phrase in diagnostics for phrase in A_BARE_READ)
 
 
 def test_a_policy_missing_what_the_selection_reads_names_every_field_at_once(tmp_path):
     """An author holding the contract and a log tail gets every field the selection needs in one
     pass, rather than one key error per run of a tool that takes minutes to reach."""
-    diagnostics = refused(tmp_path, {"gate_policy": {"version": ppo_protocol.PROTOCOL}})
+    diagnostics = refused(tmp_path, {POLICY_BLOCK: {"version": ppo_protocol.PROTOCOL}})
 
     assert (f"{POLICY} is missing the fields this curve gate reads: "
             f"{sorted(set(base_protocol.POLICY_FIELDS) - {'version'})}") in diagnostics
@@ -181,7 +184,7 @@ def test_a_policy_declared_as_a_list_is_refused_as_a_block_rather_than_as_python
     """A hand-written contract whose policy is a list is a block an author mis-typed, not a Python
     indexing error: the tool says which block of which document, and says so before any asset of a
     run that is already holding a cluster is read."""
-    diagnostics = refused(tmp_path, {"gate_policy": []})
+    diagnostics = refused(tmp_path, {POLICY_BLOCK: []})
 
     assert f"{POLICY} must be a JSON object, got list" in diagnostics
     assert not any(phrase in diagnostics for phrase in A_BARE_READ)

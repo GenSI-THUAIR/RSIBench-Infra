@@ -17,7 +17,10 @@ recording - and both directions of the field sets themselves, so a field a proto
 cannot ship unrequired and a required one cannot outlive the read it stands in front of. The same
 check settles `gate_policy.admission`, the receipt a scored contract carries one level further in,
 which is read for the verdict a run is refused on and for the identifier its calibration asset is
-bound to. The host loader's reading of the document these two blocks sit in is in
+bound to. Held with them is the name each of the three blocks is read under, because a block name is
+written both where the block is indexed and into the refusals raised under it: renaming one at the
+read alone would leave a scored run pointed at a path its contract no longer has, which is a wrong
+answer rather than an error. The host loader's reading of the document these two blocks sit in is in
 `test_train_verifier_host.py`, and what an admitted contract is held to beyond declaring these
 fields is in `test_rl_gate.py` and the per-protocol driver suites.
 """
@@ -51,17 +54,23 @@ MODULES = ("verify/training/rl/rl_curve_protocol.py", "verify/training/train_cur
            "verify/training/rl/rl_ppo_curve_protocol.py",
            "verify/training/rl/rl_ppo_kl_curve_protocol.py")
 CONTRACT = base_protocol.CONTRACT
-# Each block by the path an author edits it at, by the name it is bound to inside those modules -
-# which is how every read of it is written - and by what it owes a recording and a scored run.
+# Each block by the name the protocols spell it under - which is both the path an author edits it at
+# and the word every refusal raised under it carries - by the name it is bound to inside those
+# modules, and by what it owes a recording and a scored run.
+POLICY_BLOCK = base_protocol.POLICY_BLOCK
+GATE_BLOCK = base_protocol.GATE_BLOCK
 BLOCKS = (
-    ("gate_policy", "policy", base_protocol.POLICY_FIELDS, base_protocol.ADMITTED_POLICY_FIELDS),
-    ("gate", "gate", base_protocol.GATE_FIELDS, base_protocol.ADMITTED_GATE_FIELDS),
+    (POLICY_BLOCK, "policy", base_protocol.POLICY_FIELDS, base_protocol.ADMITTED_POLICY_FIELDS),
+    (GATE_BLOCK, "gate", base_protocol.GATE_FIELDS, base_protocol.ADMITTED_GATE_FIELDS),
 )
-# The receipt nested inside the gate policy, by the path an author edits it at and the name it is
+# The receipt nested inside the gate policy, by the name it is spelled under and the name it is
 # bound to inside those modules. A recording run declares none of it, which is why it is held apart
 # from the two blocks above rather than listed beside them.
-RECEIPT = "admission"
-POLICY_PATH = f"{CONTRACT}.gate_policy"
+RECEIPT = base_protocol.RECEIPT_BLOCK
+POLICY_PATH = f"{CONTRACT}.{POLICY_BLOCK}"
+# Every block name those modules hand the shared check, so neither the table above nor the reading
+# of the call sites below can be left naming a block no protocol reads any more.
+BLOCK_NAMES = (POLICY_BLOCK, GATE_BLOCK, RECEIPT)
 A_BARE_READ = (KeyError, AttributeError, IndexError)
 # The phrases the interpreter writes when a block is indexed or descended into as the wrong type,
 # none of which can name a section of a contract.
@@ -71,7 +80,51 @@ ABOUT_PYTHON = ("list indices must be", "object has no attribute", "object is no
 def published(task: Path):
     """Return a published compiled contract beside the curve protocol its gate policy pins."""
     scoring = load_yaml(task / "task.yaml")["verifier"]["scoring"]
-    return scoring, PROTOCOLS[scoring["gate_policy"]["version"]]
+    return scoring, PROTOCOLS[scoring[POLICY_BLOCK]["version"]]
+
+
+def gate_block_calls(module: str) -> list[ast.Call]:
+    """Return every call one module makes to the shared check, by the name it reaches it under."""
+    return [node for node in ast.walk(parsed(module))
+            if isinstance(node, ast.Call) and len(node.args) >= 2
+            and "gate_block" in (getattr(node.func, "id", None),
+                                 getattr(node.func, "attr", None))]
+
+
+def module_constants(module: str) -> dict[str, str]:
+    """Return the module-level string constants one module binds, by the name a read of it spells."""
+    found: dict[str, str] = {}
+    for node in parsed(module).body:
+        if (isinstance(node, ast.Assign) and isinstance(node.value, ast.Constant)
+                and isinstance(node.value.value, str)):
+            found.update({target.id: node.value.value for target in node.targets
+                          if isinstance(target, ast.Name)})
+    return found
+
+
+def block_spelled(node: ast.expr, module: str) -> str | None:
+    """Return the block name one argument of the shared check names, through the constant it reads.
+
+    The name is resolved against the constants that module binds and, for the three protocols built
+    on the base one, against the base: `base.POLICY_BLOCK` and the bare name the SFT contract
+    imports are the same constant. A string literal in that position answers nothing, which is what
+    keeps a block spelled twice - once at the read and once in the path its nested receipt is
+    refused under - from being counted as read while only one of the two spellings has moved.
+    """
+    name = getattr(node, "id", None) or getattr(node, "attr", None)
+    if name is None:
+        return None
+    return {**module_constants(MODULES[0]), **module_constants(module)}.get(name)
+
+
+def path_pieces(node: ast.expr) -> tuple[str, ...]:
+    """Return the literal pieces of a nesting path, with whatever is formatted into it left out."""
+    if isinstance(node, ast.JoinedStr):
+        return tuple(part.value for part in node.values
+                     if isinstance(part, ast.Constant) and isinstance(part.value, str))
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return (node.value,)
+    return ()
 
 
 def settled_blocks(module: str, bound: str) -> set[str]:
@@ -82,14 +135,11 @@ def settled_blocks(module: str, bound: str) -> set[str]:
     the refusal rather than letting the index speak. Counting those keeps the reading below honest
     about what is read off a block once part of it stops being indexed on it directly.
     """
-    found: set[str] = set()
-    for node in ast.walk(parsed(module)):
-        if (isinstance(node, ast.Call) and len(node.args) >= 2
-                and "gate_block" in (getattr(node.func, "id", None), getattr(node.func, "attr", None))
-                and bound in (getattr(node.args[0], "id", None), getattr(node.args[0], "attr", None))
-                and isinstance(node.args[1], ast.Constant) and isinstance(node.args[1].value, str)):
-            found.add(node.args[1].value)
-    return found
+    found = set()
+    for call in gate_block_calls(module):
+        if bound in (getattr(call.args[0], "id", None), getattr(call.args[0], "attr", None)):
+            found.add(block_spelled(call.args[1], module))
+    return found - {None}
 
 
 def missing_fields(section: str, absent, under: str = CONTRACT) -> str:
@@ -107,7 +157,7 @@ def test_a_contract_that_is_not_an_object_is_refused_before_a_block_is_indexed()
     neither the contract nor the block that was being looked for in it."""
     for document in ([], "gate_policy", 7, None):
         with pytest.raises(TypeError, match=f"^{re.escape(CONTRACT)} must be a JSON object, got "):
-            base_protocol.gate_block(document, "gate_policy", base_protocol.POLICY_FIELDS)
+            base_protocol.gate_block(document, POLICY_BLOCK, base_protocol.POLICY_FIELDS)
 
 
 @pytest.mark.parametrize("section", [section for section, *_ in BLOCKS])
@@ -132,10 +182,10 @@ def test_every_field_a_gate_block_owes_is_named_at_once():
     """One refusal rather than one per read: whoever holds this has the compiled contract in front
     of them and nothing else, so a block short of five fields is worth one fix rather than five."""
     with pytest.raises(ValueError) as refusal:
-        base_protocol.gate_block({"gate_policy": {"version": base_protocol.PROTOCOL}},
-                                 "gate_policy", base_protocol.ADMITTED_POLICY_FIELDS)
+        base_protocol.gate_block({POLICY_BLOCK: {"version": base_protocol.PROTOCOL}},
+                                 POLICY_BLOCK, base_protocol.ADMITTED_POLICY_FIELDS)
     absent = set(base_protocol.ADMITTED_POLICY_FIELDS) - {"version"}
-    assert str(refusal.value) == missing_fields("gate_policy", absent)
+    assert str(refusal.value) == missing_fields(POLICY_BLOCK, absent)
     # A block declaring everything read off it is handed back, which is what the callers index.
     block = {name: name for name in base_protocol.GATE_FIELDS}
     assert base_protocol.gate_block({"gate": block}, "gate", base_protocol.GATE_FIELDS) is block
@@ -252,11 +302,11 @@ def test_no_part_of_a_published_admission_receipt_reaches_a_reader_as_a_bare_rea
     cases = []
     for shape in ({}, [], "admitted", 1, None):
         config = copy.deepcopy(scoring)
-        config["gate_policy"][RECEIPT] = shape
+        config[POLICY_BLOCK][RECEIPT] = shape
         cases.append((f"{POLICY_PATH}.{RECEIPT} = {shape!r}", config))
-    for field in sorted(scoring["gate_policy"][RECEIPT]):
+    for field in sorted(scoring[POLICY_BLOCK][RECEIPT]):
         config = copy.deepcopy(scoring)
-        config["gate_policy"][RECEIPT].pop(field)
+        config[POLICY_BLOCK][RECEIPT].pop(field)
         cases.append((f"{POLICY_PATH}.{RECEIPT}.{field} dropped", config))
 
     unreadable = {}
@@ -282,9 +332,9 @@ def test_a_recording_run_owes_no_admission_receipt(task):
     """
     scoring, protocol = published(task)
     config = copy.deepcopy(scoring)
-    config["gate_policy"].pop(RECEIPT)
+    config[POLICY_BLOCK].pop(RECEIPT)
     protocol.validate_config(config, admitted=False)
-    expected = re.escape(missing_fields("gate_policy", {RECEIPT}))
+    expected = re.escape(missing_fields(POLICY_BLOCK, {RECEIPT}))
     with pytest.raises(ValueError, match=f"^{expected}$"):
         protocol.validate_config(config, admitted=True)
 
@@ -344,8 +394,111 @@ def test_selecting_a_curve_protocol_names_the_block_the_version_is_pinned_in():
     """The first read of the per-branch file on a pod, before any protocol has been chosen to read
     the rest of it: a contract that declares no gate policy, or one that pins no version, is
     refused here by the block an author edits rather than as a bare key error in a log tail."""
-    with pytest.raises(ValueError, match=f"^{re.escape(CONTRACT)} is missing the gate_policy block"):
+    with pytest.raises(ValueError,
+                       match=f"^{re.escape(CONTRACT)} is missing the {POLICY_BLOCK} block"):
         driver_module.protocol_for({})
     with pytest.raises(ValueError) as refusal:
-        driver_module.protocol_for({"gate_policy": {}})
-    assert str(refusal.value) == missing_fields("gate_policy", base_protocol.POLICY_FIELDS)
+        driver_module.protocol_for({POLICY_BLOCK: {}})
+    assert str(refusal.value) == missing_fields(POLICY_BLOCK, base_protocol.POLICY_FIELDS)
+
+
+# --- what each block is named by ---------------------------------------------------------------
+
+
+def rename(monkeypatch, constant: str, renamed: str) -> None:
+    """Rebind one block-name constant wherever these modules bind it, the way a rename would.
+
+    Two of the four protocols import the names and two reach them on the base module, so a rename is
+    acted out by rebinding every namespace that holds the constant rather than the base alone.
+    """
+    holders = [module for module in (base_protocol, sft_protocol, ppo_protocol, kl_protocol)
+               if constant in vars(module)]
+    assert holders, f"{constant} is bound by none of the curve protocol modules"
+    for module in holders:
+        monkeypatch.setattr(module, constant, renamed)
+
+
+def test_every_block_the_shared_check_is_given_is_named_by_the_constant_its_path_is_built_from():
+    """A block name is written twice: once where the block is read off the contract, and once into
+    the path a block nested inside it is refused under. Spelled as literals, the two can part - the
+    receipt of a renamed gate policy would keep being refused under `verifier.scoring.gate_policy`,
+    a path the contract no longer has, which is a wrong answer rather than an error and so reaches
+    nobody. So every call of the shared check names its block through one of the constants, no
+    nesting path spells a block name in its own literal text, and the constants are exactly the
+    blocks these four modules settle - a constant left behind by the last read of it is reported
+    here rather than kept as a name nothing uses.
+    """
+    literals, named, in_paths = {}, set(), {}
+    for module in MODULES:
+        for call in gate_block_calls(module):
+            spelled = block_spelled(call.args[1], module)
+            if spelled is None:
+                literals[f"{module}:{call.lineno}"] = ast.unparse(call.args[1])
+            else:
+                named.add(spelled)
+            for keyword in call.keywords:
+                if keyword.arg != "under":
+                    continue
+                for piece in path_pieces(keyword.value):
+                    if any(block in piece for block in BLOCK_NAMES):
+                        in_paths[f"{module}:{call.lineno}"] = piece
+    assert literals == {}, (
+        f"the shared check is handed a block name no constant answers for: {literals}; name it "
+        f"through the constant every refusal raised under that block is built from"
+    )
+    assert in_paths == {}, (
+        f"a nesting path spells a block name in its own text: {in_paths}; format the constant into "
+        f"it, so a renamed block moves the path its nested blocks are refused under with it"
+    )
+    assert named == set(BLOCK_NAMES), (
+        f"the shared check settles {sorted(named)} and this file holds {sorted(BLOCK_NAMES)}; a "
+        f"block no protocol reads any more is one named here in vain"
+    )
+
+
+@pytest.mark.parametrize("task", TASKS, ids=["sft", "rl"])
+@pytest.mark.parametrize("constant", ["POLICY_BLOCK", "GATE_BLOCK"])
+def test_a_gate_block_renamed_at_its_constant_is_read_off_a_contract_under_the_new_name(
+    task, constant, monkeypatch
+):
+    """Rename a block at the one place it is spelled and read a published contract again: it is the
+    new name the protocol looks for, and the contract as published is now refused by the block the
+    constant names. Both halves matter - a protocol that still found the old block would prove the
+    constant is not what the read goes through, and one that refused the new name under the old
+    would prove the refusal does not.
+    """
+    scoring, protocol = published(task)
+    section = getattr(base_protocol, constant)
+    renamed = f"{section}_renamed"
+    rename(monkeypatch, constant, renamed)
+    moved = copy.deepcopy(scoring)
+    moved[renamed] = moved.pop(section)
+    protocol.validate_config(moved, admitted=True)
+    with pytest.raises(ValueError, match=f"^{re.escape(CONTRACT)} is missing the {renamed} block"):
+        protocol.validate_config(copy.deepcopy(scoring), admitted=True)
+
+
+def test_the_admission_receipt_is_refused_under_the_policy_block_by_the_name_that_constant_binds(
+    monkeypatch,
+):
+    """The receipt is the one block refused under another block rather than under the contract root,
+    which is the spelling this closes over: with the policy renamed, every refusal the receipt is
+    given has to name the new path. The three cases above hold those same refusals under the
+    published name; what a renamed policy used to be handed instead was a path naming a block its
+    contract does not declare, and nothing in a log tail tells that apart from a contract that
+    really is short of the receipt.
+    """
+    rename(monkeypatch, "POLICY_BLOCK", "gate_rules")
+    moved = f"{CONTRACT}.gate_rules"
+    with pytest.raises(ValueError) as refusal:
+        base_protocol.admission_block({})
+    assert str(refusal.value) == (
+        f"{moved} is missing the {RECEIPT} block this curve gate is read from"
+    )
+    with pytest.raises(TypeError, match=f"^{re.escape(moved)} must be a JSON object, got "):
+        base_protocol.admission_block([])
+    with pytest.raises(ValueError) as short:
+        base_protocol.admission_block({RECEIPT: {}})
+    assert str(short.value) == missing_fields(
+        RECEIPT, base_protocol.ADMISSION_FIELDS, under=moved
+    )

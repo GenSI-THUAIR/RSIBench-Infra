@@ -147,7 +147,7 @@ def validate_config(config, *, admitted=True):
     # check's own descent into it.
     if admitted:
         admission = base.admission_block(
-            base.gate_block(config, "gate_policy", base.ADMITTED_POLICY_FIELDS))
+            base.gate_block(config, base.POLICY_BLOCK, base.ADMITTED_POLICY_FIELDS))
         if admission["status"] != "admitted":
             raise ValueError("curve/6 is not admitted and cannot be scored")
     workload = config["workload"]

@@ -41,6 +41,7 @@ from scripts.release.check_repo_health import (
     check_task,
     check_tasks,
     check_workflows,
+    constant_spellings,
     defined_callables,
     documented_constants,
     documented_fields,
@@ -600,6 +601,30 @@ class Calibration(BaseModel):
 def admitted(calibration):
     return Calibration.model_validate(calibration)
 """
+# A module that names a block through the constant it binds for it, the way the curve protocols name
+# the block every refusal raised under it is built from, so that renaming the block moves the read
+# and the refusal together. The lower-case binding beside the two constants is no constant at all.
+BLOCK_MODULE = """
+POLICY_BLOCK = "gate_policy"
+RECEIPT = "admission"
+contract = "verifier.scoring"
+
+
+def version(config):
+    return config[POLICY_BLOCK]["version"]
+"""
+# A second module handed that name rather than binding it: one route imports the constant and reads
+# the block by the bare name, another reaches it on the module that binds it, and a third subscript
+# stands on a parameter, which names no block at all.
+HANDED_MODULE = """
+from policy_blocks import POLICY_BLOCK
+import policy_blocks as base
+
+
+def receipt(config, section):
+    policy = config[POLICY_BLOCK]
+    return policy.get(base.RECEIPT, {}), config[section]
+"""
 
 
 def test_check_documented_fields_accepts_the_shapes_a_module_reads_a_field_by(tmp_path):
@@ -821,6 +846,74 @@ def test_module_field_names_reads_the_key_a_typed_model_declares_as_an_annotatio
     assert {"method", "sample_count"} <= keys
     assert not {"model_validate", "Calibration", "BaseModel"} & keys
     assert "calibration" in bound
+
+
+def test_constant_spellings_reads_the_string_each_top_level_constant_binds():
+    """What a name stands for, which no subscript spelling that name can say on its own.
+
+    A lower-case binding is no constant: the reading answers for the names a module publishes as
+    constants, and the spelling of a local or a module-level variable is whatever last ran.
+    """
+    assert constant_spellings(ast.parse(BLOCK_MODULE)) == {
+        "POLICY_BLOCK": {"gate_policy"}, "RECEIPT": {"admission"}}
+    assert constant_spellings(ast.parse(HANDED_MODULE)) == {}
+
+
+def test_module_field_names_reads_the_block_a_constant_spells_rather_than_the_constant():
+    """A block named through a constant is read as the block, so a module that stopped spelling the
+    name in a literal still answers for the fields it reads out of it.
+
+    Nothing answers under the name of the constant, which is no key any contract declares: the
+    binding itself is a name the module holds, the way every assignment is.
+    """
+    keys, bound, _ = module_field_names(ast.parse(BLOCK_MODULE))
+    assert "gate_policy" in keys and "POLICY_BLOCK" not in keys
+    assert "POLICY_BLOCK" in bound
+    assert field_read("gate_policy.version", keys, bound) is True
+
+
+def test_module_field_names_reads_a_block_whose_constant_another_module_binds():
+    """The spelling and the read are rarely in one module - a protocol binds the name and the
+    protocols built on it are handed it - so the spellings of a whole checkout answer for a key.
+
+    Both routes a handed name arrives by are read: the bare name an importing module spells, and the
+    attribute a module reaches on the one that binds it. The premise is that a module subscripting
+    with a constant name has that name in scope, so the mapping is merged rather than resolved
+    through the imports; a name no module binds, such as the parameter the third subscript stands
+    on, answers for nothing either way.
+    """
+    spelled = constant_spellings(ast.parse(BLOCK_MODULE))
+    keys, bound, _ = module_field_names(ast.parse(HANDED_MODULE), spelled)
+    assert {"gate_policy", "admission"} <= keys
+    assert "section" not in keys and "section" in bound
+    # Without the spellings of the module that binds them, this module names neither block.
+    alone, _, _ = module_field_names(ast.parse(HANDED_MODULE))
+    assert not {"gate_policy", "admission"} & alone
+
+
+def test_field_readers_answers_for_a_block_one_module_binds_and_another_reads(tmp_path):
+    """The whole reading end to end: one module publishes the name, the other reads the block by it,
+    and a guide quoting a field of that block is answered rather than reported."""
+    repo = docs_repo(tmp_path, {
+        "docs/training.md": "The receipt is `gate_policy.admission` and the pin `gate_policy.version`.\n",
+        "verify/training/policy_blocks.py": BLOCK_MODULE,
+        "verify/training/handed_blocks.py": HANDED_MODULE,
+    })
+    assert check_documented_fields(repo) == []
+
+
+def test_field_readers_leaves_out_the_modules_a_caller_skips(tmp_path):
+    """A caller walking a published contract skips the module carrying the ledger of fields that
+    walk cannot answer for, which would otherwise answer for every entry the ledger names."""
+    repo = docs_repo(tmp_path, {
+        "verify/training/policy_blocks.py": BLOCK_MODULE,
+        "verify/training/handed_blocks.py": HANDED_MODULE,
+    })
+    assert len(field_readers(repo)[0]) == 2
+    readers, _, problems = field_readers(repo, skip=("verify/training/policy_blocks.py",))
+    assert problems == [] and len(readers) == 1
+    # The skipped module takes its constant spellings with it, so the block it named is unread.
+    assert not {"gate_policy", "admission"} & readers[0][0]
 
 
 def test_module_field_names_does_not_read_the_second_argument_of_every_call():

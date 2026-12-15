@@ -34,7 +34,6 @@ guides to these same fields is in `test_repo_health.py`.
 """
 from __future__ import annotations
 
-import ast
 from fnmatch import fnmatchcase
 from functools import lru_cache
 from pathlib import Path
@@ -43,11 +42,10 @@ import pytest
 
 from schemas.build import load_yaml
 from scripts.release.check_repo_health import (
-    NOT_DECLARING,
     RECORDED_FIELDS,
     Repo,
     field_read,
-    module_field_names,
+    field_readers,
 )
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -130,17 +128,14 @@ def answered(path: str, ledger) -> bool:
 def contract_readers() -> tuple[tuple[frozenset[str], frozenset[str]], ...]:
     """Return the keys and bound names of every module that can read a published contract.
 
-    The test suite answers nothing, for the reason the health check gives at `NOT_DECLARING`, and
-    the ledger module answers nothing either, for the reason given at `LEDGER`.
+    Built by the health check's own reader, so a key named through a constant is answered here the
+    way the `fields` group answers it rather than by a second reading of the same modules. The test
+    suite answers nothing, for the reason the health check gives at `NOT_DECLARING`, and the ledger
+    module is the one this walk skips on top of that, for the reason given at `LEDGER`.
     """
-    repo = Repo.from_git(ROOT)
-    readers = []
-    for name in sorted(repo.tracked):
-        if not name.endswith(".py") or name.startswith(NOT_DECLARING) or name == LEDGER:
-            continue
-        keys, bound, _ = module_field_names(ast.parse(repo.read_text(name)))
-        readers.append((frozenset(keys), frozenset(bound)))
-    return tuple(readers)
+    readers, _, problems = field_readers(Repo.from_git(ROOT), skip=(LEDGER,))
+    assert problems == [], problems
+    return tuple((frozenset(keys), frozenset(bound)) for keys, bound in readers)
 
 
 def unread_fields(scoring: dict) -> list[str]:
