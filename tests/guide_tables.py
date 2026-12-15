@@ -238,6 +238,9 @@ JOINERS = ("-", "_", ".")
 # spells every one of them, and it is also what tells such a token from the quotes beside it, each
 # of which has a reading of its own - a dotted name is a field path, an upper-case one a module
 # constant or an environment variable, a suffixed one an artifact, and a hyphenated one a record.
+# Only a literal that is nothing but such a word is read as a module spelling one: a word cut out of
+# a longer literal is a word of a sentence, of a path or of a command line, and crediting those would
+# let the prose a module happens to write answer for a key nothing of it reads.
 A_WORD = re.compile(r"[a-z][a-z0-9_]*")
 # How a module names a whole family of keys instead of one: by the prefix they share. The training
 # compiler refuses every resource override at once against the literal `override_`, so a guide
@@ -245,6 +248,33 @@ A_WORD = re.compile(r"[a-z][a-z0-9_]*")
 # nothing but such a prefix is read this way: a prefix cut out of a longer literal would let any
 # key answer for every key sharing its first word, which passes vacuously.
 A_FAMILY = re.compile(r"[a-z][a-z0-9_]*_")
+# How a module runs a program instead of naming one: it hands a line to the sandbox it drives or to
+# a child of its own. Every such call in this checkout spells the runner as an attribute - of the
+# environment, of `subprocess`, of the event loop - which is also what tells it from a local helper
+# or from Python's own `exec` carrying the same spelling, so only an attribute call is read, and only
+# its first argument: that is the line being run, while a program named anywhere else in the module
+# is one being explained.
+RUNS_A_LINE = frozenset({
+    "call", "check_call", "check_output", "create_subprocess_exec", "create_subprocess_shell",
+    "exec", "Popen", "run",
+})
+# What stands in a line wherever it interpolates a value: a character no shell word can carry, so a
+# program whose name is itself assembled is read as no program rather than as the part spelled
+# around the gap.
+A_GAP = "\x00"
+# What a shell line spends on its own control flow. These words stand where a program does and run
+# nothing, so crediting them would let a module that only wrote a conditional answer for a program.
+SHELL_CONTROL = frozenset({
+    "case", "do", "done", "elif", "else", "esac", "fi", "for", "function", "if", "in", "then",
+    "until", "while",
+})
+# Where in such a line the program being run is spelled: at the start of it, or just after an operator
+# that ends the command before it. A word anywhere else is an argument, a flag, or the value of one -
+# including the program a conditional or a loop introduces directly, which is read as none, since a
+# word is credited here only where a shell would have finished the command before it. The word has to
+# stand alone as well: one continuing into a path, a suffix, an interpolation or an `=` is a file, a
+# longer program name, or a variable being assigned rather than a program being run.
+RUNS_A_PROGRAM = re.compile(rf"(?:^|&&|\|\||[;|(\n])\s*([a-z][a-z0-9_]*)(?![-\w.=/{A_GAP}])")
 
 
 # How a case of a test suite holds the message of the refusal it drove. The suite is written in two
@@ -2356,12 +2386,18 @@ def word_spellings(module: str) -> Spelled:
     one statement spells it. The whole module is therefore read, the same stance `written_segments`
     takes to a name: a word a module only binds locally answers, which under-reports a key that has
     been renamed everywhere but there, and under-reporting is the direction these readings fail in.
+
+    What is read of a literal is the whole of it, for the reason given at `A_WORD`: a word cut out of
+    a sentence the module renders or out of a command line it runs is not the module working in terms
+    of that word. A program such a line does run is held by `commands_run` instead, which states what
+    it is rather than crediting whoever happened to write it down.
     """
     words: set[str] = set()
     families: set[str] = set()
     for node in ast.walk(parsed(module)):
         if isinstance(node, ast.Constant) and isinstance(node.value, str):
-            words.update(A_WORD.findall(node.value))
+            if A_WORD.fullmatch(node.value):
+                words.add(node.value)
             if A_FAMILY.fullmatch(node.value):
                 families.add(node.value)
         elif isinstance(node, ast.Attribute):
@@ -2375,6 +2411,71 @@ def word_spellings(module: str) -> Spelled:
         elif isinstance(node, (ast.AsyncFunctionDef, ast.ClassDef, ast.FunctionDef)):
             words.add(node.name)
     return Spelled(frozenset(words), frozenset(families))
+
+
+def every_binding(tree: ast.Module) -> dict[str, tuple[ast.AST, ...]]:
+    """Return every expression the module binds to a plain name, gathered over all of its scopes.
+
+    A command line is assembled in the function that runs it, so the bindings of the module alone
+    would reach none of them. A name two scopes bind differently keeps both expressions and is
+    therefore followed nowhere, the way `bound_values` already treats a name bound twice: which of
+    the two lines runs is a question about the branch rather than about the module.
+    """
+    found: dict[str, list[ast.AST]] = {}
+    scopes = [tree, *(node for node in ast.walk(tree)
+                      if isinstance(node, (ast.AsyncFunctionDef, ast.ClassDef, ast.FunctionDef)))]
+    for scope in scopes:
+        for name, values in bound_values(scope).items():
+            found.setdefault(name, []).extend(values)
+    return {name: tuple(values) for name, values in found.items()}
+
+
+def run_line(tree: ast.Module, node: ast.AST, seen: frozenset[str] = frozenset()) -> str | None:
+    """Return the line one call is handed, with a gap wherever it interpolates a value.
+
+    A line built beside the call and handed over under a name is the same line, so a binding is
+    followed the way every other reading here follows one. An argument vector is read as its first
+    element, which is the program such a call runs, and a line this reading cannot resolve - built in
+    a comprehension, returned by a helper, decided by a branch - is reported as no line at all rather
+    than as the pieces around what it could not follow.
+    """
+    if isinstance(node, ast.Constant):
+        return node.value if isinstance(node.value, str) else None
+    if isinstance(node, ast.JoinedStr):
+        pieces = [run_line(tree, value, seen) for value in node.values]
+        return "".join(A_GAP if piece is None else piece for piece in pieces)
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+        pieces = [run_line(tree, node.left, seen), run_line(tree, node.right, seen)]
+        return "".join(A_GAP if piece is None else piece for piece in pieces)
+    if isinstance(node, (ast.List, ast.Tuple)):
+        return run_line(tree, node.elts[0], seen) if node.elts else None
+    if isinstance(node, ast.Name) and node.id not in seen:
+        bound = every_binding(tree).get(node.id, ())
+        if len(bound) == 1:
+            return run_line(tree, bound[0], seen | {node.id})
+    return None
+
+
+def commands_run(module: str) -> frozenset[str]:
+    """Read every program one module runs: the word in command position of each line it executes.
+
+    Not every bare word a fix quotes is a key. A row explains a bundle that would not extract by the
+    stream `tar` or `sha256sum` wrote, and what has to stay true of that sentence is not that some
+    module spells those words - a sentence of this module's own would spell them just as well - but
+    that the run really executes those programs, so that the operator reading the quoted stream is
+    reading the output of the command the row named. The line is therefore read off the call that
+    runs it, and only the words a shell would take as the program are credited, per `RUNS_A_PROGRAM`.
+    """
+    tree = parsed(module)
+    found: set[str] = set()
+    for node in ast.walk(tree):
+        if not (isinstance(node, ast.Call) and node.args and isinstance(node.func, ast.Attribute)
+                and node.func.attr in RUNS_A_LINE):
+            continue
+        line = run_line(tree, node.args[0])
+        if line is not None:
+            found.update(RUNS_A_PROGRAM.findall(line))
+    return frozenset(found) - SHELL_CONTROL
 
 
 @dataclass(frozen=True)
@@ -3188,6 +3289,10 @@ class Guide:
         with no path, no case and no extension around it means something only as a word some module
         works in terms of, which is what the column beside it names. What counts as such a word is
         decided by `A_WORD`, so every other quote of the cell is left to the reading that owns it.
+
+        A word quoted this way is not always a key: a fix may explain a failure by the stream a
+        program wrote. The two are spelled alike, so which of them a word is cannot be read off the
+        cell; a caller holds each word to `word_spellings` or to `commands_run` accordingly.
         """
         return [(message, module, token)
                 for message, module, cell in self.explained_rows(title)

@@ -107,6 +107,7 @@ from tests.guide_tables import (
     budget_figures,
     calls_to,
     command_entry_points,
+    commands_run,
     coverage,
     declared_hooks,
     definitions,
@@ -1757,6 +1758,70 @@ def test_a_module_refusing_a_family_of_keys_answers_for_every_member(tmp_path):
     assert spelled.spells("steps_per_hour"), "a key written out in full is spelled as itself"
     assert not spelled.spells("steps_per_minute"), \
         "a prefix inside a longer literal opens no family, or every key would answer for the rest"
+
+
+def test_a_word_cut_out_of_a_longer_literal_is_not_read_as_a_key_the_module_spells(tmp_path):
+    """A module writes far more words than it works in terms of: the sentence of a refusal, the path
+    of a file, the line it hands a shell. Crediting a word cut out of any of those would let the
+    module's own prose answer for a key nothing of it reads - a row could name the word `failed` and
+    pass - so what is read of a literal is the whole of it."""
+    module = written(tmp_path, """
+        async def extract(environment, contract, remote):
+            result = await environment.exec(f"tar -xzf {remote}/sources.tar.gz")
+            if result.return_code != 0:
+                raise RuntimeError(f"extraction failed: {result.stderr}")
+            return contract["launch_env"]
+    """)
+    spelled = word_spellings(module)
+
+    assert spelled.spells("launch_env"), "a literal that is nothing but a key is one it spells"
+    assert not spelled.spells("extraction") and not spelled.spells("failed"), \
+        "a word of a sentence the module renders is not a key the module works in terms of"
+    assert not spelled.spells("tar") and not spelled.spells("sources"), \
+        "neither is a word of a command line, which `commands_run` holds as the program it is"
+
+
+def test_the_program_a_line_runs_is_read_where_a_shell_would_begin_a_command(tmp_path):
+    """A fix may explain a failure by the stream a program wrote, and what holds such a sentence is
+    that the run executes that program. Which word of a line names it is a question about the line:
+    the first of it, and the first after each operator that ends the command before it, while an
+    argument, a flag, a variable being assigned and a name the line interpolates name no program."""
+    module = written(tmp_path, """
+        async def extract(environment, remote, python):
+            await environment.exec(
+                f"tar -xzf {remote}/sources.tar.gz -C {remote} "
+                f"&& cd {remote} && sha256sum -c sources.sha256",
+                timeout_sec=30,
+            )
+            await environment.exec(f"set -e\\nindex=/tmp/state\\nsudo -n rm -f $index\\n")
+            await environment.exec(f"{python} -m verify.probe")
+            print(f"ls -l {remote}")
+    """)
+
+    assert commands_run(module) == frozenset({"tar", "cd", "sha256sum", "set", "sudo"})
+
+
+def test_a_line_a_branch_assembles_under_a_name_is_read_as_the_line_it_runs(tmp_path):
+    """A branch builds its line beside the call and hands it over under a name, so reading only the
+    argument spelled at the call would miss the program every such branch runs. A vector is read as
+    its first element, for the same reason; a word a conditional introduces is read as no program,
+    which under-reports rather than crediting whatever follows a shell keyword."""
+    module = written(tmp_path, """
+        def poll(environment, subprocess, remote, rank):
+            command = f"bash -lc 'rm -f {remote}/state'"
+            if rank:
+                environment.exec(command, timeout_sec=30)
+            subprocess.run(["ffprobe", "-show_streams", remote], check=True)
+            environment.exec(f"if test -f {remote}.rc; then cat {remote}.rc; fi")
+    """)
+    run = commands_run(module)
+
+    assert "bash" in run, "the line a branch bound beside the call is the line that call runs"
+    assert "ffprobe" in run, "an argument vector names its program as the first of its elements"
+    assert not run & {"if", "then", "fi"}, \
+        "a word a line spends on its own control flow runs nothing and answers for no program"
+    assert "test" not in run and "cat" not in run, \
+        "nor is a command a conditional introduces read, since no operator ended the one before it"
 
 
 def test_a_fix_is_read_for_the_keys_it_names_and_not_for_what_is_quoted_beside_them(tmp_path):

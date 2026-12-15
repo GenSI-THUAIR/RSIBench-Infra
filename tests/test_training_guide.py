@@ -74,6 +74,7 @@ from tests.guide_tables import (
     budget_figures,
     calls_to,
     command_entry_points,
+    commands_run,
     coverage,
     dispatched_names,
     driven,
@@ -1206,19 +1207,20 @@ def test_every_key_a_fix_names_is_one_a_module_of_this_route_still_spells():
     tell it apart - so a renamed key leaves the row explaining a failure by a setting the route no
     longer has, with every other reading of this guide still green. Each is read against the module
     the row credits, and, where the refusing module is not the one that owns the key, against the
-    owner registered for it."""
+    owner registered for it; a word naming a program rather than a key is held by the reading below,
+    which states what such a word is instead of registering it as a key owned somewhere else."""
     read = [*GUIDE.named_keys("Troubleshooting"),
             *GUIDE.named_keys("Performance contract failures")]
     assert len(read) >= 60, \
         "docs/training.md must keep naming the keys an operator reads a failed branch by"
     for message, module, token in read:
-        if word_spellings(module).spells(token):
+        if word_spellings(module).spells(token) or token in commands_run(module):
             continue
         owner, reason = KEY_OWNERS.get(token, (None, None))
         assert owner is not None, (
-            f"docs/training.md explains {message!r} with {token!r}, but {module} does not spell "
-            f"it; name the key that module really reads, or register the module that owns the key "
-            "rather than leaving a fix pointing at a setting nothing has"
+            f"docs/training.md explains {message!r} with {token!r}, but {module} neither spells it "
+            f"nor runs a program by that name; name the key that module really reads, or register "
+            "the module that owns the key rather than leaving a fix pointing at a setting nothing has"
         )
         assert word_spellings(owner).spells(token), (
             f"docs/training.md explains {message!r} with {token!r}, registered as {owner}'s - "
@@ -1247,6 +1249,29 @@ def test_every_registered_key_owner_is_still_the_module_a_fix_has_to_be_read_aga
         assert unanswered, (
             f"every row naming {token!r} now credits a module that spells it, so the key has come "
             f"home from {owner}; drop its entry from KEY_OWNERS"
+        )
+
+
+def test_every_program_a_fix_names_is_one_the_module_it_credits_really_runs():
+    """Not every bare word of a fix is a key. One row explains a bundle that would not extract by
+    whichever stream `tar` or `sha256sum` wrote, because what failed is a command a pod ran rather
+    than anything the contract set, and holding such a word to the words some module spells would
+    credit a sentence of that module's own; registering it as a key owned elsewhere would say it is a
+    key, which it is not. Each is therefore held to the lines the credited module really executes, so
+    that the row goes on naming the command whose output the operator is about to read."""
+    read = [*GUIDE.named_keys("Troubleshooting"),
+            *GUIDE.named_keys("Performance contract failures")]
+    named = [(message, module, token) for message, module, token in read
+             if not word_spellings(module).spells(token) and token not in KEY_OWNERS]
+    assert len(named) >= 2, (
+        "docs/training.md must keep explaining a failed trusted-bundle check by the programs whose "
+        "stream the operator is sent to; nothing else here holds a word naming a command"
+    )
+    for message, module, token in named:
+        assert token in commands_run(module), (
+            f"docs/training.md explains {message!r} with {token!r}, but {module} runs no program by "
+            f"that name; name a command the module really runs, name the key it really reads, or "
+            "register the module that owns the key"
         )
 
 

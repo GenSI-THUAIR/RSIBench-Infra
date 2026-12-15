@@ -496,11 +496,14 @@ import below except PyAV.
   `tests/guide_tables.py:Guide.named_keys()` reads those words out of the fixes of a failure table,
   with `A_WORD` stating what is read at all, so the field paths, constants, records and artifacts
   quoted beside one are left to the readings that own them. `word_spellings()` reads what a module
-  spells back: the words of every text it builds, the keys it subscripts with, the attributes it
-  reads, the names it binds, the parameters and keywords it takes. The whole module is read rather
-  than any one statement, because the claim a fix makes is that the module still works in terms of
-  the word — the same stance `written_segments()` takes to a name — which means a key renamed
-  everywhere but one local is under-reported, the direction these readings are written to fail in.
+  spells back: every literal that is nothing but such a word, the keys it subscripts with, the
+  attributes it reads, the names it binds, the parameters and keywords it takes. The whole module is
+  read rather than any one statement, because the claim a fix makes is that the module still works in
+  terms of the word — the same stance `written_segments()` takes to a name — which means a key renamed
+  everywhere but one local is under-reported, the direction these readings are written to fail in. A
+  literal is read whole for the opposite reason: a word cut out of a sentence the module renders or
+  out of a line it runs is not the module working in terms of that word, and crediting one would let
+  a module's own prose answer for a key nothing of it reads.
   A module that refuses a whole family of keys by their shared prefix answers for every member,
   since that is what it really spells, and only a literal that is nothing but a prefix opens such a
   family: a prefix cut out of a longer literal would let any key answer for every key sharing its
@@ -512,6 +515,22 @@ import below except PyAV.
   registers those with the owner and the reason, held in both directions so an entry whose key has
   come home to its own row, or whose owner has stopped spelling it, is reported rather than left
   standing.
+- Not every bare word a fix quotes is a key. One row of `docs/training.md` explains a bundle that
+  would not extract by whichever stream `tar` or `sha256sum` wrote, because what failed is a command
+  a pod ran rather than anything a contract set, and the two kinds of word are spelled alike, so
+  which one a quote is cannot be read off the cell. Such a word is held to what the credited module
+  really runs: `tests/guide_tables.py:commands_run()` reads the line each call of `RUNS_A_LINE` is
+  handed — followed through the name a branch assembled it under, and through the first element of an
+  argument vector — and credits the word a shell would take as the program, which is the first of the
+  line and the first after each operator ending the command before it. A word spelled anywhere else
+  in the line names an argument, a flag, a variable being assigned or a program the line interpolates,
+  and a word a conditional introduces directly is read as none, which under-reports in the usual
+  direction; the words `SHELL_CONTROL` names run nothing at all. Registering these quotes as keys
+  owned elsewhere would state the opposite of what they are, so
+  `tests/test_training_guide.py:test_every_program_a_fix_names_is_one_the_module_it_credits_really_runs()`
+  holds every quote the key reading leaves to it, and keeps a floor under how many there are so that
+  neither a rewritten row nor a wider reading of a module's literals can leave this one answering
+  nothing.
 - A table that documents the fields of a receipt is read in both directions: a field no row lists
   is undocumented, and a row listing a field nothing writes is stale. Neither direction can be
   measured against one record, because a receipt rewritten when the work it describes ends carries
