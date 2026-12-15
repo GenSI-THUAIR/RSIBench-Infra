@@ -63,4 +63,7 @@ backend, and a non-Modal environment such as `--env docker` derives nothing at a
 
 `scripts/release/check_repo_health.py --only configs` verifies that each configuration points at
 tracked task directories, importable environment and verifier modules, and a relative jobs
-directory.
+directory. `tests/test_run_config_reads.py` reads the same files in the other direction - every key
+one declares, back against the modules that compile it, the Harbor job model it is validated
+against, and the keywords the class each import path names accepts - so a key that no longer
+reaches a run is reported here rather than accepted in silence by one.
