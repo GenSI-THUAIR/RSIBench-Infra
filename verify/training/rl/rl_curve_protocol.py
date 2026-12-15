@@ -442,6 +442,30 @@ def admission_block(policy: Mapping[str, Any]) -> Mapping[str, Any]:
     return gate_block(policy, "admission", ADMISSION_FIELDS, under=f"{CONTRACT}.gate_policy")
 
 
+def protocol_for(config: Mapping[str, Any], candidates: Sequence[Any]) -> Any:
+    """Return the curve protocol a contract pins, out of the ones the reader asking for it acts on.
+
+    Selecting a protocol is the first read of the per-branch file on a pod, before any protocol has
+    been chosen to read the rest of it, so the gate policy is settled here for every field a
+    protocol reads off it rather than for the one field the choice branches on: a contract that
+    declares no policy at all is refused by the block it owes rather than deeper in.
+
+    Each reader states which protocols it acts on, because the published set is not the whole set
+    for every one of them - the gate driver replays any of the three, while the preflight tool
+    beside it builds a manifest for the two PPO branches alone - and a version outside the set a
+    reader holds is refused by naming the versions inside it. Looking the version up in a mapping of
+    modules instead ends a tool run by hand with a bare key error that names neither the block the
+    version came out of nor the versions it would have been answered by.
+    """
+    version = gate_block(config, "gate_policy", POLICY_FIELDS)["version"]
+    for candidate in candidates:
+        if candidate.PROTOCOL == version:
+            return candidate
+    accepted = ", ".join(candidate.PROTOCOL for candidate in candidates)
+    raise ValueError(f"{CONTRACT}.gate_policy pins an unknown RL curve protocol: {version!r}; "
+                     f"this reader acts on {accepted}")
+
+
 def validate_families(policy: Mapping[str, Any], *, primary_paths=PRIMARY_PATHS) -> None:
     """Require both loss and grad_norm families enabled with valid thresholds."""
     families = policy["semantic_families"]

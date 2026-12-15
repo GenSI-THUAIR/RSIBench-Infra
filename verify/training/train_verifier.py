@@ -93,6 +93,19 @@ RL_DRIVER_SCRIPTS = (
 
 DRIVER_SCRIPTS = tuple(dict.fromkeys((*SFT_DRIVER_SCRIPTS, *RL_DRIVER_SCRIPTS)))
 
+# What the PPO preflight tool is run beside: the tool itself, the two branch protocols it builds a
+# manifest for, the base protocol both read the contract through, and the two modules those reach
+# for the workload and the frozen coverage checks. A pod gets this set and nothing else, so it is
+# also the set anything reading the tool as an operator does has to stand it up from.
+CURVE_PREFLIGHT_SCRIPTS = (
+    "rl_ppo_curve_preflight.py",
+    "rl_ppo_curve_protocol.py",
+    "rl_ppo_kl_curve_protocol.py",
+    "rl_curve_protocol.py",
+    "rl_objective.py",
+    "rl_performance_contract.py",
+)
+
 KIND_CONTRACTS = {
     "sft": (train_curve_protocol, "train_curve_driver.py", "sft_perf_driver.py"),
     "rl": (rl_curve_protocol, "rl_curve_driver.py", "rl_perf_driver.py"),
@@ -825,14 +838,7 @@ class TrainVerifier(GrmGradedVerifier):
             created = await self.environment.exec(f"mkdir -p {remote}", cwd="/tmp", timeout_sec=30)
             if created.return_code != 0:
                 raise _exec_failure(f"Failed to create {remote}", created)
-            for name in (
-                "rl_ppo_curve_preflight.py",
-                "rl_ppo_curve_protocol.py",
-                "rl_ppo_kl_curve_protocol.py",
-                "rl_curve_protocol.py",
-                "rl_objective.py",
-                "rl_performance_contract.py",
-            ):
+            for name in CURVE_PREFLIGHT_SCRIPTS:
                 await self.environment.upload_file(verifier_script(name), f"{remote}/{name}")
             config_path = directory / "config.json"
             config_path.write_text(json.dumps(config.raw))

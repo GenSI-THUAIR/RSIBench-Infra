@@ -6,12 +6,14 @@ Creates no model and emits no reward; large frozen files remain on mounted stora
 import json
 from pathlib import Path
 import sys
-from rl_ppo_curve_protocol import read_json
+from rl_curve_protocol import protocol_for, read_json
 import rl_ppo_curve_protocol
 import rl_ppo_kl_curve_protocol
 
 if __name__ == '__main__':
     config_path, output_path = map(Path, sys.argv[1:])
     config = read_json(config_path)
-    protocols = {p.PROTOCOL: p for p in (rl_ppo_curve_protocol, rl_ppo_kl_curve_protocol)}
-    output_path.write_text(json.dumps(protocols[config['gate_policy']['version']].build_preflight(config), indent=2, allow_nan=False)+'\n')
+    # This tool builds a manifest for the two PPO branches alone, so it hands the shared selection
+    # those two: a contract pinning any other version is refused by the versions it does build for.
+    protocol = protocol_for(config, (rl_ppo_curve_protocol, rl_ppo_kl_curve_protocol))
+    output_path.write_text(json.dumps(protocol.build_preflight(config), indent=2, allow_nan=False)+'\n')

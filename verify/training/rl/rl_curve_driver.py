@@ -18,10 +18,8 @@ from typing import Any
 
 from rl_curve_protocol import (
     LOSS_SOURCE,
-    POLICY_FIELDS,
     Frozen,
     candidate_config_fingerprint,
-    gate_block,
     grad_norm_contract,
     load_curve_assets,
     read_json,
@@ -41,17 +39,11 @@ from rl_performance_contract import require_frozen_coverage
 def protocol_for(config):
     """Select the curve protocol the contract pins, naming the block it is pinned in.
 
-    This is the first read of the per-branch file on the pod, so a contract that never declares a
-    gate policy is refused here with the block named rather than as a bare key error in a log tail.
+    This driver replays every published protocol, so it hands the shared selection the whole set;
+    the preflight tool beside it hands over the two branches it builds a manifest for.
     """
-    version = gate_block(config, "gate_policy", POLICY_FIELDS)["version"]
-    if version == rl_curve_protocol.PROTOCOL:
-        return rl_curve_protocol
-    if version == rl_ppo_curve_protocol.PROTOCOL:
-        return rl_ppo_curve_protocol
-    if version == rl_ppo_kl_curve_protocol.PROTOCOL:
-        return rl_ppo_kl_curve_protocol
-    raise ValueError(f"unknown RL curve protocol: {version}")
+    return rl_curve_protocol.protocol_for(
+        config, (rl_curve_protocol, rl_ppo_curve_protocol, rl_ppo_kl_curve_protocol))
 
 
 def _float32(value: float) -> float:
