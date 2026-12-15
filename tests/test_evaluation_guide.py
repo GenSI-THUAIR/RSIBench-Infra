@@ -38,6 +38,12 @@ create the directories a job's output is collected into. A name the run fills in
 driver's tag - is matched piece by piece around what the code interpolates, so a renamed receipt is
 reported rather than left documented, and an operator is never sent to a file nothing produces.
 
+A fix names keys as well as files - the contract setting a run was refused over, the field of the
+receipt carrying the verdict - and a bare word like that is held to the module the row already
+credits. Every fix of this route explains a message by keys the module raising it reads, so no
+register of owners is needed here: a word some other module would have to answer for means the row
+credits the wrong code, and the reading is the same one the training guide applies to its own.
+
 One row is held against more than its own text. The note a silent process leaves cannot be
 explained by the log it did not write, so its row names what that process was handed instead: the
 receipts it sends an operator to are bound to the modules that write them, and the two processes it
@@ -90,6 +96,7 @@ from tests.guide_tables import (
     stated_name,
     string_literals,
     unexplained,
+    word_spellings,
 )
 from verify.delivery import serve_controller
 from verify.inference import infer_verifier
@@ -616,6 +623,26 @@ def test_every_artifact_the_sections_name_is_one_this_route_still_writes():
             f"docs/evaluation.md names {token!r} in a sentence, but no module of this route writes "
             f"{', '.join(unwritten)}; name the file the run really produces, or drop the name "
             "rather than leaving one nothing writes"
+        )
+
+
+def test_every_key_a_fix_names_is_one_the_module_beside_it_still_spells():
+    """Before a fix names a file it names a key: the contract setting a run was refused over, the
+    field of the receipt carrying the verdict, the count an operator compares against a deadline.
+    That word is the last quote of the sentence nothing else here holds - it has no path, no case
+    and no extension to tell it apart - so a renamed key leaves the row explaining a failure by a
+    setting that no longer exists. Every one is read against the module the row already credits,
+    which for this guide is where each of them lives: a fix of this route explains a message by the
+    keys the module raising it reads, so a word that needs some other module to answer for it is a
+    sign the row is crediting the wrong code rather than something to register."""
+    read = [*GUIDE.named_keys(HOST), *GUIDE.named_keys(JOB)]
+    assert len(read) >= 12, \
+        "docs/evaluation.md must keep naming the keys an operator reads a failed trial by"
+    for message, module, token in read:
+        assert word_spellings(module).spells(token), (
+            f"docs/evaluation.md explains {message!r} with {token!r}, but {module} no longer "
+            f"spells it; name the key that module really reads, or credit the module that owns "
+            "the key rather than leaving a fix pointing at a setting nothing has"
         )
 
 

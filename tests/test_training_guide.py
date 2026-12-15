@@ -39,6 +39,13 @@ that piece. Where a fix names the file to open instead, that name is held agains
 still writes - the verification tree together with the platform adapters that create a job's
 directories - so a driver log or a trial directory renamed in the code is reported rather than left
 documented, and nobody is sent to a file nothing produces.
+A fix names keys as well as files - the runtime section a contract was refused over, the budget a
+branch ran out of, the kind of replay a step went non-finite in - and a bare word like that is the
+last quote of the sentence nothing else here holds. Each is read against the module its own row
+credits, which answers for most of them, and the rest are registered against the module that owns
+the key: a refusal is often about a key some other module of the route reads, and the row is right
+to go on crediting the module whose traceback an operator will meet. That register is read in both
+directions too, so a key that has come home to its own row is reported rather than left exempt.
 """
 from __future__ import annotations
 
@@ -83,6 +90,7 @@ from tests.guide_tables import (
     shapes,
     string_literals,
     unexplained,
+    word_spellings,
 )
 from verify.grading import service_liveness
 from verify.training.sft import sft_multimodal
@@ -212,6 +220,34 @@ DRIVEN_BY = {
     COMPILER: ("tests/test_training_run.py",),
     VERIFIER: ("tests/test_train_verifier_host.py", "tests/test_train_detached_driver.py",
                "tests/test_network_preflight.py"),
+}
+# The protocol a pinned curve replay is scored under, which declares the kinds a replay can be, and
+# the audit that reads an FP8 task's coverage block. Neither has a row of its own in this table;
+# each is named below as the module that owns a key some other row explains a failure by.
+CURVE_PROTOCOL = "verify/training/train_curve_protocol.py"
+FP8_COVERAGE = "verify/training/fp8_coverage.py"
+# The keys a fix names that the module in its own row does not spell, each registered against the
+# module that does, with the reason the row credits another. A row names the module whose refusal
+# an operator will read, and a refusal is often about a key some other module of the route owns:
+# the offline compiler rejects a section of the inference run configuration by name without reading
+# it, and the delivery helpers both routes share poll against budgets this route's verifier opened
+# and topologies it attests. Crediting the refusing module is right - it is where the traceback
+# comes from - so the owner is registered here rather than moved into the row, and the register is
+# held in both directions: an entry whose key the row's own module has started spelling, or whose
+# owner has stopped spelling it, is reported instead of being left standing.
+KEY_OWNERS = {
+    "resources": (RUN_CONFIG, "an inference runtime section, refused here without being read"),
+    "baseline_policy": (RUN_CONFIG, "an inference runtime section, refused the same way"),
+    "evaluation_mode": (RUN_CONFIG, "an inference runtime section, refused the same way"),
+    "launch_env": (VERIFIER, "the launch variables task.yaml owns and this verifier hands on"),
+    "gpus_per_node": (VERIFIER, "the branch topology this verifier attests before a helper polls"),
+    "readiness_timeout_sec": (VERIFIER, "the phase budget this verifier opens around the polling"),
+    "driver_timeout_sec": (VERIFIER, "the phase budget this verifier gives a detached driver"),
+    "steps_per_hour": (VERIFIER, "the rate this verifier publishes out of the total being checked"),
+    "fp8_coverage": (FP8_COVERAGE, "the contract block the coverage audit itself reads"),
+    "hf_processor": (SFT_DRIVER, "the renderer the trusted driver selects this helper to be"),
+    "sft": (CURVE_PROTOCOL, "a replay kind the pinned curve protocol declares"),
+    "opd": (CURVE_PROTOCOL, "a replay kind the pinned curve protocol declares"),
 }
 TASKS = ("train-mimo-7b-sft-fp8", "train-qwen3-4b-longctxgrpo")
 YAML_FENCE = re.compile(r"^```yaml\n(.*?)^```", re.DOTALL | re.MULTILINE)
@@ -1160,6 +1196,57 @@ def test_every_artifact_the_sections_name_is_one_this_route_still_writes():
             f"docs/training.md names {token!r} in a sentence, but nothing of this route writes "
             f"{', '.join(unwritten)}; name the file the run really produces, or drop the name "
             "rather than leaving one nothing writes"
+        )
+
+
+def test_every_key_a_fix_names_is_one_a_module_of_this_route_still_spells():
+    """Before a fix names a file it names a key: the section a contract was refused over, the
+    budget a branch ran out of, the kind of replay a step went non-finite in. That word is the last
+    quote of the sentence nothing else here holds - it carries no path, no case and no extension to
+    tell it apart - so a renamed key leaves the row explaining a failure by a setting the route no
+    longer has, with every other reading of this guide still green. Each is read against the module
+    the row credits, and, where the refusing module is not the one that owns the key, against the
+    owner registered for it."""
+    read = [*GUIDE.named_keys("Troubleshooting"),
+            *GUIDE.named_keys("Performance contract failures")]
+    assert len(read) >= 60, \
+        "docs/training.md must keep naming the keys an operator reads a failed branch by"
+    for message, module, token in read:
+        if word_spellings(module).spells(token):
+            continue
+        owner, reason = KEY_OWNERS.get(token, (None, None))
+        assert owner is not None, (
+            f"docs/training.md explains {message!r} with {token!r}, but {module} does not spell "
+            f"it; name the key that module really reads, or register the module that owns the key "
+            "rather than leaving a fix pointing at a setting nothing has"
+        )
+        assert word_spellings(owner).spells(token), (
+            f"docs/training.md explains {message!r} with {token!r}, registered as {owner}'s - "
+            f"{reason} - but that module no longer spells it either"
+        )
+
+
+def test_every_registered_key_owner_is_still_the_module_a_fix_has_to_be_read_against():
+    """The register above is read in both directions, like every table held here. An entry whose
+    key the module of its own row has started spelling answers nothing any more and should come out
+    - the row explains itself - and an entry pointing at a module of neither this route nor the
+    schemas it compiles a branch from would let a tool or a fixture spelling the same word stand in
+    for the code an operator was sent to."""
+    read = [*GUIDE.named_keys("Troubleshooting"),
+            *GUIDE.named_keys("Performance contract failures")]
+    for token, (owner, reason) in sorted(KEY_OWNERS.items()):
+        assert owner in ROUTE or owner in RECORDERS, (
+            f"{token!r} is registered as {owner}'s - {reason} - but that is not a module of this "
+            "route or of the schemas a branch is compiled from"
+        )
+        quoting = [(message, module) for message, module, found in read if found == token]
+        assert quoting, \
+            f"no fix of docs/training.md names {token!r} any more; drop its entry from KEY_OWNERS"
+        unanswered = [message for message, module in quoting
+                      if not word_spellings(module).spells(token)]
+        assert unanswered, (
+            f"every row naming {token!r} now credits a module that spells it, so the key has come "
+            f"home from {owner}; drop its entry from KEY_OWNERS"
         )
 
 

@@ -35,6 +35,14 @@ on both sides too: a fix is held to the name its route still writes, while a sen
 where the name it gives is placed in a run's own tree, because prose also quotes the checkout, the
 image and the task a submission was packed from.
 
+The keys a fix names are read off the whole module rather than off any one statement, because what
+such a sentence claims is that the module still works in terms of the word - as a literal, as a
+field it reads, as a parameter it takes - and a module refusing a family of keys by their shared
+prefix spells every member. Both the reach of that reading and its limits are held here: what is
+read out of a fix is the bare lower-case word, the quotes beside it being each some other reading's,
+and a family is opened only by a literal that is nothing but a prefix, since a prefix cut out of a
+longer literal would let any key answer for every key sharing its first word.
+
 A table that covers a module completely is read the other way round as well, so the raised side is
 read per `raise` statement rather than per literal: what a row has to cover is a rejection, and the
 exception each one builds is what separates a failure an operator reads from an invariant about the
@@ -134,6 +142,7 @@ from tests.guide_tables import (
     unexplained,
     unregistered,
     verdicts,
+    word_spellings,
 )
 
 FLOOR = "step count below the floor"
@@ -1703,6 +1712,72 @@ def test_a_name_a_guide_only_quotes_is_not_read_as_one_its_sentences_give(tmp_pa
         "| `gate replay failed` | `gate.py` | Read `stale-gate-result.json` |\n")
 
     assert Guide(str(guide)).prose_artifacts() == ("reward.json",)
+
+
+def test_a_key_a_module_works_in_terms_of_is_read_wherever_the_module_spells_it(tmp_path):
+    """A fix names the key an operator has to look at, and a module works in terms of a key in more
+    than one way: it subscripts a block with the literal, reads it off a contract as an attribute,
+    takes it as a parameter, hands it on at a keyword. Each of those is the module still spelling
+    the word, which is all such a sentence claims, so each is read - and a word belonging to no
+    module of the route is not spelled by the one being read however the sentence puts it."""
+    module = written(tmp_path, """
+        def attest(contract, readiness_timeout_sec):
+            granted = contract.gpus_per_node
+            return poll(contract["launch_env"], budget=readiness_timeout_sec, nodes=granted)
+    """)
+    spelled = word_spellings(module)
+
+    assert spelled.spells("launch_env"), "a key a module subscripts a block with is one it spells"
+    assert spelled.spells("gpus_per_node"), "so is a field it reads off a contract"
+    assert spelled.spells("readiness_timeout_sec") and spelled.spells("nodes"), \
+        "so are the parameter it takes a value under and the keyword it hands one on at"
+    assert spelled.spells("granted") and spelled.spells("attest"), \
+        "a name the module binds is read as well, which under-reports rather than invents a key"
+    assert not spelled.spells("driver_timeout_sec"), \
+        "a key this module never writes must not be answered for by the words around it"
+
+
+def test_a_module_refusing_a_family_of_keys_answers_for_every_member(tmp_path):
+    """Some refusals are about a prefix rather than a key: the training compiler rejects every
+    resource override at once against the literal `override_`, and a guide naming two members of
+    that family names exactly what the module spells. Only a literal that is nothing but such a
+    prefix opens a family - a prefix cut out of a longer literal would let any key answer for every
+    key sharing its first word, which is how this reading could pass without reading anything."""
+    module = written(tmp_path, """
+        def compile(environment, summary):
+            if any(key.startswith("override_") for key in environment):
+                raise ValueError("hardware overrides are forbidden")
+            return summary["steps_per_hour"]
+    """)
+    spelled = word_spellings(module)
+
+    assert spelled.families == frozenset({"override_"})
+    assert spelled.spells("override_gpus") and spelled.spells("override_cpus"), \
+        "a member of the family the module refuses whole is a key it names"
+    assert spelled.spells("steps_per_hour"), "a key written out in full is spelled as itself"
+    assert not spelled.spells("steps_per_minute"), \
+        "a prefix inside a longer literal opens no family, or every key would answer for the rest"
+
+
+def test_a_fix_is_read_for_the_keys_it_names_and_not_for_what_is_quoted_beside_them(tmp_path):
+    """A fix quotes a key next to a field path, a constant, a record, a file and a piece of its own
+    message, and each of those is held by a reading of its own: resolving them here would hold a
+    receipt name or an environment variable to the words one module happens to spell. What is read
+    is stated - a bare lower-case word, undotted and unsuffixed - which is how this repository
+    spells the keys of a contract and the values they take and nothing else."""
+    guide = tmp_path / "guide.md"
+    guide.write_text(
+        "# Run\n\n## Troubleshooting\n\n| Message | Raised by | Cause and fix |\n"
+        "| --- | --- | --- |\n"
+        "| `gate replay failed` | `gate.py` | The replay declares `training_kind` other than "
+        "`sft`, or `scoring.gate_policy.version` names a protocol `rl_gate.TRUSTED_LOSS` has no "
+        "entry for. Read `gate-result.json`, the `curve-gate/1` record beside it, and the lines "
+        "prefixed `Rank-0` |\n")
+
+    assert Guide(str(guide)).named_keys("Troubleshooting") == [
+        ("gate replay failed", "gate.py", "training_kind"),
+        ("gate replay failed", "gate.py", "sft"),
+    ]
 
 
 def test_a_budget_is_read_for_the_figures_the_module_arrives_at_it_with(tmp_path):

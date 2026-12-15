@@ -82,6 +82,20 @@ is consulted by name alone, so a record the harness leaves whose name a file of 
 share is left unread as well - under-reporting a name rather than reporting a correct sentence,
 which is the direction every reading here is written to fail in.
 
+The same fix names the key an operator has to look at - the setting a run was refused over, the
+value a field has to carry - and a bare word is the last quote of that sentence nothing holds: it
+has no path, no case and no extension to tell it apart from prose, so each of the readings above
+passes it over, and a renamed key leaves the sentence sending someone to a setting that no longer
+exists. Such a word is held against the module the row credits, read as every word that module
+still spells - in the texts it builds, in the attributes and keys it reads, in the names it binds
+and the parameters it takes. The spelling is what is read rather than any one statement, because
+the claim a fix makes is that the module still works in terms of that word and not that it writes
+it in one place; a module refusing a whole family of keys by their shared prefix answers for every
+member, since that is what it really spells. A row crediting the module that raises a message is
+right to credit it even where the key belongs to another module of the route, so those are
+registered by hand, with the owner and the reason, and the register is held in both directions: an
+entry whose key has come home to the row's own module is reported rather than left standing.
+
 Coverage is read by specificity rather than by bare containment, because a row quotes only the
 fixed part of a message: a short quote also matches the longer message of a different rejection,
 which would let the row covering it stand in for a rejection that has no row of its own. It is
@@ -219,6 +233,18 @@ A_NAME = re.compile(r"\w")
 # carrying one of these, or a gap, was put together from parts, which is what a module spelling it
 # has to have done before text another module appends may be read as extending it.
 JOINERS = ("-", "_", ".")
+# A bare word a fix quotes: the key of a contract block or of a receipt, the value such a key is
+# set to, the parameter a helper takes it under. Lower-case and undotted is how this repository
+# spells every one of them, and it is also what tells such a token from the quotes beside it, each
+# of which has a reading of its own - a dotted name is a field path, an upper-case one a module
+# constant or an environment variable, a suffixed one an artifact, and a hyphenated one a record.
+A_WORD = re.compile(r"[a-z][a-z0-9_]*")
+# How a module names a whole family of keys instead of one: by the prefix they share. The training
+# compiler refuses every resource override at once against the literal `override_`, so a guide
+# naming two members of that family names what the module really spells. Only a literal that is
+# nothing but such a prefix is read this way: a prefix cut out of a longer literal would let any
+# key answer for every key sharing its first word, which passes vacuously.
+A_FAMILY = re.compile(r"[a-z][a-z0-9_]*_")
 
 
 # How a case of a test suite holds the message of the refusal it drove. The suite is written in two
@@ -2303,6 +2329,55 @@ def artifact_names(modules: Iterable[str]) -> ArtifactNames:
 
 
 @dataclass(frozen=True)
+class Spelled:
+    """The bare words one module still spells, and the key families it names by prefix.
+
+    A family is kept apart from the words themselves because it answers for keys the module never
+    writes out: what it states is that the module handles every key under a prefix, so a guide may
+    name a member the code has no literal for. Only a literal that is nothing but a prefix opens
+    one, for the reason given at `A_FAMILY`.
+    """
+
+    words: frozenset[str]
+    families: frozenset[str]
+
+    def spells(self, word: str) -> bool:
+        """Say whether the module writes this word itself or names the family it belongs to."""
+        return word in self.words or any(word.startswith(family) for family in self.families)
+
+
+def word_spellings(module: str) -> Spelled:
+    """Read every bare word one module spells: in a text it builds, or as a name it binds or reads.
+
+    Where in the module the word is spelled is not what a fix claims. A row sends an operator to a
+    key with the sentence "the contract sets `launch_env`", and what has to stay true of that is
+    that the module still works in terms of that word - as a literal it subscripts a block with, as
+    the attribute of a contract it reads, as the parameter it takes the value under - not that any
+    one statement spells it. The whole module is therefore read, the same stance `written_segments`
+    takes to a name: a word a module only binds locally answers, which under-reports a key that has
+    been renamed everywhere but there, and under-reporting is the direction these readings fail in.
+    """
+    words: set[str] = set()
+    families: set[str] = set()
+    for node in ast.walk(parsed(module)):
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            words.update(A_WORD.findall(node.value))
+            if A_FAMILY.fullmatch(node.value):
+                families.add(node.value)
+        elif isinstance(node, ast.Attribute):
+            words.add(node.attr)
+        elif isinstance(node, ast.Name):
+            words.add(node.id)
+        elif isinstance(node, ast.arg):
+            words.add(node.arg)
+        elif isinstance(node, ast.keyword) and node.arg is not None:
+            words.add(node.arg)
+        elif isinstance(node, (ast.AsyncFunctionDef, ast.ClassDef, ast.FunctionDef)):
+            words.add(node.name)
+    return Spelled(frozenset(words), frozenset(families))
+
+
+@dataclass(frozen=True)
 class Receipt:
     """The keys one module writes into the record of one schema, and the literals each key takes.
 
@@ -3103,6 +3178,20 @@ class Guide:
         return [(message, module, token)
                 for message, module, cell in self.explained_rows(title)
                 for token in self.quotes(cell) if names_artifact(token)]
+
+    def named_keys(self, title: str) -> list[tuple[str, str, str]]:
+        """Return every bare word the fixes of one failure table name, with the module beside it.
+
+        A fix tells an operator which key to look at - the setting a run was refused over, the key
+        of the receipt carrying the verdict, the value a field has to be set to - and a bare word is
+        the one quote in that sentence nothing read against the whole repository can hold: a name
+        with no path, no case and no extension around it means something only as a word some module
+        works in terms of, which is what the column beside it names. What counts as such a word is
+        decided by `A_WORD`, so every other quote of the cell is left to the reading that owns it.
+        """
+        return [(message, module, token)
+                for message, module, cell in self.explained_rows(title)
+                for token in self.quotes(cell) if A_WORD.fullmatch(token)]
 
     def prose_artifacts(self) -> tuple[str, ...]:
         """Return every file and directory the sentences of the guide send a reader to.
