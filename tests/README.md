@@ -665,6 +665,18 @@ import below except PyAV.
   to a definition of it. The value a keyword carries is not read either — `force_build=False` and
   `force_build=True` name the same parameter of the same definition, and which one a sentence
   chooses is its own business.
+- A curve protocol is identified by the version a gate policy pins it under, so no two of them may
+  bind the same one: selecting a protocol matches that version against the candidates a reader hands
+  over and answers with the first that carries it, which makes a shared version a contract read by
+  the wrong protocol rather than an error anybody sees.
+  `tests/test_curve_contract_blocks.py:identities()` reads the version every training-route payload
+  binds off the manifest shipping it, so a fifth protocol is registered by shipping it on that route
+  and loading it in that module — until it is loaded there, the reading reports it rather than
+  holding it to anything. Two lists of those versions are kept by hand and read back against the
+  protocols: the candidate set each reader states, since a module binding no identity reaches a pod
+  as an attribute error, and `CURVE_PROTOCOLS` in the legacy checkpoint driver, which cannot derive
+  it — the modules ship from two directories and are imported flat on a pod — and which decides the
+  gate keys a configuration owes and whether that driver refuses a curve task at all.
 - A check that must keep a TCP port to itself either holds the socket for as long as it needs the
   port, or reserves one outside the window `/proc/sys/net/ipv4/ip_local_port_range` names. A port
   read back from a `bind(0)` that was then closed is not reserved: on a busy host the kernel hands

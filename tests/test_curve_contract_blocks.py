@@ -20,9 +20,13 @@ which is read for the verdict a run is refused on and for the identifier its cal
 bound to. Held with them is the name each of the three blocks is read under, because a block name is
 written both where the block is indexed and into the refusals raised under it: renaming one at the
 read alone would leave a scored run pointed at a path its contract no longer has, which is a wrong
-answer rather than an error. The host loader's reading of the document these two blocks sit in is in
-`test_train_verifier_host.py`, and what an admitted contract is held to beyond declaring these
-fields is in `test_rl_gate.py` and the per-protocol driver suites.
+answer rather than an error. Held beside them is the version each protocol is pinned under, because
+selecting a protocol is a match against the versions its candidates bind: two protocols pinned under
+one version are answered by whichever a reader hands over first, and the frozen list of versions the
+legacy driver branches on would go on naming a protocol nothing binds. The host loader's reading of
+the document these two blocks sit in is in `test_train_verifier_host.py`, and what an admitted
+contract is held to beyond declaring these fields is in `test_rl_gate.py` and the per-protocol
+driver suites.
 """
 from __future__ import annotations
 
@@ -30,29 +34,44 @@ import ast
 import copy
 from pathlib import Path
 import re
+from types import SimpleNamespace
 
 import pytest
 
 from schemas.build import load_yaml
 from tests.guide_tables import parsed
 from tests.test_sft_driver_inputs import section_fields
-from verify.resources import payload_module
+from verify.resources import PAYLOADS, payload_module
 
 base_protocol = payload_module("rl_curve_protocol.py")
 sft_protocol = payload_module("train_curve_protocol.py")
 ppo_protocol = payload_module("rl_ppo_curve_protocol.py")
 kl_protocol = payload_module("rl_ppo_kl_curve_protocol.py")
 driver_module = payload_module("rl_curve_driver.py")
+train_driver = payload_module("rl_train_driver.py")
 
 ROOT = Path(__file__).resolve().parents[1]
 TASKS = (ROOT / "tasks/train-mimo-7b-sft-fp8", ROOT / "tasks/train-qwen3-4b-longctxgrpo")
-# Every published curve protocol, by the version a gate policy pins it under, so a contract is read
-# through the protocol it names rather than through one this file pairs with its task by hand.
-PROTOCOLS = {module.PROTOCOL: module
-             for module in (base_protocol, sft_protocol, ppo_protocol, kl_protocol)}
-MODULES = ("verify/training/rl/rl_curve_protocol.py", "verify/training/train_curve_protocol.py",
-           "verify/training/rl/rl_ppo_curve_protocol.py",
-           "verify/training/rl/rl_ppo_kl_curve_protocol.py")
+# The route of the payload bundle these protocols ship on, which is what makes the set of them
+# readable at all: a curve protocol is a training payload that binds a version, not a module this
+# file remembers to name.
+ROUTE = "training"
+
+
+def source(module) -> str:
+    """Return the repository path the payload bundle ships one imported module from."""
+    return f"verify/{PAYLOADS[f'{module.__name__}.py']}"
+
+
+# Every published curve protocol, the base one first because the other three are built on it and
+# the readings below resolve a name against it.
+CURVE = (base_protocol, sft_protocol, ppo_protocol, kl_protocol)
+# Each of them by the version a gate policy pins it under, so a contract is read through the
+# protocol it names rather than through one this file pairs with its task by hand.
+PROTOCOLS = {module.PROTOCOL: module for module in CURVE}
+# Where each of them is parsed from, read off the manifest that ships it rather than written out a
+# second time, so a source read below cannot be one of a module this file never loaded.
+MODULES = tuple(source(module) for module in CURVE)
 CONTRACT = base_protocol.CONTRACT
 # Each block by the name the protocols spell it under - which is both the path an author edits it at
 # and the word every refusal raised under it carries - by the name it is bound to inside those
@@ -502,3 +521,132 @@ def test_the_admission_receipt_is_refused_under_the_policy_block_by_the_name_tha
     assert str(short.value) == missing_fields(
         RECEIPT, base_protocol.ADMISSION_FIELDS, under=moved
     )
+
+
+# --- the version each protocol is pinned under ---------------------------------------------------
+
+
+def identities() -> dict[str, str]:
+    """Return the protocol identity each training-route payload binds, by the path it ships at.
+
+    A curve protocol is what ships beside the drivers and binds a version at module level, which is
+    what lets the set of them be read instead of listed: the manifest that ships a module answers
+    whether it exists, so a protocol added to that route reaches the readings below as soon as it
+    binds an identity rather than when somebody remembers to write it down twice.
+    """
+    found: dict[str, str] = {}
+    for shipped in sorted(PAYLOADS.values()):
+        if not (shipped.startswith(ROUTE) and shipped.endswith(".py")):
+            continue
+        version = module_constants(f"verify/{shipped}").get("PROTOCOL")
+        if version is not None:
+            found[f"verify/{shipped}"] = version
+    return found
+
+
+def pinning(version) -> dict:
+    """Return a contract pinning one version and declaring the rest of what a selection reads."""
+    policy = {field: {} for field in base_protocol.POLICY_FIELDS}
+    return {POLICY_BLOCK: {**policy, "version": version}}
+
+
+def selections() -> dict[str, tuple[str | None, ...]]:
+    """Return the candidate set each reader hands the shared selection, by where it hands it over."""
+    found: dict[str, tuple[str | None, ...]] = {}
+    for shipped in sorted(PAYLOADS.values()):
+        if not (shipped.startswith(ROUTE) and shipped.endswith(".py")):
+            continue
+        path = f"verify/{shipped}"
+        for node in ast.walk(parsed(path)):
+            if (isinstance(node, ast.Call) and len(node.args) >= 2
+                    and isinstance(node.args[1], ast.Tuple)
+                    and "protocol_for" in (getattr(node.func, "id", None),
+                                           getattr(node.func, "attr", None))):
+                found[f"{path}:{node.lineno}"] = tuple(
+                    getattr(element, "id", None) or getattr(element, "attr", None)
+                    for element in node.args[1].elts)
+    return found
+
+
+def test_every_curve_protocol_the_bundle_ships_is_pinned_under_a_version_no_other_one_binds():
+    """A pinned version is selected by matching it against the versions the candidates bind, in the
+    order the reader asking for one hands them over, so the version is a protocol's identity. With
+    two protocols sharing one, every reader of a contract pinning it answers with whichever comes
+    first - the gate driver replaying all three, the preflight tool beside it, the host loader
+    branching on the version it was handed, and the table in this file pairing a published contract
+    with the protocol that reads it, which would hold one of them and drop the other - and a version
+    a reader does not act on is refused by a list naming the shared one twice. None of that is an
+    error anywhere, so it is held here, over the protocols the bundle ships rather than over a list
+    of modules kept by hand.
+    """
+    shipped = identities()
+    assert shipped == {source(module): module.PROTOCOL for module in CURVE}, (
+        f"the training route ships {sorted(shipped)} binding a curve protocol identity and this "
+        f"file loads {sorted(MODULES)}; a protocol shipped beside the drivers is held to the blocks "
+        f"it reads a contract for, the version it is pinned under, and the legacy driver's list of "
+        f"versions only once it is loaded here"
+    )
+    pinned: dict[str, list[str]] = {}
+    for path, version in shipped.items():
+        pinned.setdefault(version, []).append(path)
+    shared = {version: paths for version, paths in pinned.items() if len(paths) > 1}
+    assert shared == {}, (
+        f"these protocols are pinned under a version another one binds too: {shared}; a contract "
+        f"pinning it is answered by whichever of them the reader selecting one hands over first"
+    )
+
+
+def test_two_protocols_pinned_under_one_version_leave_a_selection_answering_with_the_first():
+    """What the reading above stands in front of, acted out on candidates built here: the selection
+    returns the first module whose version matches and never reaches the second, and a version
+    outside the set is refused by a list carrying the shared one once per candidate. Neither is an
+    error, and a protocol selected that way reads a contract admitted for the other one.
+    """
+    first = SimpleNamespace(PROTOCOL="rl-curve/97")
+    second = SimpleNamespace(PROTOCOL="rl-curve/97")
+    assert base_protocol.protocol_for(pinning("rl-curve/97"), (first, second)) is first
+    with pytest.raises(ValueError) as refusal:
+        base_protocol.protocol_for(pinning("rl-curve/98"), (first, second))
+    assert str(refusal.value).endswith("this reader acts on rl-curve/97, rl-curve/97")
+
+
+def test_the_driver_a_curve_task_is_kept_out_of_lists_exactly_the_versions_these_protocols_bind():
+    """The legacy checkpoint driver branches on a frozen list of curve versions three times: for the
+    gate keys a configuration owes, for whether sampler probe prompts are counted into the prompts a
+    profile loads, and for refusing its own command line a curve task while naming the driver to run
+    instead. Nothing there can derive the list - the modules binding these versions ship from two
+    directories of the bundle and are imported flat on a pod, which a checkout cannot do - so it is
+    written out, and a version renamed or added at its constant would leave it naming one nothing
+    binds: the refusal that sends an operator to the curve driver is then not raised at all.
+    """
+    assert set(train_driver.CURVE_PROTOCOLS) == set(PROTOCOLS), (
+        f"the legacy driver branches on {sorted(train_driver.CURVE_PROTOCOLS)} and these protocols "
+        f"bind {sorted(PROTOCOLS)}; a curve task pinning a version that list omits is read for the "
+        f"legacy gate keys and accepted by the checkpoint command line"
+    )
+
+
+def test_each_reader_hands_the_selection_candidates_out_of_the_protocols_shipped_beside_it():
+    """Each reader states the protocols it acts on, because the published set is not the whole set
+    for every one of them, and the set it states is read here off the call it hands over: a module
+    binding no identity reaches a pod as an attribute error rather than as a refusal naming the
+    versions a contract could have pinned, and one handed over twice is carried twice by that
+    refusal. Which protocols a reader holds is its own call; that they are protocols at all is not.
+    """
+    handed = selections()
+    assert len(handed) >= 2, (
+        f"only {sorted(handed)} hands the shared selection a candidate set, and both the gate "
+        f"driver and the preflight tool beside it do; a reading finding fewer has stopped finding "
+        f"the call rather than found a reader that stopped making it"
+    )
+    shipped = {module.__name__ for module in CURVE}
+    for where, candidates in handed.items():
+        unknown = sorted(repr(name) for name in set(candidates) - shipped)
+        assert unknown == [], (
+            f"{where} hands the selection {', '.join(unknown)}, which binds no curve protocol "
+            f"identity; reading `PROTOCOL` off it ends the run as an attribute error on a pod"
+        )
+        assert len(set(candidates)) == len(candidates), (
+            f"{where} hands the selection {candidates}, where one protocol is handed over twice; a "
+            f"version it does not act on is then refused by a list naming that one twice"
+        )
