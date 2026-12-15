@@ -23,6 +23,7 @@ from scripts.release.check_repo_health import (
     CONSTANT_NAME,
     EXECUTABLE_MODE,
     NON_ENGLISH_EXEMPTIONS,
+    RECORDED_FIELDS,
     UNREACHED_EXEMPTIONS,
     Repo,
     anchor_slug,
@@ -587,6 +588,18 @@ def probe_command(submission_dir):
 def rejection(submission):
     return None if submission.get("size_bytes") else "no measured size"
 """
+# A typed model as the schemas of this repository declare one: the fields of a contract block are
+# class-level annotations, and the block is reached field by field by `model_validate` rather than by
+# any subscript of the module, so the annotation is the only place the key is spelled at all.
+MODEL_MODULE = """
+class Calibration(BaseModel):
+    method: str
+    sample_count: int = 0
+
+
+def admitted(calibration):
+    return Calibration.model_validate(calibration)
+"""
 
 
 def test_check_documented_fields_accepts_the_shapes_a_module_reads_a_field_by(tmp_path):
@@ -619,6 +632,52 @@ def test_check_documented_fields_reports_a_field_no_module_reads(tmp_path, quote
     })
     assert check_documented_fields(repo) == [
         f"docs/evaluation.md:1: documented contract field is read by no module: {reported}"]
+
+
+def test_check_documented_fields_accepts_a_field_a_typed_model_declares(tmp_path):
+    """The shape a validated block is read by: an annotation, and no subscript anywhere.
+
+    A contract section handed to `model_validate` is reached field by field by the annotations of
+    the model, so a guide quoting one of those fields is answered by the class body. A neighbouring
+    name the model never declares is still reported, which is what keeps the reading to the fields.
+    """
+    repo = docs_repo(tmp_path, {
+        "docs/training.md": ("The admitted thresholds record `calibration.method` and\n"
+                             "`calibration.sample_count`, measured at `calibration.recorded_at`.\n"),
+        "schemas/curve_assets.py": MODEL_MODULE,
+    })
+    assert check_documented_fields(repo) == [
+        "docs/training.md:2: documented contract field is read by no module:"
+        " calibration.recorded_at"]
+
+
+def test_check_documented_fields_accepts_a_field_a_contract_records_for_its_reader(tmp_path):
+    """The exemption the recorded ledger opens: a key an author may edit that changes no run.
+
+    A contract records provenance, prose, and the digest of a twin of a staged file for whoever
+    reads the contract, and the guide owes a sentence saying so - a sentence this group would
+    otherwise report for as long as the field stays recorded. The ledger is keyed by the path, so a
+    neighbouring field of the same section is reported as before.
+    """
+    repo = docs_repo(tmp_path, {
+        "docs/training.md": ("The thresholds were calibrated as `gate_policy.calibration_source`\n"
+                             "argues, and replayed `gate_policy.retry_count` times.\n")})
+    recorded = {"gate_policy.calibration_source": "argued in prose for a reviewer"}
+    assert check_documented_fields(repo, recorded) == [
+        "docs/training.md:2: documented contract field is read by no module:"
+        " gate_policy.retry_count"]
+
+
+def test_check_documented_fields_answers_every_recorded_field_out_of_the_ledger(tmp_path):
+    """The ledger this checkout ships, read as the default: every entry of it is answered.
+
+    `tests/test_training_contract_reads.py` holds the entries to the contracts declaring them, to
+    the guide explaining them, and to being read by nothing. What this case holds is the wiring: a
+    guide may quote all of them at once, and without the default this group would report each one.
+    """
+    repo = docs_repo(tmp_path, {
+        "docs/training.md": "".join(f"Recorded: `{entry}`.\n" for entry in RECORDED_FIELDS)})
+    assert check_documented_fields(repo) == []
 
 
 def test_check_documented_fields_does_not_accept_a_field_only_a_fixture_spells(tmp_path):
@@ -749,6 +808,19 @@ def test_module_field_names_reads_the_field_a_declared_call_names():
     assert "tokenizer_files" in keys
     assert not {"declared", "sorted", "verifier config dataset"} & keys
     assert {"dataset", "block", "field", "where"} <= bound
+
+
+def test_module_field_names_reads_the_key_a_typed_model_declares_as_an_annotation():
+    """A class-level annotation is a key, because nothing else of the module spells that field.
+
+    `Calibration.model_validate(block)` reaches `method` and `sample_count` without a subscript or
+    an attribute read anywhere in the module, so the annotations are the whole reading. The call
+    itself stays dropped, the way every other method name is.
+    """
+    keys, bound, _ = module_field_names(ast.parse(MODEL_MODULE))
+    assert {"method", "sample_count"} <= keys
+    assert not {"model_validate", "Calibration", "BaseModel"} & keys
+    assert "calibration" in bound
 
 
 def test_module_field_names_does_not_read_the_second_argument_of_every_call():

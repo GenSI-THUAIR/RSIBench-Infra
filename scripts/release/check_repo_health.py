@@ -21,7 +21,10 @@ Check groups:
            `schema` key of a record it builds or as the constant its protocol module binds.
   fields   Every contract field path quoted in documentation (`verifier.timeout_sec`,
            `agentic_rollout.rollout_timeout_sec`) is still read by a module of this repository,
-           which reaches the key the path ends in and names every section above it.
+           which reaches the key the path ends in and names every section above it. A field a
+           contract records for its reader rather than for a read is answered out of
+           RECORDED_FIELDS, whose entries `tests/test_training_contract_reads.py` holds to the
+           contracts declaring them and to the modules reading none of them.
   constants Every module constant quoted in documentation (`rl_gate.NON_SCOREABLE_STATUSES`) is
             still bound by a module of this repository named by the quote itself. A bare
             upper-case name is left unread: the guides spell environment variables, receipt
@@ -170,6 +173,42 @@ OWN_MODULE_TREES = ("harbor_envs/", "schemas/", "scripts/", "verify/")
 # `classmethod`, `override`, and `contextmanager` leave the name callers still use, so a dead one
 # among those is reported rather than exempt.
 REGISTERING_DECORATORS = frozenset({"field_validator", "model_serializer", "model_validator"})
+# Fields a published contract declares for whoever reads it rather than for a read, mapped to what
+# each is there for, spelled the way a guide quotes one: the section inside `verifier.scoring` and
+# the key, or the block alone where a whole block is recorded. A contract is the document a third
+# party edits, so a key that changes nothing has to be documented as such rather than left looking
+# like a knob - which is what these entries let a guide do without the group below reporting the
+# sentence. An entry no published contract declares any more, one the training guide explains
+# nowhere, or a recorded key some module has started reading is reported by
+# `tests/test_training_contract_reads.py`, which walks the contracts this table answers for: the
+# table shrinks as a field is retired or wired up. Those directions belong to the walk rather than
+# to this module because a table naming a field spells it, so the reading below answers for every
+# entry held here. A recorded block is held to the first two directions only, for the reason the
+# group below documents: every key inside `recipe` is answered by whichever module spells that word
+# beside a key of its own.
+RECORDED_FIELDS = {
+    "checkpoints_base": "the directory a run keeps checkpoints under, handed to the training job as"
+                        " HARBOR_CHECKPOINTS_BASE by whichever branch declares one",
+    "record_durable_root": "where an operator recording curve assets keeps them; the hand-run"
+                           " recorder takes that directory as an argument instead",
+    "recipe": "the upstream recipe, revisions, and image state a task was built from, recorded for"
+              " whoever reproduces the baseline",
+    "readiness.note": "prose on why the readiness endpoint answers when it does, for the author of"
+                      " a cluster provider",
+    "dataset.subset": "the upstream dataset configuration a staged file came from, which the digests"
+                      " beside it pin",
+    "dataset.epoch_count": "how many epochs the staged dataset covers, which the step counts of the"
+                           " workload size instead",
+    "dataset.parquet_sha256": "the digest of the Parquet twin of a prompt file; a run reads the"
+                              " JSONL and is held to jsonl_sha256",
+    "gate_policy.retry_on_inconclusive": "recorded as zero because no route retries an inconclusive"
+                                         " verdict; a non-zero value would describe behaviour no"
+                                         " module has",
+    "gate_policy.calibration_source": "how the admitted thresholds were calibrated, argued in prose"
+                                      " for a reviewer rather than read by the gate",
+    "performance_baseline.extra": "the measurement detail a recorded baseline keeps beside the"
+                                  " timing its schema reads, for whoever compares a run against it",
+}
 # Modules whose callables answer to an upstream caller rather than to this checkout, mapped to the
 # reason, the way NON_ENGLISH_EXEMPTIONS maps a glob. An exemption covering no tracked module is
 # reported, so the list shrinks when a vendored file goes.
@@ -653,7 +692,10 @@ def module_field_names(tree: ast.Module) -> tuple[set[str], set[str], set[str]]:
     is how a trusted driver reads a required field and names the block declaring none - a key of a
     mapping it builds, a member of a literal collection - which is how a validator enumerates the
     keys a section accepts - or a key it spells into a record it writes as text rather than as a
-    mapping. A bound name is a name the module
+    mapping. A field a typed model declares as a class-level annotation is a key too: a block handed
+    to `model_validate` is reached field by field by those annotations and by no subscript, so
+    reading the annotation is the only way `Calibration.method` answers for the key the contract
+    declares. A bound name is a name the module
     assigns or takes as a parameter, which is how a section reaches the function that validates it:
     `sft_performance_contract.py` is handed the `summary` block and reads `warmup_step_count` out of
     it, and the section name appears nowhere else in the module.
@@ -666,7 +708,11 @@ def module_field_names(tree: ast.Module) -> tuple[set[str], set[str], set[str]]:
     """
     called = {node.func for node in ast.walk(tree)
               if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)}
-    keys: set[str] = set()
+    keys: set[str] = {statement.target.id
+                      for node in ast.walk(tree) if isinstance(node, ast.ClassDef)
+                      for statement in node.body
+                      if isinstance(statement, ast.AnnAssign)
+                      and isinstance(statement.target, ast.Name)}
     bound: set[str] = set()
     imported: set[str] = set()
     for node in ast.walk(tree):
@@ -757,7 +803,7 @@ def field_read(path: str, keys: set[str], bound: set[str]) -> bool:
     return leaf in keys and all(section in keys or section in bound for section in sections)
 
 
-def check_documented_fields(repo: Repo) -> list[str]:
+def check_documented_fields(repo: Repo, recorded: dict[str, str] | None = None) -> list[str]:
     """Report contract field paths quoted in documentation that no module of this repository reads.
 
     A guide tells an operator which field of `task.yaml` or of a run configuration decides a budget,
@@ -774,7 +820,12 @@ def check_documented_fields(repo: Repo) -> list[str]:
     and two near-identical keys (`gpu_type` beside `gpu_types`) answer for each other. The direction
     is to answer rather than to report, so what this group finds is a name the code no longer
     spells, not every sentence whose field moved.
+
+    A path RECORDED_FIELDS holds is answered by that entry instead: the contract records the field
+    for whoever reads the contract, and a guide saying so is the sentence this group would otherwise
+    report for the rest of time.
     """
+    recorded = RECORDED_FIELDS if recorded is None else recorded
     readers, imported, problems = field_readers(repo)
     for name in repo.markdown_files():
         text, unreadable = read_tracked_text(repo, name, "tracked document")
@@ -784,6 +835,8 @@ def check_documented_fields(repo: Repo) -> list[str]:
         for match in BACKTICKED.finditer(text):
             line = text.count("\n", 0, match.start()) + 1
             for path in documented_fields(match.group(1), imported):
+                if path in recorded:
+                    continue
                 if not any(field_read(path, keys, bound) for keys, bound in readers):
                     problems.append(f"{name}:{line}: documented contract field is read by no"
                                     f" module: {path}")

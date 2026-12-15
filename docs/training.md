@@ -159,6 +159,23 @@ identifier its calibration asset is bound to. A recording run reaches no admissi
 no asset, and no threshold, and owes only the fields every route reads: the pinned protocol version,
 the identity, and the schedule of the policy, and the replay size and step count of the gate.
 
+A published contract also records facts no reader of it reaches. `recipe` pins the upstream recipe,
+revisions, and image state the task was built from. `gate_policy.calibration_source` argues in prose
+how the admitted thresholds were calibrated, and `readiness.note` why the service answers when it
+does. `dataset.subset` names the upstream dataset configuration a staged file came from,
+`dataset.epoch_count` how many epochs it covers, and `dataset.parquet_sha256` the digest of the
+Parquet twin of a prompt file a run reads as JSONL and is held to `jsonl_sha256` for.
+`performance_baseline.extra` keeps the measurement detail behind the timing its schema reads.
+`checkpoints_base` and `record_durable_root` name the directories a run keeps checkpoints under and
+an operator records curve assets into; the first reaches a job as the `HARBOR_CHECKPOINTS_BASE` its
+branch exports, and the second is handed to the recorder as an argument.
+`gate_policy.retry_on_inconclusive` is recorded as zero because no route replays an inconclusive
+verdict: one ends the trial, and repeating the attempt is an operator's decision. Editing any of
+these changes what the contract says about a run rather than what the run does. Every other field
+these contracts declare is read by a module of this repository, which
+`tests/test_training_contract_reads.py` holds in both directions — a declared field no module reads
+is reported, and so is a recorded field some module has started reading.
+
 ## 4. Launch the scored run
 
 Drop `--print-config` to dispatch. Before either branch starts, the verifier collects the

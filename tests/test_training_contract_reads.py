@@ -1,0 +1,262 @@
+"""Every field the published training contracts declare, read back against the code that runs them.
+
+A `task.yaml` is the document a third party edits: it is where a run's image, dataset, workload,
+budgets, gate policy, and admitted thresholds are stated, and the guides send an author there for
+each of them. A key that document declares and nothing reads is the one failure that document can
+hide - the edit is accepted, the compile passes, the run ignores it, and the receipt comes back as
+if the number had been honoured - and no required-field check can see it, because every such check
+reads the contract from the code outwards and a field no code reads is a field no check visits.
+
+So this file reads the other direction, once over each published training contract: every field it
+declares, down to the values that are not sections, against what the modules of this checkout reach
+by name. What answers a field is `field_read` with the limits the `fields` group of the repository
+health check documents - the leaf has to be a key some module reaches and every section above it a
+name that module handles, which proves the names rather than the chain - so a key nobody spells is
+reported while a key two modules happen to share is answered. A field read on a route this checkout
+only hands to a cluster is answered the same way, because the module that writes the launch command
+spells it.
+
+Two ledgers stand in front of that walk, each holding the fields the reading cannot answer for.
+RECORDED_FIELDS, in the health check itself, holds the fields a contract records for whoever reads
+the contract rather than for a read: provenance, prose, a digest of a twin of a staged file, a
+retry nothing retries. They are the entries this walk keeps honest - every one is still declared by
+a published contract, still explained by the training guide, and, where it is a single value,
+still read by nothing. OPEN_BLOCKS, below, holds the blocks that are read whole instead of key by
+key: a map keyed by file name, the environment a job is started with, the per-family thresholds, the
+optimizer parameters an upstream call is handed. The walk stops at those blocks and says why.
+
+The reading is kept from passing in silence from both ends: the number of fields it visits has a
+floor, a field no module reads is shown to be reported out of a contract written for that purpose,
+and the contracts are shown to hide no field inside a list the walk steps over. What a contract has
+to declare, and what each block owes its readers, is in `test_curve_contract_blocks.py`,
+`test_train_verifier_host.py`, and the per-driver suites; the health check group that holds the
+guides to these same fields is in `test_repo_health.py`.
+"""
+from __future__ import annotations
+
+import ast
+from fnmatch import fnmatchcase
+from functools import lru_cache
+from pathlib import Path
+
+import pytest
+
+from schemas.build import load_yaml
+from scripts.release.check_repo_health import (
+    NOT_DECLARING,
+    RECORDED_FIELDS,
+    Repo,
+    field_read,
+    module_field_names,
+)
+
+ROOT = Path(__file__).resolve().parents[1]
+TASKS = ("train-mimo-7b-sft-fp8", "train-qwen3-4b-longctxgrpo")
+CONTRACT = "verifier.scoring"
+GUIDE = "docs/training.md"
+# The module RECORDED_FIELDS is written in, left out of the readers below: a table naming a field
+# spells it, so the module carrying the ledger answers for every entry the ledger holds.
+LEDGER = "scripts/release/check_repo_health.py"
+# The blocks this walk stops at, mapped to what reads each one whole. Unlike a recorded field these
+# are read - by an upstream call handed the block, by the job the environment is exported into, or
+# by a reading that takes the whole mapping - so no key-by-key answer exists for them and a key
+# inside one is not a knob an author is offered.
+OPEN_BLOCKS = {
+    "evaluation_baseline": "the baseline sources a task stages, keyed by the file name each is"
+                           " written under rather than by a field name",
+    "dataset.tokenizer_files": "the tokenizer files a renderer stages, keyed by file name the same"
+                               " way, and verified as a set before the dataset is rendered",
+    "launch_env": "the environment a training job is started with, keyed by variable name and read"
+                  " inside the job by the recipe rather than by a module of this checkout",
+    "experiments.*.overrides.launch_env": "what a branch changes in that environment, keyed and read"
+                                          " the same way",
+    "gate_policy.semantic_families": "the per-family thresholds a verdict is read against, keyed by"
+                                     " family name and read family by family against the signals",
+    "workload.adam": "the optimizer parameters, handed whole to the upstream optimizer rather than"
+                     " read key by key",
+}
+
+
+def published(task: str) -> dict:
+    """Return the scoring contract of one published training task."""
+    return load_yaml(ROOT / f"tasks/{task}/task.yaml")["verifier"]["scoring"]
+
+
+def declared(block: dict, prefix: str = ""):
+    """Yield every `(path, value)` a contract section declares, the sections themselves included.
+
+    A path is spelled relative to the section it is walked from, which is how a guide quotes one:
+    `gate_policy.retry_on_inconclusive`, not the whole route to it through `verifier.scoring`.
+    """
+    for key, value in block.items():
+        path = f"{prefix}{key}"
+        yield path, value
+        if isinstance(value, dict) and value:
+            yield from declared(value, f"{path}.")
+
+
+def answered(path: str, ledger) -> bool:
+    """Return whether a ledger entry covers a path: the entry itself, or anything under it."""
+    return any(fnmatchcase(path, entry) or fnmatchcase(path, f"{entry}.*") for entry in ledger)
+
+
+@lru_cache(maxsize=1)
+def contract_readers() -> tuple[tuple[frozenset[str], frozenset[str]], ...]:
+    """Return the keys and bound names of every module that can read a published contract.
+
+    The test suite answers nothing, for the reason the health check gives at `NOT_DECLARING`, and
+    the ledger module answers nothing either, for the reason given at `LEDGER`.
+    """
+    repo = Repo.from_git(ROOT)
+    readers = []
+    for name in sorted(repo.tracked):
+        if not name.endswith(".py") or name.startswith(NOT_DECLARING) or name == LEDGER:
+            continue
+        keys, bound, _ = module_field_names(ast.parse(repo.read_text(name)))
+        readers.append((frozenset(keys), frozenset(bound)))
+    return tuple(readers)
+
+
+def unread_fields(scoring: dict) -> list[str]:
+    """Return the fields a contract declares that no module reaches and no ledger answers for."""
+    return sorted(path for path, value in declared(scoring)
+                  if not isinstance(value, dict)
+                  and not answered(path, RECORDED_FIELDS) and not answered(path, OPEN_BLOCKS)
+                  and not any(field_read(path, keys, bound) for keys, bound in contract_readers()))
+
+
+def recorded_values(entry: str) -> list:
+    """Return the values the published contracts declare under one recorded entry."""
+    return [value for task in TASKS for path, value in declared(published(task))
+            if fnmatchcase(path, entry)]
+
+
+# --- what a published contract declares and nothing reads -----------------------------------
+
+
+@pytest.mark.parametrize("task", TASKS)
+def test_a_published_training_contract_declares_no_field_the_code_never_reads(task):
+    """The walk this file exists for, with a floor under the number of fields it visits.
+
+    The floor guards the reading rather than the contracts: a walk that stopped descending, or a
+    `field_read` that started answering for everything, would pass this in silence while binding
+    nothing. What each path is held to is the comparison itself.
+    """
+    scoring = published(task)
+    visited = [path for path, value in declared(scoring) if not isinstance(value, dict)]
+    assert len(visited) >= 150
+    assert unread_fields(scoring) == []
+
+
+def test_the_walk_reports_a_field_no_module_reads():
+    """The other end of the reading: a contract written to declare one unread key is reported.
+
+    `gate_policy.version` is read by every curve protocol, so the answered half of the contract is
+    the half this checkout really reads, and the reported half is the key beside it that nothing
+    spells - which is the shape a retired or misspelled field arrives in.
+    """
+    assert unread_fields({"gate_policy": {"version": "train-curve/1", "retry_budget": 3}}) == [
+        "gate_policy.retry_budget"]
+
+
+@pytest.mark.parametrize("task", TASKS)
+def test_a_published_training_contract_hides_no_field_inside_a_list(task):
+    """A list of objects would carry fields the walk never visits, so hold the contracts to none.
+
+    Every list a training contract declares is a list of values - family names, accepted statuses,
+    the per-step seconds of a recorded baseline - so stopping at the list loses no field. A block
+    that starts arriving as a list of objects has to be walked into before this file can go on
+    answering for the fields inside it.
+    """
+    nested = sorted(path for path, value in declared(published(task))
+                    if isinstance(value, list) and any(isinstance(row, dict) for row in value))
+    assert nested == []
+
+
+# --- the ledger of fields a contract records for its reader ----------------------------------
+
+
+def test_every_recorded_field_is_still_declared_by_a_published_contract():
+    """An entry covering nothing is reported, the way the other exemption tables shrink.
+
+    A field retired from both contracts leaves an entry describing a key no author can edit, which
+    reads to the next person as if the contract still carried it.
+    """
+    for entry in RECORDED_FIELDS:
+        assert recorded_values(entry), entry
+
+
+def test_every_recorded_field_is_explained_by_the_training_guide():
+    """The reason an entry exists is owed to the reader of the contract, not to this table.
+
+    A recorded field is one an author can edit without changing a run, so the guide that sends an
+    author to `task.yaml` has to say so field by field; an entry the guide names nowhere leaves the
+    contract looking like it offers a knob it does not.
+    """
+    guide = Repo.from_git(ROOT).read_text(GUIDE)
+    for entry in RECORDED_FIELDS:
+        assert f"`{entry}`" in guide, entry
+
+
+def test_a_recorded_field_is_still_read_by_nothing():
+    """The direction that shrinks the ledger: a field wired up stops being a recorded one.
+
+    Only a single value is held here. A recorded block - `recipe` - is answered by whichever module
+    spells that word beside a key of its own, which is the limit the health check documents for this
+    reading, so the entry covering a block is held by the two directions above instead.
+    """
+    started = sorted(entry for entry in RECORDED_FIELDS
+                     if not any(isinstance(value, dict) for value in recorded_values(entry))
+                     and any(field_read(entry, keys, bound) for keys, bound in contract_readers()))
+    assert started == []
+
+
+def test_no_published_contract_asks_for_a_retry_no_route_performs():
+    """The recorded field this ledger was opened for, pinned to the behaviour the code has.
+
+    `gate_policy.retry_on_inconclusive` reads as the number of times an inconclusive curve verdict
+    is replayed before it is believed. No route replays one: a verdict the gate cannot score ends
+    the trial, and the field is read by nothing, so any value other than zero would describe
+    behaviour this repository does not have to whoever reads the contract.
+    """
+    for task in TASKS:
+        assert published(task)["gate_policy"]["retry_on_inconclusive"] == 0, task
+
+
+def test_the_checkpoint_root_a_branch_exports_agrees_with_the_contract():
+    """`checkpoints_base` is recorded, and the branch that exports it is where a run reads it.
+
+    A branch hands the directory to its job as an environment variable, so the two spellings of one
+    path are what an author has to keep together; a branch that exports a different root would have
+    the contract record a directory no run writes to.
+    """
+    for task in TASKS:
+        scoring = published(task)
+        for branch, experiment in scoring["experiments"].items():
+            exported = experiment.get("overrides", {}).get("launch_env", {})
+            if "HARBOR_CHECKPOINTS_BASE" in exported:
+                assert exported["HARBOR_CHECKPOINTS_BASE"] == scoring["checkpoints_base"], branch
+
+
+# --- the ledger of blocks that are read whole -------------------------------------------------
+
+
+def test_every_open_block_is_still_a_block_a_published_contract_declares():
+    """An entry of the second ledger covering nothing is reported for the same reason as the first.
+
+    A block renamed or retired leaves an entry that stops the walk at nothing, and with it the
+    sentence explaining what reads that block whole.
+    """
+    sections = {path for task in TASKS for path, value in declared(published(task))
+                if isinstance(value, dict)}
+    for entry in OPEN_BLOCKS:
+        assert any(fnmatchcase(section, entry) for section in sections), entry
+
+
+def test_the_two_ledgers_answer_for_different_fields():
+    """A field in both tables would be documented as recorded and as read whole at once.
+
+    The ledgers differ in what they claim - that nothing reads a field, and that something reads a
+    block without reaching its keys - so one field cannot be held by both.
+    """
+    assert not set(RECORDED_FIELDS) & set(OPEN_BLOCKS)
