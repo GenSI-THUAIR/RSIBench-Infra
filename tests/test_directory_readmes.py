@@ -65,6 +65,10 @@ COUNTED_CONTINUATION = '    '
 # The same figure stated inline, the colon running on into the properties themselves rather than
 # opening a list beneath them: `Three units are covered: run_grm.py, the judge entry point ...`.
 COUNTED_INLINE = re.compile(r'^(\w+) ([a-z]+) (?:is|are) \w+:[ \t]*(\S.*)$', re.MULTILINE)
+# The checks a property answers for, named where that property opens: `` `test_the_launcher`: the
+# best-effort launcher ... ``, the last of a list free to open with its conjunction first. Only this
+# position is read as a claim, so a backticked token the prose itself reaches for is left to it.
+COUNTED_CLAIM = re.compile(r'^(?:and )?((?:`[^`]+`)(?:, `[^`]+`)*): ')
 
 
 @lru_cache(maxsize=1)
@@ -258,6 +262,68 @@ def suite_checks(module: str) -> frozenset[str]:
     """Return the checks one suite defines, a method of a case class counted as one of them."""
     return frozenset(name for name in defined_names(module)
                      if name.rpartition('.')[2].startswith('test_'))
+
+
+def claimed_checks(item: str) -> tuple[str, ...]:
+    """Return the checks one property of a counted list opens by naming, in the order it names them.
+
+    Only the opening of a property is read, because a property states what it covers in prose and
+    reaches for backticked names of fields, files and labels while doing so. A property naming
+    nothing where a claim would stand returns nothing, which is reported as a check answered for by
+    no property rather than passed over.
+    """
+    match = COUNTED_CLAIM.match(item)
+    return tuple(BACKTICKED.findall(match.group(1))) if match else ()
+
+
+def claims_of(counted: Counted) -> tuple[tuple[str, ...], ...]:
+    """Return the checks each property of a counted list claims, property by property."""
+    return tuple(claimed_checks(item) for item in counted.items)
+
+
+def names_check(claim: str, check: str) -> bool:
+    """Return whether one name a property opens with claims one check of its suite.
+
+    A check is written bare or as `Class.name`, and a claim reaches it as that name itself, as the
+    class holding a group of them, or as the stem such a group shares - `test_the_launcher` for every
+    check of the launcher. The reach ends at a segment boundary of the name, so a claim cannot creep
+    one check further than it reads: `test_the_gate` does not claim `test_the_gateway_is_bound`.
+    """
+    return any(name == claim or name.startswith(f'{claim}.') or name.startswith(f'{claim}_')
+               for name in (check, check.rpartition('.')[2]))
+
+
+def answered(checks: frozenset[str],
+             properties: tuple[tuple[str, ...], ...]) -> dict[str, tuple[tuple[int, str], ...]]:
+    """Return which properties of a counted list answer for each check, as (property, claim) pairs.
+
+    A check can be named twice over - once by the class or stem of the group holding it, once by
+    itself - and the longer name is the one that answers for it, which is how a property carving one
+    check out of a group leaves the group answering for the rest. Names of equal reach are returned
+    together rather than resolved: two properties claiming one check is a list disagreeing with
+    itself about which property covers it. A check no name reaches is returned with no pair at all.
+    """
+    found: dict[str, tuple[tuple[int, str], ...]] = {}
+    for check in sorted(checks):
+        naming = [(index, claim) for index, claims in enumerate(properties) for claim in claims
+                  if names_check(claim, check)]
+        reach = max((len(claim) for _, claim in naming), default=0)
+        found[check] = tuple(pair for pair in naming if len(pair[1]) == reach)
+    return found
+
+
+def idle_claims(checks: frozenset[str],
+                properties: tuple[tuple[str, ...], ...]) -> tuple[tuple[int, str], ...]:
+    """Return the names a counted list opens its properties with that answer for no check.
+
+    A name answers for nothing once the check it was written for is renamed or retired, and also
+    where every check of the group it names has been carved out by a more specific name beside it.
+    Both leave a property claiming coverage the suite no longer has, so the resolved answers are
+    what this is read off rather than the bare reach of each name.
+    """
+    answering = {pair for pairs in answered(checks, properties).values() for pair in pairs}
+    return tuple((index, claim) for index, claims in enumerate(properties) for claim in claims
+                 if (index, claim) not in answering)
 
 
 def argument_names(arguments: str) -> tuple[str, ...] | None:
@@ -546,6 +612,49 @@ def test_no_counted_property_list_claims_more_properties_than_its_suite_has_chec
                              f'checks, as (stated, checks): {overclaimed}')
 
 
+def test_every_check_a_counted_suite_defines_is_answered_for_by_exactly_one_property():
+    """The direction the readings above cannot reach: a check added to such a suite that the list
+    says nothing about. The figure is held to the list, the list to its punctuation, and the figure
+    to the number of checks, but none of the three moves when a suite grows a check no property
+    covers, so the list quietly stops being the index it reads as.
+
+    Which property answers for which check is declared, not inferred. Each property opens by naming
+    what it covers - a check of its own, the class holding a group of them, or the stem such a group
+    shares - because attributing them by the words a property and a check happen to share was
+    measured to mis-answer: three case classes of `tests/test_grm_gate.py` were named by no property
+    of its list at all, which a reading guessing from the prose reported as coverage. Grouping
+    survives the move, which is why a name may stand for a class or a stem: a check added to a group
+    the list already states needs no new property, while a check outside every group has nowhere to
+    sit. The most specific name wins, so a property carving one check out of a group leaves the group
+    answering for the rest.
+
+    Three defects are reported, and between them they brace the reading against collapsing into a
+    pass: a check no property names, a check two properties name with equal reach, and a name that
+    answers for no check. A claim shape reworded until nothing is read leaves every check unanswered,
+    and a suite whose checks cannot be found leaves every name idle.
+    """
+    unanswered: dict[str, tuple[str, ...]] = {}
+    contested: dict[str, dict[str, tuple[int, ...]]] = {}
+    idle: dict[str, tuple[tuple[int, str], ...]] = {}
+    for module, counted in counted_lists().items():
+        checks = suite_checks(module)
+        properties = claims_of(counted)
+        answers = answered(checks, properties)
+        if missing := tuple(check for check, pairs in answers.items() if not pairs):
+            unanswered[module] = missing
+        if shared := {check: tuple(index + 1 for index, _ in pairs)
+                      for check, pairs in answers.items() if len(pairs) > 1}:
+            contested[module] = shared
+        if unused := idle_claims(checks, properties):
+            idle[module] = tuple((index + 1, claim) for index, claim in unused)
+    assert not unanswered, ('every check of a suite opening a counted list is answered for by one of '
+                            f'its properties, which these are not: {unanswered}')
+    assert not contested, ('a check is answered for by one property of a counted list, not by two of '
+                           f'equal reach, as (check, properties counting from the top): {contested}')
+    assert not idle, ('a property of a counted list names only checks its suite still defines, '
+                      f'which these do not, as (property counting from the top, name): {idle}')
+
+
 def test_no_suite_states_its_count_inline_where_nothing_can_hold_the_figure_to_the_list():
     """The three readings above hold a figure to the list beneath it, so a suite that states the
     figure and then runs straight on into the properties is making the same claim with nothing
@@ -636,6 +745,54 @@ def test_a_counted_list_is_not_read_as_a_count_stated_inline():
 def test_a_sentence_stating_no_figure_is_not_read_as_a_count_stated_inline():
     assert counted_claim_inline(suite_docstring(
         'Both routes are covered: the first, and the second.')) is None
+
+
+def test_the_checks_a_property_claims_are_read_off_the_names_it_opens_with():
+    counted = counted_coverage(suite_docstring(
+        'Two properties are covered:\n  - `CaseTest`, `test_alone`: the first, which covers both;\n'
+        '  - and `test_other`: the second, which names `reward.json` in passing.'))
+    assert counted is not None
+    assert claims_of(counted) == (('CaseTest', 'test_alone'), ('test_other',))
+
+
+def test_a_property_naming_nothing_where_a_claim_would_stand_claims_nothing():
+    assert claimed_checks('the first property, which covers `reward.json`;') == ()
+
+
+def test_a_property_claims_every_check_of_the_class_or_stem_it_names():
+    answers = answered(frozenset(('CaseTest.test_first', 'CaseTest.test_second', 'test_the_gate_x')),
+                       (('CaseTest',), ('test_the_gate',)))
+    assert {check: tuple(claim for _, claim in pairs) for check, pairs in answers.items()} == {
+        'CaseTest.test_first': ('CaseTest',), 'CaseTest.test_second': ('CaseTest',),
+        'test_the_gate_x': ('test_the_gate',)}
+
+
+def test_a_stem_does_not_claim_the_check_whose_name_it_merely_opens():
+    assert not names_check('test_the_gate', 'test_the_gateway_is_bound')
+    assert names_check('test_the_gate', 'test_the_gate_zeroes_a_reward')
+
+
+def test_the_most_specific_name_carves_one_check_out_of_the_group_beside_it():
+    checks = frozenset(('CaseTest.test_first', 'CaseTest.test_second'))
+    answers = answered(checks, (('CaseTest',), ('test_first',)))
+    assert answers['CaseTest.test_first'] == ((1, 'test_first'),)
+    assert answers['CaseTest.test_second'] == ((0, 'CaseTest'),)
+    assert idle_claims(checks, (('CaseTest',), ('test_first',))) == ()
+
+
+def test_a_check_no_property_names_is_answered_for_by_nothing():
+    assert answered(frozenset(('test_unnamed',)), (('test_other',),)) == {'test_unnamed': ()}
+
+
+def test_two_properties_naming_one_check_with_equal_reach_both_answer_for_it():
+    answers = answered(frozenset(('CaseTest.test_first',)), (('CaseTest',), ('CaseTest',)))
+    assert answers['CaseTest.test_first'] == ((0, 'CaseTest'), (1, 'CaseTest'))
+
+
+def test_a_name_whose_every_check_is_carved_out_beside_it_is_reported_as_idle():
+    checks = frozenset(('CaseTest.test_first',))
+    assert idle_claims(checks, (('CaseTest',), ('test_first',))) == ((0, 'CaseTest'),)
+    assert idle_claims(checks, (('test_first', 'test_retired'),)) == ((0, 'test_retired'),)
 
 
 def test_documents_name_helpers_the_modules_they_quote_still_define():

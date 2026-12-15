@@ -1,27 +1,39 @@
 """Unit tests for the Modal-path wiring of the GRM verifier funnel: step budgets and infrastructure receipts.
 
 Twelve properties are covered:
-  - the phase budget the funnel enforces equals the deadline Harbor itself derives for a step
-    verifier, so `verifier/phases` records the real deadline instead of an optimistic copy; every
-    Modal run is a step verifier, because schemas/run_config.py emits a single `optimize` step;
-  - a step name absent from the task contract is named, instead of surfacing as a bare StopIteration;
-  - a call without a Harbor trial configuration records an unbounded phase instead of inventing one;
-  - a budget that resolves to zero is refused rather than silently entered;
-  - an infrastructure failure leaves an infrastructure-error.json receipt, never writes reward.json
-    and never reaches the judge, while a candidate controller exit stays a candidate failure;
-  - verify/README.md names every field and status those two receipts carry;
-  - its field tables list exactly those fields and nothing else, read against the union over every
-    way the work a receipt describes can end and against the statements that write the record;
-  - the statuses a table lists are the ones a record ends on, never one it only opens with;
-  - the half of that reading a status falls in - first written against updated to - is the half the
-    phases themselves put it in, so the statuses the prose and the tables are held to cannot drift
-    from the records a trial leaves;
-  - every phase this guide names in a sentence is one some route really opens, and the trial-wide
-    phase the funnel itself opens is named, so a renamed phase cannot leave the prose stale;
-  - every record its sentences send an operator to is one the verification tree or the adapters it
-    drives still write, so a renamed receipt cannot leave the prose naming a file no trial has;
-  - and the field holding that name lists literal labels a receipt can carry, recorded where the
-    guide sends an operator looking, with the teardown shape the `cleanup` field describes.
+  - `test_budget_matches_harbor_step_verifier_derivation`: the phase budget the funnel enforces
+    equals the deadline Harbor itself derives for a step verifier, so `verifier/phases` records the
+    real deadline instead of an optimistic copy; every Modal run is a step verifier, because
+    schemas/run_config.py emits a single `optimize` step;
+  - `test_undeclared_step_is_named`: a step name absent from the task contract is named, instead of
+    surfacing as a bare StopIteration;
+  - `test_absent_trial_config_leaves_the_phase_unbounded`: a call without a Harbor trial
+    configuration records an unbounded phase instead of inventing one;
+  - `test_zero_budget_is_refused_before_scoring`: a budget that resolves to zero is refused rather
+    than silently entered;
+  - `InfrastructureReceiptTest`: an infrastructure failure leaves an infrastructure-error.json
+    receipt, never writes reward.json and never reaches the judge, while a candidate controller exit
+    stays a candidate failure;
+  - `test_the_guide_names_every_receipt_field_and_status`: verify/README.md names every field and
+    status those two receipts carry;
+  - `test_the_field_tables_list_exactly_the_fields_these_receipts_carry`: its field tables list
+    exactly those fields and nothing else, read against the union over every way the work a receipt
+    describes can end and against the statements that write the record;
+  - `test_the_field_tables_name_the_statuses_a_record_ends_on_and_not_one_it_only_opens_with`: the
+    statuses a table lists are the ones a record ends on, never one it only opens with;
+  - `test_the_status_a_phase_receipt_only_declares_is_the_one_it_carries_while_open`: the half of
+    that reading a status falls in - first written against updated to - is the half the phases
+    themselves put it in, so the statuses the prose and the tables are held to cannot drift from the
+    records a trial leaves;
+  - `test_every_phase_the_guide_names_is_one_some_route_really_opens`: every phase this guide names
+    in a sentence is one some route really opens, and the trial-wide phase the funnel itself opens is
+    named, so a renamed phase cannot leave the prose stale;
+  - `test_every_artifact_the_guide_names_is_one_a_verifier_still_writes`: every record its sentences
+    send an operator to is one the verification tree or the adapters it drives still write, so a
+    renamed receipt cannot leave the prose naming a file no trial has;
+  - and `test_the_phase_field_lists_literal_labels_a_receipt_can_carry`: the field holding that name
+    lists literal labels a receipt can carry, recorded where the guide sends an operator looking,
+    with the teardown shape the `cleanup` field describes.
 
 Example: PYTHONPATH=. python -m unittest tests.test_grm_verifier_wiring
 """

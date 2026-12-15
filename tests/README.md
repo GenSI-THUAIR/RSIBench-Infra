@@ -102,10 +102,21 @@ import below except PyAV.
   properties the list enumerates, so neither half can be edited alone; to that punctuation, which
   is where one property ends and the count is read off; and to the number of checks the suite
   defines, since a list may group several checks under one property but cannot claim properties the
-  suite has nothing left to cover them with. A header counting something other than properties —
-  `Both routes are covered:` — states no figure and opens no list. The list is the only shape the
-  figure is held in, so a count that runs on from its colon into a sentence — `Three units are
-  covered: run_grm.py, …` — is reported by
+  suite has nothing left to cover them with. That bound holds in one direction only, so each
+  property also opens with the checks it answers for, backticked ahead of its colon —
+  `` - `test_the_launcher`: the best-effort launcher … ``, the last property free to put its
+  conjunction first — and `tests/test_directory_readmes.py:answered()` resolves every check the
+  suite defines against those names. A name answers for the check it equals and, when it is a case
+  class or a shared stem, for every check whose name continues beneath it at a segment boundary,
+  which is how one property keeps standing for a group; where a group and a longer name both reach
+  a check, the longer name wins, so a specific name carves one check out of the group beside it.
+  Three shapes are reported: a check no property names, which is the check added without a
+  property; a check two names of equal reach both claim; and a name left with no check of its own,
+  which `tests/test_directory_readmes.py:idle_claims()` reports once the carving is resolved. Only
+  the opening is read as a claim, so a backticked token the prose of a property reaches for stays
+  prose. A header counting something other than properties — `Both routes are covered:` — states no
+  figure and opens no list. The list is the only shape the figure is held in, so a count that runs
+  on from its colon into a sentence — `Three units are covered: run_grm.py, …` — is reported by
   `tests/test_directory_readmes.py:inline_counted_claims()` and rewritten as a list rather than
   split on its commas, which in this corpus separate appositives and clauses as often as items.
 - Workload identity, model precision, calibrated thresholds, and baseline denominators are asserted,

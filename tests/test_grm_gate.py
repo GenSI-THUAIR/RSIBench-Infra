@@ -1,14 +1,25 @@
 """Unit tests for the GRM hard gate, the rubric contract, and the verifier funnel.
 
-Five properties are covered:
-  - the gate really blocks: a veto criterion scored 0 zeroes the reward, so it is not a
-    decoration that always passes;
-  - the gate must *not* zero a healthy patch when a GRM score is missing or errored;
-  - the rubric TOML contract (polarity, veto set, required_pass) is not changed by accident;
-  - every verifier funnels through GrmGradedVerifier; TrainVerifier once missed the funnel entirely;
-  - the funnel declares the hooks a published verifier is entered at, which both route guides read
-    their entry points off: every abstract method is declared, a declared name is one the funnel
-    owns, and nothing else of it is overridden but the entry point the unscoreable modes wrap.
+Eight properties are covered:
+  - `test_veto_zeroes_reward`: the gate really blocks: a veto criterion scored 0 zeroes the reward,
+    so it is not a decoration that always passes;
+  - `GrmGateTest`: the gate must *not* zero a healthy patch when a GRM score is missing or errored;
+  - `RubricContractTest`: the rubric TOML contract (polarity, veto set, required_pass) is not
+    changed by accident;
+  - `RubricMaterializeTest`: the rubric a trial is graded against is instantiated from that
+    contract, the success and failure dimensions stay mutually exclusive, and a missing trajectory
+    strips the ATIF line rather than pointing the judge at a file the trial never wrote;
+  - `CollectRewardsTest`: judge output is folded into the grm_* keys per criterion and as a
+    dimension mean, an errored criterion is dropped and taints its dimension rather than voting, and
+    a wholly errored dimension is refused instead of scored;
+  - `JudgeEnvTest`: the judge environment is assembled only from credentials that are really set,
+    GRM_JUDGE_* ahead of OPENAI_*, never from invented defaults;
+  - `GrmWiringTest`: every verifier funnels through GrmGradedVerifier; TrainVerifier once missed the
+    funnel entirely;
+  - and `test_the_funnel_declares_the_hooks_a_published_verifier_overrides`: the funnel declares the
+    hooks a published verifier is entered at, which both route guides read their entry points off:
+    every abstract method is declared, a declared name is one the funnel owns, and nothing else of
+    it is overridden but the entry point the unscoreable modes wrap.
 
 Example: PYTHONPATH=. python -m unittest tests.test_grm_gate
 """
