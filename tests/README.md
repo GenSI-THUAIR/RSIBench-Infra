@@ -94,6 +94,16 @@ import below except PyAV.
   compiles are the only writes inside `tasks/`, and they are ignored by Git.
 - New or changed executable logic arrives with a targeted check in the matching area, and the
   reverse direction is verified too: a deliberately broken input must fail the new check.
+- A suite may open its docstring with a count of what it covers, and a suite that does writes the
+  figure as a number word — `Twelve properties are covered:` — above one property per dash, each
+  indented two spaces, continued at that indent, closed with a semicolon, and the last closed with
+  a full stop. Nothing derives that figure, so `tests/test_directory_readmes.py:counted_coverage()`
+  reads the header and the list together and the figure is held three ways: to the number of
+  properties the list enumerates, so neither half can be edited alone; to that punctuation, which
+  is where one property ends and the count is read off; and to the number of checks the suite
+  defines, since a list may group several checks under one property but cannot claim properties the
+  suite has nothing left to cover them with. A header counting something other than properties —
+  `Both routes are covered:` — states no figure and opens no list.
 - Workload identity, model precision, calibrated thresholds, and baseline denominators are asserted,
   not relaxed. A check that needs a cheaper workload builds its own fixture instead of weakening a
   task contract.

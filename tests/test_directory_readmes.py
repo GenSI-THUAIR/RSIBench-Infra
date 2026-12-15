@@ -1,8 +1,10 @@
-"""Offline checks that each directory guide stays in sync with the files and contracts it documents."""
+"""Offline checks that each directory guide, and the counted list a suite opens its own docstring
+with, stay in sync with the files, contracts, and checks they document."""
 from __future__ import annotations
 
 import ast
 from collections import Counter
+from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
 import re
@@ -53,6 +55,13 @@ NUMBER_WORD = re.compile(r'\b(' + '|'.join(NUMBER_WORDS) + r')\b', re.IGNORECASE
 # A stated task count with the words qualifying it, as in "the eight extended H20 inference tasks".
 # Sentence and table-cell boundaries end the phrase, so a count cannot be read across clauses.
 TASK_COUNT = re.compile(r'([^.;:|]{0,60})\btasks\b', re.IGNORECASE)
+# The header a suite opens a counted list of what it covers with: `Twelve properties are covered:`.
+# The verb is left open so a reworded header keeps being read, and the figure is resolved as a
+# number word, which is how every such header writes it.
+COUNTED_HEADER = re.compile(r'^(\w+) ([a-z]+) (?:is|are) \w+:$', re.MULTILINE)
+# One property of such a list, and the lines continuing it: both are indented by the dash's width.
+COUNTED_ITEM = '  - '
+COUNTED_CONTINUATION = '    '
 
 
 @lru_cache(maxsize=1)
@@ -142,6 +151,71 @@ def defines(module: str, name: str) -> bool:
     found = defined_names(module)
     return name in found or ('.' not in name
                              and any(defined.endswith(f'.{name}') for defined in found))
+
+
+@dataclass(frozen=True)
+class Counted:
+    """The counted list a suite opens its docstring with: the figure it states and what it lists."""
+
+    count: int
+    noun: str
+    items: tuple[str, ...]
+
+
+def counted_coverage(text: str) -> Counted | None:
+    """Return the counted list of properties a docstring opens, where it opens one.
+
+    A suite that enumerates what it covers states the figure as a word - `Twelve properties are
+    covered:` - and lists the properties beneath it, one per dash, a property running over several
+    lines continued at the indent of the dash. Both halves are read here so the figure can be held
+    to the list: nothing derives that figure, and it is edited by hand every time a property is
+    added or retired.
+
+    The list ends at the first line that is neither a property nor a continuation of one, so the
+    paragraph after it, and any later list of the docstring, cannot be read as a property. A header
+    whose figure is not a number word states no count and opens no list, because a sentence of the
+    shape this reads - `Both routes are covered:` - is prose about the suite rather than a claim
+    about how many properties it covers. A header whose figure is a number word is read even where
+    the list beneath it has been reformatted away, so a list the reading can no longer find is
+    reported as a figure standing against nothing rather than passing as a suite listing nothing.
+    """
+    match = COUNTED_HEADER.search(text)
+    if match is None or match.group(1).lower() not in NUMBER_WORDS:
+        return None
+    items: list[str] = []
+    item: str | None = None
+    for line in text[match.end():].splitlines()[1:]:
+        if line.startswith(COUNTED_ITEM):
+            if item is not None:
+                items.append(item)
+            item = line[len(COUNTED_ITEM):].strip()
+        elif item is not None and line.strip() and line.startswith(COUNTED_CONTINUATION):
+            item = f'{item} {line.strip()}'
+        else:
+            break
+    if item is not None:
+        items.append(item)
+    return Counted(count=NUMBER_WORDS[match.group(1).lower()], noun=match.group(2),
+                   items=tuple(items))
+
+
+@lru_cache(maxsize=1)
+def counted_lists() -> dict[str, Counted]:
+    """Return the counted list every suite of this checkout that opens one declares, by module."""
+    found = {}
+    for name in sorted(tracked().tracked):
+        if not name.startswith('tests/') or not TEST_MODULE.fullmatch(Path(name).name):
+            continue
+        counted = counted_coverage(ast.get_docstring(ast.parse((ROOT / name).read_text())) or '')
+        if counted is not None:
+            found[name] = counted
+    return found
+
+
+def suite_checks(module: str) -> frozenset[str]:
+    """Return the checks one suite defines, a method of a case class counted as one of them."""
+    return frozenset(name for name in defined_names(module)
+                     if name.rpartition('.')[2].startswith('test_'))
 
 
 def argument_names(arguments: str) -> tuple[str, ...] | None:
@@ -374,6 +448,110 @@ def test_tests_guide_names_readings_its_helpers_still_define():
     assert named, 'the contract boundaries must name the readings a guide binding is driven through'
     stale = [f'{module}:{name}' for module, name in named if not defines(module, name)]
     assert not stale, f'the tests guide names readings its helpers do not define: {stale}'
+
+
+def test_every_counted_property_list_states_the_number_of_properties_it_enumerates():
+    """A suite opening with a count of what it covers is the only place that count is written, and
+    it is written in words, so a property added to the list leaves the figure above it stale unless
+    a reading holds the two together.
+
+    Both directions land here. A figure raised without a property added claims one the list does not
+    state, and a property added without the figure raised leaves a reader counting one fewer than
+    the suite covers. A list reformatted until the reading finds no property in it reports the same
+    way, as a figure standing against nothing.
+    """
+    found = counted_lists()
+    assert len(found) >= 2, ('the suites opening with a counted list of what they cover are read '
+                             f'here; {len(found)} were found, so the header has been reworded')
+    miscounted = {module: (counted.count, len(counted.items))
+                  for module, counted in found.items() if counted.count != len(counted.items)}
+    assert not miscounted, ('a counted list must state the number of properties it enumerates, as '
+                            f'(stated, listed): {miscounted}')
+
+
+def test_every_counted_property_list_closes_each_property_the_way_its_count_is_read():
+    """The count is read off the dashes, so where one property ends and the next begins is what the
+    figure above them measures. Every such list punctuates that boundary the same way - a semicolon
+    after each property but the last, a full stop after it - and holding the punctuation keeps the
+    boundary legible: a property pasted in without its dash joins the one above it instead, taking
+    the count down by one while the prose reads as though nothing moved.
+
+    A list the reading finds no property in is left to the check above, so one defect is reported
+    once rather than by both.
+    """
+    malformed = {}
+    for module, counted in counted_lists().items():
+        closing = tuple(item[-1:] for item in counted.items)
+        if counted.items and closing != (';',) * (len(closing) - 1) + ('.',):
+            malformed[module] = closing
+    assert not malformed, ('each property of a counted list closes with a semicolon and the last '
+                           f'with a full stop, which these do not: {malformed}')
+
+
+def test_no_counted_property_list_claims_more_properties_than_its_suite_has_checks():
+    """The other direction the figure goes stale in: a suite whose checks were merged or retired
+    goes on claiming the properties they covered, and no reading of the list alone can tell.
+
+    What is held is an upper bound rather than an equality, because a list groups: one property is
+    covered by a case driven once per failure it plants, and several checks can stand for one
+    property between them. A figure above the number of checks is nevertheless claiming properties
+    the suite has nothing left to cover them with.
+    """
+    overclaimed = {module: (counted.count, len(suite_checks(module)))
+                   for module, counted in counted_lists().items()
+                   if counted.count > len(suite_checks(module))}
+    assert not overclaimed, ('a counted list cannot claim more properties than its suite defines '
+                             f'checks, as (stated, checks): {overclaimed}')
+
+
+def suite_docstring(body: str) -> str:
+    """Return a suite docstring carrying *body*, laid out the way a suite lays its own out."""
+    return (f'Unit tests for one surface of this repository.\n\n{body}\n\n'
+            'Example: PYTHONPATH=. python -m unittest tests.test_example\n')
+
+
+def test_a_counted_list_is_read_as_the_figure_it_states_and_the_properties_beneath_it():
+    counted = counted_coverage(suite_docstring(
+        'Three properties are covered:\n  - the first;\n  - the second;\n  - and the third.'))
+    assert counted is not None
+    assert (counted.count, counted.noun) == (3, 'properties')
+    assert counted.items == ('the first;', 'the second;', 'and the third.')
+
+
+def test_a_property_written_over_several_lines_is_read_as_one():
+    counted = counted_coverage(suite_docstring(
+        'One property is covered:\n  - the first, which takes\n    two lines to state.'))
+    assert counted is not None
+    assert (counted.count, counted.items) == (1, ('the first, which takes two lines to state.',))
+
+
+def test_a_list_further_down_a_docstring_is_not_read_as_part_of_the_counted_one():
+    counted = counted_coverage(suite_docstring(
+        'Two properties are covered:\n  - the first;\n  - and the second.\n\nRun offline:\n'
+        '  - with no socket open.'))
+    assert counted is not None
+    assert counted.items == ('the first;', 'and the second.')
+
+
+def test_a_header_counting_nothing_opens_no_counted_list():
+    assert counted_coverage(suite_docstring(
+        'Both routes are covered:\n  - the first;\n  - and the second.')) is None
+
+
+def test_a_figure_written_as_a_digit_opens_no_counted_list():
+    assert counted_coverage(suite_docstring(
+        '2 properties are covered:\n  - the first;\n  - and the second.')) is None
+
+
+def test_a_docstring_opening_no_counted_list_reads_as_having_none():
+    assert counted_coverage(suite_docstring('Arguments: none.')) is None
+
+
+def test_a_counted_list_reformatted_away_is_read_as_a_figure_standing_against_nothing():
+    counted = counted_coverage(suite_docstring(
+        'Two properties are covered:\nThe first, and the second.'))
+    assert counted is not None
+    assert (counted.count, counted.items) == (2, ())
 
 
 def test_documents_name_helpers_the_modules_they_quote_still_define():
