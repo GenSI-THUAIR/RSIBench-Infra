@@ -46,9 +46,13 @@ import pytest
 
 from schemas.build import load_yaml
 from scripts.release.check_repo_health import RECORDED_FIELDS, TASK_YAML, Repo, field_read
-from tests.test_training_contract_reads import answered, contract_readers, declared
+from tests.test_training_contract_reads import answered, contract_readers, declared, section
 
 ROOT = Path(__file__).resolve().parents[1]
+# The section of a contract this file walks, reached by `published` through this name, for the
+# reason the training file gives beside the same constant: the walk over everything outside this
+# section prunes it by the name each walk binds and re-asks a merged block against the walk that
+# reads the section it arrives in.
 CONTRACT = "verifier.scoring"
 GUIDE = "docs/evaluation.md"
 # What only an inference contract records for whoever reads it. A recorded path is quoted by the
@@ -116,7 +120,7 @@ TASKS = inference_tasks()
 
 def published(task: str) -> dict:
     """Return the scoring contract of one published inference task."""
-    return load_yaml(ROOT / f"tasks/{task}/task.yaml")["verifier"]["scoring"]
+    return section(load_yaml(ROOT / f"tasks/{task}/task.yaml"), CONTRACT)
 
 
 def unread_fields(scoring: dict, recorded=None, open_blocks=None) -> list[str]:

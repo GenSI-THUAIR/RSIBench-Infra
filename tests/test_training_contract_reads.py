@@ -52,6 +52,9 @@ from scripts.release.check_repo_health import (
 
 ROOT = Path(__file__).resolve().parents[1]
 TASKS = ("train-mimo-7b-sft-fp8", "train-qwen3-4b-longctxgrpo")
+# The section of a contract this file walks, reached by `published` through this name. The sibling
+# file that walks everything outside it prunes it by the same name and routes a block merged into it
+# by the name each walk binds, so the constant has to be the section the walk really reads.
 CONTRACT = "verifier.scoring"
 GUIDE = "docs/training.md"
 # The module RECORDED_FIELDS is written in, left out of the readers below: a table naming a field
@@ -77,9 +80,23 @@ OPEN_BLOCKS = {
 }
 
 
+def section(document: dict, path: str) -> dict:
+    """Return one named section of a contract, reached name by name down the path given.
+
+    Both walks of the scoring block reach it through CONTRACT this way instead of subscripting the
+    two names inline, which is what makes that constant answerable: the file that walks the rest of
+    a contract prunes the section each of these names and re-asks a merged block against the walk
+    that reads it, so a name no walk reached would route a re-ask by a label rather than by a
+    section.
+    """
+    for name in path.split("."):
+        document = document[name]
+    return document
+
+
 def published(task: str) -> dict:
     """Return the scoring contract of one published training task."""
-    return load_yaml(ROOT / f"tasks/{task}/task.yaml")["verifier"]["scoring"]
+    return section(load_yaml(ROOT / f"tasks/{task}/task.yaml"), CONTRACT)
 
 
 def declared(block: dict, prefix: str = ""):

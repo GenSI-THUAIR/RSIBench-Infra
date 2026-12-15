@@ -31,7 +31,10 @@ of an image a run pulls by digest - and `tasks/README.md` is where each of them 
 unquoted, because the `fields` group of the health check reports a quoted contract path no module
 reads. OVERRIDES holds a block that is not read at the path it is written at: a platform block
 merged into the scoring contract before anything reads it, whose fields are therefore re-asked at
-the paths they arrive under, by the sibling file that reads that section.
+the paths they arrive under, against the walk that reads the section they land in. Which walk that
+is takes both halves of the question: the sibling files read one section each by the name they bind,
+and both of them bind `verifier.scoring`, so the section an override names is paired with the family
+of the task carrying it rather than handed to a fixed one of the two.
 
 Both ledgers are held to shrinking, the way the sibling ledgers are: an entry still has to cover
 something a published contract declares, a recorded pointer still has to be read by nothing, and an
@@ -60,7 +63,7 @@ from schemas.build import load_yaml
 from scripts.release.check_repo_health import RECORDED_FIELDS, TASK_YAML, Repo, field_read
 from tests import test_inference_contract_reads as inference
 from tests import test_training_contract_reads as training
-from tests.test_training_contract_reads import answered, contract_readers, declared
+from tests.test_training_contract_reads import answered, contract_readers, declared, section
 
 ROOT = Path(__file__).resolve().parents[1]
 # The block the two sibling files read, pruned here so that every field of a contract is visited by
@@ -82,10 +85,15 @@ RECORDED = {
 }
 # The blocks a contract declares in one place and something reads in another, mapped to the section
 # each is merged into before it is read. A field inside one is not answered where it is written: it
-# is re-asked under the path it arrives at, against the readers of the section it lands in.
+# is re-asked under the path it arrives at, against the walk that reads the section it lands in.
 OVERRIDES = {
     "platforms.modal.video_calibration": CONTRACT,
 }
+# The walks this file re-asks a merged block against, each reading one section of the contracts it
+# claims. Both of these read `verifier.scoring`, each over one contract family, so the section an
+# override names does not on its own say which of them answers: `rereads` pairs the name with the
+# family of the task carrying the block.
+SIBLINGS = (inference, training)
 
 
 def published_tasks() -> tuple[str, ...]:
@@ -171,9 +179,27 @@ def readers(templates: tuple[str, ...] = TEMPLATES):
 def pruned(document: dict) -> dict:
     """Return one contract with the block the sibling files read removed from it."""
     document = copy.deepcopy(document)
-    section, _, block = CONTRACT.partition(".")
-    document.get(section, {}).pop(block, None)
+    head, _, block = CONTRACT.partition(".")
+    document.get(head, {}).pop(block, None)
     return document
+
+
+def rereads(target: str, task: str | None):
+    """Return the walk that reads the section a merged block arrives in, for one contract.
+
+    An override states the section its block is merged into, and the walk reading that section is
+    where the fields landing there are answered - with the readers and the ledgers of the family
+    whose contracts that walk claims. Both sibling walks read `verifier.scoring`, so the section
+    name picks between them only together with the task: a block merged into a training contract is
+    re-asked against the training walk, and the same block on an inference contract against the
+    inference one. Neither a section no sibling walk reads nor a task no sibling walk claims leaves
+    anything to re-ask against, which is raised here rather than answered out of whichever walk this
+    line would otherwise have named.
+    """
+    for module in SIBLINGS:
+        if module.CONTRACT == target and task in module.TASKS:
+            return module.unread_fields
+    raise LookupError(f"no walk of this suite reads {target} of {task}")
 
 
 def published(task: str) -> dict:
@@ -186,32 +212,49 @@ def leaves(document: dict) -> list[str]:
     return [path for path, value in declared(document) if not isinstance(value, dict)]
 
 
-def unread_fields(document, recorded=None, overrides=None, templates=TEMPLATES) -> list[str]:
+def unread_fields(document, task=None, recorded=None, overrides=None,
+                  templates=TEMPLATES) -> list[str]:
     """Return the fields a contract declares outside its scoring block that nothing reads.
 
     A field inside an override block is re-asked under the path it arrives at, including a field
     that would answer where it is written: what the contract offers an author is a value that
-    reaches the merged section, so the merged path is the only one worth proving. The ledgers and
-    the templates are arguments so that dropping one entry or one template can be shown to report a
-    field, which is how an entry or a reader that has stopped answering for anything is found.
+    reaches the merged section, so the merged path is the only one worth proving. The re-ask is
+    grouped by the section each block is merged into and handed to the walk `rereads` names for it,
+    so the task is required of any document carrying an override - it is what tells the two walks of
+    the scoring block apart. The ledgers and the templates are arguments so that dropping one entry
+    or one template can be shown to report a field, which is how an entry or a reader that has
+    stopped answering for anything is found.
     """
     recorded = RECORDED if recorded is None else recorded
     overrides = OVERRIDES if overrides is None else overrides
     reader_set = readers(templates)
     reported: set[str] = set()
-    merged: dict[str, tuple[str, object]] = {}
+    merged: dict[str, dict[str, tuple[str, object]]] = {}
     for path, value in declared(document):
         if isinstance(value, dict):
             continue
         entry = next((name for name in overrides if path.startswith(f"{name}.")), None)
         if entry is not None:
-            merged[path[len(entry) + 1:]] = (path, value)
+            merged.setdefault(overrides[entry], {})[path[len(entry) + 1:]] = (path, value)
         elif (not answered(path, recorded)
                 and not any(field_read(path, keys, bound) for keys, bound in reader_set)):
             reported.add(path)
-    rebased = {target: value for target, (_, value) in merged.items()}
-    reported.update(merged[target][0] for target in inference.unread_fields(rebased))
+    for target, arrivals in merged.items():
+        rebased = {arrival: value for arrival, (_, value) in arrivals.items()}
+        reported.update(arrivals[arrival][0] for arrival in rereads(target, task)(rebased))
     return sorted(reported)
+
+
+def carrying(entry: str, block: dict) -> dict:
+    """Return a document declaring one block at the path a ledger entry names.
+
+    The entry is read off the ledger rather than spelled, so the cases below state what a merged
+    block is answered by without also pinning where the one entry of that ledger sits.
+    """
+    document = block
+    for name in reversed(entry.split(".")):
+        document = {name: document}
+    return document
 
 
 def values(entry: str) -> list:
@@ -233,7 +276,7 @@ def test_a_published_contract_declares_no_field_outside_the_scoring_block_the_co
     """
     document = published(task)
     assert len(leaves(document)) >= 30
-    assert unread_fields(document) == []
+    assert unread_fields(document, task) == []
 
 
 def test_the_walk_reports_a_field_no_module_reads():
@@ -270,6 +313,23 @@ def test_the_three_walks_read_the_same_contracts():
     assert len(TASKS) >= 15
     assert set(TASKS) == set(inference.TASKS) | set(training.TASKS)
     assert not set(inference.TASKS) & set(training.TASKS)
+
+
+def test_each_sibling_walk_reads_the_section_this_file_prunes_by_the_name_it_binds():
+    """The three files agree on one section only while each reaches the section it names.
+
+    This file prunes CONTRACT and routes a merged block to the walk whose own CONTRACT is the
+    section the override names, so both readings rest on a sibling's constant being the section its
+    walk really reads. Each sibling now reaches its block through that name, which leaves one way
+    for the three to part: a constant edited in one file alone. That would leave this file pruning a
+    block no sibling walks - or routing a re-ask by a name no walk answers to - and the walk over
+    the rest of the document would go on passing.
+    """
+    assert {module.CONTRACT for module in SIBLINGS} == {CONTRACT}
+    for module in SIBLINGS:
+        task = module.TASKS[0]
+        assert module.published(task) == section(load_yaml(ROOT / f"tasks/{task}/task.yaml"),
+                                                 CONTRACT), module.__name__
 
 
 @pytest.mark.parametrize("task", TASKS)
@@ -311,7 +371,7 @@ def test_every_instruction_template_answers_for_a_field_nothing_else_reads(templ
     module also reaches would be answered without being parsed, and this case is where that shows.
     """
     kept = tuple(name for name in TEMPLATES if name != template)
-    assert any(unread_fields(published(task), templates=kept) for task in TASKS), template
+    assert any(unread_fields(published(task), task, templates=kept) for task in TASKS), template
 
 
 def test_a_template_reads_the_keys_it_reaches_rather_than_the_methods_it_calls():
@@ -433,6 +493,46 @@ def test_every_override_block_names_blocks_the_section_it_merges_into_declares()
                 assert set(block) <= set(merged), f"{task}: {entry}"
 
 
+def test_a_merged_block_is_re_asked_against_the_walk_that_reads_its_section_for_that_family():
+    """A merged block is answered by the family whose contract carries it, shown both ways round.
+
+    The two walks of the scoring block answer differently, because each carries the ledgers of its
+    own family: `launch_env` is a block the training walk stops at and the inference walk has never
+    heard of, and `bench_serving.agent_script_env` is the same the other way round. So a block
+    merged into a training contract is answered by the training ledgers and reported by the
+    inference ones, and a block merged into an inference contract the reverse. A re-ask handed to
+    one fixed sibling would answer half of this out of the wrong family - reporting a field the
+    merged section really does read, or passing one it does not.
+    """
+    entry = next(name for name, target in OVERRIDES.items() if target == CONTRACT)
+    exported = {"launch_env": {"SPELLED_BY_NOTHING": "1"}}
+    client = {"bench_serving": {"agent_script_env": {"SPELLED_BY_NOTHING": "1"}}}
+    cases = ((training, inference, exported, f"{entry}.launch_env.SPELLED_BY_NOTHING"),
+             (inference, training, client,
+              f"{entry}.bench_serving.agent_script_env.SPELLED_BY_NOTHING"))
+    for answering, reporting, block, path in cases:
+        document = carrying(entry, block)
+        assert unread_fields(document, answering.TASKS[0]) == [], path
+        assert unread_fields(document, reporting.TASKS[0]) == [path]
+
+
+def test_a_merged_block_with_no_walk_to_re_ask_against_is_refused():
+    """Neither an unread section nor an unclaimed contract is answered out of a default walk.
+
+    This is what the routing exists to prevent, stated directly: an override merged into a section
+    no walk of this suite reads, and an override on a contract neither sibling claims, both leave
+    the fields arriving there with nothing to re-ask them against. Answering them out of whichever
+    walk a fixed call named would exempt them against the ledgers of a family they never reach,
+    which is the one outcome worse than reporting them.
+    """
+    entry = next(name for name, target in OVERRIDES.items() if target == CONTRACT)
+    document = carrying(entry, {"launch_env": {"SPELLED_BY_NOTHING": "1"}})
+    with pytest.raises(LookupError, match="verifier.scored"):
+        unread_fields(document, training.TASKS[0], overrides={entry: "verifier.scored"})
+    with pytest.raises(LookupError, match="task-no-walk-claims"):
+        unread_fields(document, "task-no-walk-claims")
+
+
 # --- the ledgers held against each other and against the walk ---------------------------------
 
 
@@ -446,7 +546,7 @@ def test_every_ledger_entry_answers_for_a_field_this_walk_would_report(entry):
     """
     kept = {name: reason for name, reason in RECORDED.items() if name != entry}
     overrides = {name: target for name, target in OVERRIDES.items() if name != entry}
-    assert any(unread_fields(published(task), recorded=kept, overrides=overrides)
+    assert any(unread_fields(published(task), task, recorded=kept, overrides=overrides)
                for task in TASKS), entry
 
 
