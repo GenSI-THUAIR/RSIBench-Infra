@@ -10,6 +10,15 @@ import math
 import statistics
 from collections import Counter
 
+# The gate policy is named by the constant the curve protocol binds it to, the same way the
+# protocol itself names it: a pod reads this file beside that protocol on every set it is shipped
+# in, so a block renamed at the constant is renamed here too. The protocol reaches back into this
+# module from inside one function, so the import below cannot be the other way round.
+if __package__:
+    from .rl_curve_protocol import POLICY_BLOCK
+else:
+    from rl_curve_protocol import POLICY_BLOCK
+
 
 def length_observations(groups: list[dict], response_cap: int) -> dict:
     """Record unpadded sequence lengths and backend stop reasons."""
@@ -77,7 +86,7 @@ def require_frozen_coverage(frozen, config: dict) -> None:
     """Verify that frozen correctness batches also meet long-context sequence coverage."""
     if config.get("performance_requirements") is None:
         return
-    if len(frozen.batches) != config["gate_policy"]["schedule"]["batch_count"]:
+    if len(frozen.batches) != config[POLICY_BLOCK]["schedule"]["batch_count"]:
         raise ValueError("frozen length coverage: incomplete batch count")
     failures = []
     for index, batch in enumerate(frozen.batches):

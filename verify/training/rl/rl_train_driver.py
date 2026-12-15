@@ -67,6 +67,7 @@ from pathlib import Path
 from typing import Any
 
 import rl_rewards
+from rl_curve_protocol import POLICY_BLOCK
 from rl_performance_contract import length_observations
 from rl_objective import group_advantages as _group_advantages, validate_ppo_workload, validate_ppo_kl_workload
 
@@ -300,13 +301,26 @@ def declared(block: Any, field: str, where: str) -> Any:
     return block[field]
 
 
+def pinned_curve_version(config: Mapping[str, Any]) -> Any:
+    """Return the protocol version the gate policy of a contract pins, or None when it pins none.
+
+    Three reads of this driver and one of the performance driver beside it turn on the answer -
+    which fields the gate block owes, whether probe prompts count towards the prompt total, and
+    whether the legacy checkpoint CLI refuses the run - and a legacy contract declares no policy at
+    all, so every one of them asks for a block that may be absent. Asking once is what keeps the
+    block named through `POLICY_BLOCK` in one place rather than four; the shape of a policy that is
+    present is settled by the protocol this name comes from, not here.
+    """
+    return config.get(POLICY_BLOCK, {}).get("version")
+
+
 def load_config(config_path: Path) -> dict[str, Any]:
     """Load task config and validate every required field, failing loudly on omissions."""
     config = json.loads(config_path.read_text())
     complete(config, CONTRACT_KEYS, str(config_path))
     complete(config["workload"], WORKLOAD_KEYS, f"{config_path} workload")
     gate_keys = GATE_KEYS
-    if config.get("gate_policy", {}).get("version") in CURVE_PROTOCOLS or config.get("diagnostic_only") is True:
+    if pinned_curve_version(config) in CURVE_PROTOCOLS or config.get("diagnostic_only") is True:
         gate_keys = ("frozen_trajectories", "replay_steps", "replay_batch_size")
     complete(config["gate"], gate_keys, f"{config_path} gate")
     reward_kind = declared(config["workload"]["reward"], "kind", f"{config_path} workload.reward")
@@ -366,7 +380,7 @@ def load_prompts(config: Mapping[str, Any]) -> list[dict[str, Any]]:
         // int(workload["group_size"]),
     )
     gate_total = int(gate["replay_steps"]) * groups_per_replay
-    if config.get("gate_policy", {}).get("version") not in CURVE_PROTOCOLS and config.get("diagnostic_only") is not True:
+    if pinned_curve_version(config) not in CURVE_PROTOCOLS and config.get("diagnostic_only") is not True:
         # Probes belong to legacy v1/v2; curve record/perf only loads training prompts.
         gate_total = max(gate_total, int(gate["sampler_probe_prompts"]))
     # The gate profile sets warmup and timed steps to 0 and runs only frozen replay,
@@ -1534,7 +1548,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         parser.error("--durable-output-root can only be used with --record")
 
     config = load_config(Path(args.config_path))
-    if config.get("gate_policy", {}).get("version") in CURVE_PROTOCOLS:
+    if pinned_curve_version(config) in CURVE_PROTOCOLS:
         parser.error("Legacy v1 checkpoint CLI does not accept curve tasks; use rl_curve_driver.py")
     output_dir = Path(args.output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)

@@ -265,6 +265,25 @@ def test_a_curve_protocol_gate_owes_only_the_three_fields_its_replay_reads(tmp_p
         driver_module.load_config(path)
 
 
+def test_the_version_a_gate_policy_pins_is_read_under_the_name_the_protocol_binds(tmp_path):
+    """The one read every route asking which protocol a contract pins goes through.
+
+    Which fields a gate owes, whether probe prompts count towards the prompt total, and whether the
+    legacy checkpoint command refuses the run all turn on this answer, and the performance driver
+    beside this one asks it too, so the block is named through the constant the curve protocol binds
+    rather than spelled once per reader. A legacy contract declares no policy at all, which is why
+    the read has to answer for an absent block instead of raising on it.
+    """
+    policy = payload_module("rl_curve_protocol.py").POLICY_BLOCK
+    config = contract(tmp_path, gate_policy={"version": "rl-curve/5"})
+
+    assert policy in config
+    assert driver_module.pinned_curve_version(config) == "rl-curve/5"
+
+    del config[policy]
+    assert driver_module.pinned_curve_version(config) is None
+
+
 # --- The reward the contract names -----------------------------------------------------------
 
 
@@ -420,8 +439,11 @@ def test_only_one_of_the_two_routes_into_the_driver_runs_the_contract_check_firs
     assert {name: sorted(names) for name, names in reaching.items() if names} == {
         # The curve route builds a driver from the contract it read itself, check and all skipped.
         "rl_curve_driver.py": ["RLDriver", "write_json_artifact"],
-        # The performance route checks the contract and builds a driver from what it returned.
-        "rl_perf_driver.py": ["RLDriver", "load_config", "write_json_artifact"],
+        # The performance route checks the contract, builds a driver from what it returned, and
+        # asks the same route the check does which curve version the gate policy pins, so the block
+        # that question reads is named once rather than once per reader.
+        "rl_perf_driver.py": ["RLDriver", "load_config", "pinned_curve_version",
+                              "write_json_artifact"],
     }
     assert set(ENTRY_POINTS) == {"load_config", f"{driver_module.RLDriver.__name__}.__init__"}, \
         "the refusals read below are the ones those two imported names reach"

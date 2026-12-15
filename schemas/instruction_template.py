@@ -88,7 +88,12 @@ def render_from_config(cfg: dict[str, Any]) -> str | None:
         if kind == "sft":
             payload_module("train_curve_protocol.py").validate_config(scoring, admitted=False)
         elif kind == "rl":
-            version = scoring.get("gate_policy", {}).get("version")
+            # Only the block name, imported by package path rather than taken off a published
+            # payload: loading one here is what selects a protocol below, and the version has to be
+            # read before that selection can be made.
+            from verify.training.rl.rl_curve_protocol import POLICY_BLOCK
+
+            version = scoring.get(POLICY_BLOCK, {}).get("version")
             if version == "rl-curve/5":
                 payload_module("rl_ppo_curve_protocol.py").validate_config(scoring, admitted=False)
             elif version == "rl-curve/6":

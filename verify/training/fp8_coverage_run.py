@@ -11,6 +11,12 @@ import tarfile
 
 from verify.resources import payload_file
 from verify.training.fp8_coverage import read_coverage_archive, validate_fp8_coverage
+# The gate branch counts its steps out of the gate policy block, named by the constant every curve
+# protocol binds it to rather than spelled again here. Only the name is wanted, so it is imported by
+# package path rather than off the protocol this run is handed: a contract pinning any curve version
+# reaches this file through the same gate profile, and the PPO protocols name the block through the
+# base module instead of rebinding it.
+from verify.training.rl.rl_curve_protocol import POLICY_BLOCK
 
 REMOTE_AUDIT = "/logs/verifier/fp8-audit"
 
@@ -21,7 +27,7 @@ class FP8CoverageRun:
         if profile.nodes != 1:
             raise ValueError("FP8 coverage currently requires a single training node")
         self.ranks = profile.nodes * profile.gpus_per_node
-        self.steps = (payload["gate_policy"]["schedule"]["batch_count"] if profile.name == "gate"
+        self.steps = (payload[POLICY_BLOCK]["schedule"]["batch_count"] if profile.name == "gate"
                       else payload["workload"]["warmup_steps"] + payload["workload"]["timed_steps"])
         self.directory = directory / f"{profile.name}-fp8-audit"
         self.directory.mkdir(parents=True, exist_ok=False)

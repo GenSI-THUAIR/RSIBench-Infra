@@ -20,7 +20,7 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
-from rl_curve_protocol import grad_norm_contract
+from rl_curve_protocol import POLICY_BLOCK, grad_norm_contract
 from rl_curve_transport import curve_service, field, native_grad_norm, vector
 from sft_train_driver import resolve_future, write_json
 from train_curve_protocol import (
@@ -210,7 +210,7 @@ def main(argv: Sequence[str] | None = None) -> None:
 
     with curve_service(args.endpoint) as service:
         client = training_client_for(service, config)
-        signals = run_curve(client, tinker, config, frozen, config["gate_policy"]["assets"]["frozen"]["sha256"], args.patch_sha256)
+        signals = run_curve(client, tinker, config, frozen, config[POLICY_BLOCK]["assets"]["frozen"]["sha256"], args.patch_sha256)
         write_json(output, "gate-signals.json", signals)
 
 

@@ -65,7 +65,7 @@ def admit(task: Path, manifest_path: Path, destination: Path) -> dict:
     protocol.validate_signals(reference.signals.model_dump(), frozen, frozen_sha)
     if reference.signals != load_run(anchor, "fp8")["signals"]:
         raise ValueError("Reference differs from the anchor run's actual measurements")
-    policy = copy.deepcopy(config["gate_policy"])
+    policy = copy.deepcopy(config[protocol.POLICY_BLOCK])
     policy["assets"] = {"frozen": {"path": str(frozen_path), "sha256": frozen_sha, "bytes": frozen_path.stat().st_size}}
     receipts, run_jobs, verdicts = {}, {}, {}
     modes = {"baseline": {"baseline", "replay"}, "known_good": {"known_good", "replay"},
@@ -107,14 +107,16 @@ def admit(task: Path, manifest_path: Path, destination: Path) -> dict:
     assets = {name: asset(destination / f"{name}.json", manifest["mount_prefix"])
               for name in ("frozen", "reference", "calibration")}
     admitted = copy.deepcopy(config)
-    admitted["gate_policy"].update({"admission": {"status": "admitted", "calibration_id": manifest["calibration_id"]},
-                                     "reference": assets["reference"]["path"], "assets": assets})
+    admitted[protocol.POLICY_BLOCK].update(
+        {"admission": {"status": "admitted", "calibration_id": manifest["calibration_id"]},
+         "reference": assets["reference"]["path"], "assets": assets})
     admitted["gate"]["frozen_trajectories"] = assets["frozen"]["path"]
     protocol.load_curve_assets(admitted, {name: destination / f"{name}.json" for name in assets})
     (destination / "verdicts.json").write_text(json.dumps({
         "bf16_diagnostic": bf16_diagnostic, "controls": verdicts,
     }, indent=2) + "\n")
-    updates = {"gate_policy": {key: admitted["gate_policy"][key] for key in ("admission", "reference", "assets")},
+    updates = {protocol.POLICY_BLOCK: {key: admitted[protocol.POLICY_BLOCK][key]
+                                       for key in ("admission", "reference", "assets")},
                "gate": {"frozen_trajectories": assets["frozen"]["path"]}}
     (destination / "task-updates.json").write_text(json.dumps(updates, indent=2) + "\n")
     return updates

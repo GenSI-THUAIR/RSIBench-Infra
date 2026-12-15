@@ -31,9 +31,16 @@ and the contracts are shown to hide no field inside a list the walk steps over. 
 to declare, and what each block owes its readers, is in `test_curve_contract_blocks.py`,
 `test_train_verifier_host.py`, and the per-driver suites; the health check group that holds the
 guides to these same fields is in `test_repo_health.py`.
+
+One thing the walk above depends on is read here in its own right. Every field of the gate policy is
+answered only because the modules that reach that block name it through the constant the curve
+protocol binds, and `field_read` resolves a key named that way. So the last section holds the
+checkout to that: the block is spelled in one place, the modules that read it are counted, and with
+constant resolution dropped every one of those fields goes unanswered at once.
 """
 from __future__ import annotations
 
+import ast
 from fnmatch import fnmatchcase
 from functools import lru_cache
 from pathlib import Path
@@ -42,11 +49,16 @@ import pytest
 
 from schemas.build import load_yaml
 from scripts.release.check_repo_health import (
+    NOT_DECLARING,
     RECORDED_FIELDS,
     Repo,
+    constant_spellings,
     field_read,
     field_readers,
+    module_field_names,
+    read_tracked_text,
 )
+from verify.resources import payload_module
 
 ROOT = Path(__file__).resolve().parents[1]
 TASKS = ("train-mimo-7b-sft-fp8", "train-qwen3-4b-longctxgrpo")
@@ -58,6 +70,11 @@ GUIDE = "docs/training.md"
 # The module RECORDED_FIELDS is written in, left out of the readers below: a table naming a field
 # spells it, so the module carrying the ledger answers for every entry the ledger holds.
 LEDGER = "scripts/release/check_repo_health.py"
+# The gate policy, named the way every module that reads it names it, and the one module allowed to
+# spell that name. Taking the block off the protocol rather than spelling it here is what makes the
+# last section a reading of this checkout instead of a comparison of two copies of one word.
+PROTOCOL = "verify/training/rl/rl_curve_protocol.py"
+POLICY_BLOCK = payload_module("rl_curve_protocol.py").POLICY_BLOCK
 # The blocks this walk stops at, mapped to what reads each one whole. Unlike a recorded field these
 # are read - by an upstream call handed the block, by the job the environment is exported into, or
 # by a reading that takes the whole mapping - so no key-by-key answer exists for them and a key
@@ -283,3 +300,117 @@ def test_the_two_ledgers_answer_for_different_fields():
     block without reaching its keys - so one field cannot be held by both.
     """
     assert not set(RECORDED_FIELDS) & set(OPEN_BLOCKS)
+
+
+# --- the constant the gate policy of a contract is named through ------------------------------
+
+
+@lru_cache(maxsize=1)
+def parsed_modules() -> tuple[tuple[str, ast.Module], ...]:
+    """Return every module the walk above reads a contract through, parsed, kept under its path.
+
+    The same set `contract_readers` is built out of - the test suite answers nothing, for the reason
+    the health check gives at `NOT_DECLARING`, and the ledger module is skipped on top of that, for
+    the reason given at `LEDGER` - but kept by path rather than folded into readers, because the
+    cases below ask which module reaches the gate policy and not whether any module does.
+    """
+    repo = Repo.from_git(ROOT)
+    modules = []
+    for name in sorted(repo.tracked):
+        if not name.endswith(".py") or name.startswith(NOT_DECLARING) or name == LEDGER:
+            continue
+        text, unreadable = read_tracked_text(repo, name, "tracked module")
+        assert unreadable == [], unreadable
+        modules.append((name, ast.parse(text)))
+    return tuple(modules)
+
+
+@lru_cache(maxsize=1)
+def checkout_spellings() -> dict[str, frozenset[str]]:
+    """Return the string each top-level constant of this checkout binds, merged by constant name.
+
+    Merged the way the health check merges them, so a module handed the name of a block by the
+    module binding it answers for that block here as well.
+    """
+    merged: dict[str, set[str]] = {}
+    for _, tree in parsed_modules():
+        for constant, values in constant_spellings(tree).items():
+            merged.setdefault(constant, set()).update(values)
+    return {constant: frozenset(values) for constant, values in merged.items()}
+
+
+def policy_readers() -> tuple[list[str], list[str]]:
+    """Return the modules reaching the gate policy, split by how each of them names that block.
+
+    A module is read twice: once with no constant resolved at all, which leaves only the block names
+    it writes out as string literals, and once with the spellings of the whole checkout, which is how
+    the health check reads it. A module reaching the block in the first reading spells the name; one
+    reaching it only in the second names it through the constant that spells it.
+    """
+    spelled_out, through_constant = [], []
+    for name, tree in parsed_modules():
+        if POLICY_BLOCK in module_field_names(tree, {})[0]:
+            spelled_out.append(name)
+        elif POLICY_BLOCK in module_field_names(tree, checkout_spellings())[0]:
+            through_constant.append(name)
+    return through_constant, spelled_out
+
+
+def policy_fields(task: str) -> list[str]:
+    """Return the gate policy fields of one published contract the walk above answers for itself."""
+    return sorted(path for path, value in declared(published(task))
+                  if not isinstance(value, dict) and path.split(".")[0] == POLICY_BLOCK
+                  and not answered(path, RECORDED_FIELDS) and not answered(path, OPEN_BLOCKS))
+
+
+def test_the_gate_policy_is_spelled_by_the_one_module_that_binds_the_constant_naming_it():
+    """The block name lives in one assignment, and no module reaches the block around it.
+
+    A second spelling is what makes the reading of the whole block accidental: a module writing
+    `config["gate_policy"]` out answers for every field under that block on its own, so the policy
+    goes on reading as answered after the constant it is supposed to be named through stops spelling
+    that word, and the refusals raised under the block then name a path the contracts no longer
+    declare. The constant itself is read off the protocol rather than quoted here, so a rename moves
+    both this case and the modules it is about.
+    """
+    binding = sorted(name for name, tree in parsed_modules()
+                     if any(POLICY_BLOCK in values
+                            for values in constant_spellings(tree).values()))
+    assert binding == [PROTOCOL]
+    assert policy_readers()[1] == []
+
+
+def test_every_module_that_reaches_the_gate_policy_names_it_through_that_constant():
+    """What the one spelling buys, counted: the readers that reach the block hold the same name.
+
+    The floor is on the reading rather than on the modules - a count that collapsed because
+    `module_field_names` stopped resolving constants, or because the readers stopped being parsed,
+    would leave the case below passing for a reason it is not written about - and the protocol is
+    named explicitly because the module binding the constant is also a reader of the block.
+    """
+    through_constant, _ = policy_readers()
+    assert PROTOCOL in through_constant
+    assert len(through_constant) >= 12
+
+
+@pytest.mark.parametrize("task", TASKS)
+def test_dropping_constant_resolution_leaves_the_whole_gate_policy_unanswered(task):
+    """The walk above is held to depending on that resolution, once per published contract.
+
+    Every field of the gate policy is answered through one name, so the reading is re-run with no
+    constant resolved and the whole block has to go unanswered at once: that is what says the
+    `fields` reading of the health check carries this block on its constant resolution rather than
+    on a literal left somewhere in the checkout. Nothing outside the block may be lost in the same
+    re-run, which is what keeps the case about this one name instead of about the reading as a
+    whole.
+    """
+    bare = [(keys, bound) for keys, bound, _ in
+            (module_field_names(tree, {}) for _, tree in parsed_modules())]
+    fields = policy_fields(task)
+    assert len(fields) >= 40
+    assert [path for path in fields if any(field_read(path, keys, bound) for keys, bound in bare)] == []
+    outside = sorted(path for path, value in declared(published(task))
+                     if not isinstance(value, dict) and path.split(".")[0] != POLICY_BLOCK
+                     and not answered(path, RECORDED_FIELDS) and not answered(path, OPEN_BLOCKS))
+    assert [path for path in outside
+            if not any(field_read(path, keys, bound) for keys, bound in bare)] == []

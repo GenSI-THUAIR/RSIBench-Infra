@@ -33,6 +33,9 @@ from schemas.sol_presets import sol_reference
 from verify.inference.infer_verifier import _accuracy_passes
 from verify.inference.sol_score import normalized_sol_score, reference_digest
 from verify.training.rl_gate import NON_SCOREABLE_STATUSES, GateStatus, gate_failure_total
+# Only the name of the curve gate block, taken from the constant the curve protocols bind it to, so
+# that a report naming the block and a refusal raised under it cannot drift apart.
+from verify.training.rl.rl_curve_protocol import POLICY_BLOCK
 
 CATALOG = 'assets/sol-presets.json'
 TOLERANCE = 1e-9
@@ -83,7 +86,7 @@ def gate_spec(scoring: dict) -> dict:
         return {'kind': gate['kind'], 'center': float(gate['center']),
                 'tolerance': float(gate['tolerance']),
                 'comparison': str(gate.get('comparison', 'two_sided'))}
-    policy = scoring.get('gate_policy')
+    policy = scoring.get(POLICY_BLOCK)
     if isinstance(policy, dict) and policy.get('version'):
         return {'kind': str(policy['version']), 'center': None,
                 'tolerance': None, 'comparison': 'curve'}

@@ -250,8 +250,8 @@ CONTRACT = "verifier.scoring"
 # only reader of, and reporting it as a bare key error names neither the document nor the block.
 CONTRACT_KEYS = (
     "base_model_name", "dataset", "driver_timeout_sec", "engine_repo", "experiments", "gate",
-    "gate_policy", "model_config_sha256", "model_path", "python", "readiness", "service_label",
-    "workload",
+    rl_curve_protocol.POLICY_BLOCK, "model_config_sha256", "model_path", "python", "readiness",
+    "service_label", "workload",
 )
 # The readiness probe and the two branch profiles, whose names repeat across the document: a
 # timeout is declared once for the probe and once more in each profile, and a contract that drops
@@ -270,7 +270,7 @@ EXPERIMENT_KEYS = ("driver", "nodes", "gpus_per_node", "readiness_timeout_sec",
 # contract they are holding. The `gate` block is left to the protocol, which refuses it under the
 # same path an author edits it at, for the sake of the pod-side driver that holds a per-branch copy
 # of this contract with no loader in front of it.
-OBJECT_SECTIONS = ("workload", "gate_policy")
+OBJECT_SECTIONS = ("workload", rl_curve_protocol.POLICY_BLOCK)
 
 
 def _declared(block: object, fields: Sequence[str], where: str) -> Mapping[str, object]:
@@ -295,7 +295,7 @@ def _declared(block: object, fields: Sequence[str], where: str) -> Mapping[str, 
 def _select_protocol(training_kind: str, raw: Mapping[str, object]):
     protocol, curve_driver, perf_driver = KIND_CONTRACTS[training_kind]
     if training_kind == "rl":
-        version = raw.get("gate_policy", {}).get("version")
+        version = raw.get(rl_curve_protocol.POLICY_BLOCK, {}).get("version")
         if version == rl_ppo_curve_protocol.PROTOCOL:
             protocol = rl_ppo_curve_protocol
         elif version == rl_ppo_kl_curve_protocol.PROTOCOL:
@@ -865,7 +865,7 @@ class TrainVerifier(GrmGradedVerifier):
             await self.environment.download_file(f"{remote}/preflight.json", destination)
             return protocol.load_preflight(config.raw, load_json_artifact(destination))
         paths = {}
-        for kind, asset in config.raw["gate_policy"]["assets"].items():
+        for kind, asset in config.raw[rl_curve_protocol.POLICY_BLOCK]["assets"].items():
             destination = directory / f"{kind}.json"
             await self.environment.download_file(asset["path"], destination)
             paths[kind] = destination
@@ -914,7 +914,8 @@ class TrainVerifier(GrmGradedVerifier):
         gate_signals = dict(gate_output)
         if config.fp8_modules:
             gate_signals.pop("fp8_coverage_failures", None)
-        gate_result = evaluate_curve(gate_signals, reference, frozen, config.raw["gate_policy"], protocol)
+        gate_result = evaluate_curve(gate_signals, reference, frozen,
+                                     config.raw[rl_curve_protocol.POLICY_BLOCK], protocol)
         performance_profile_config = load_json_artifact(
             self._profile_config_path(config, config.experiments["performance"])
         )

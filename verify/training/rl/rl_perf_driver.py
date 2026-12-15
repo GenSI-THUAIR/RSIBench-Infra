@@ -9,7 +9,7 @@ import time
 from collections.abc import Sequence
 from pathlib import Path
 
-from rl_train_driver import RLDriver, load_config, write_json_artifact
+from rl_train_driver import RLDriver, load_config, pinned_curve_version, write_json_artifact
 
 SCHEMA = "rl-performance-summary/2"
 
@@ -26,7 +26,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     args = parser.parse_args(argv)
     config = load_config(Path(args.config_path))
     curve_config_sha = None
-    if config.get("gate_policy", {}).get("version") in {"rl-curve/4", "rl-curve/5", "rl-curve/6"}:
+    if pinned_curve_version(config) in {"rl-curve/4", "rl-curve/5", "rl-curve/6"}:
         from rl_curve_protocol import candidate_config_fingerprint
 
         # Performance is independent of Gate reference assets; both bind the same candidate config.

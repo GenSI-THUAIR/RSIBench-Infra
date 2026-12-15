@@ -18,6 +18,7 @@ from typing import Any
 
 from rl_curve_protocol import (
     LOSS_SOURCE,
+    POLICY_BLOCK,
     Frozen,
     candidate_config_fingerprint,
     grad_norm_contract,
@@ -224,7 +225,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     os.environ.setdefault("TINKER_API_KEY", str(config.get("api_key", "tml-harbor-dummy")))
     with curve_service(args.endpoint) as service:
         driver = RLDriver(args.endpoint, config, output, service_client=service)
-        signals = run_curve(driver, frozen, config["gate_policy"]["assets"]["frozen"]["sha256"], args.patch_sha256)
+        signals = run_curve(driver, frozen, config[POLICY_BLOCK]["assets"]["frozen"]["sha256"], args.patch_sha256)
         write_json_artifact(output, "gate-signals.json", signals, indent=2)
 
 
