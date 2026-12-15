@@ -249,11 +249,15 @@ EXPERIMENT_KEYS = ("driver", "nodes", "gpus_per_node", "readiness_timeout_sec",
                    "driver_timeout_sec", "environment_request_env")
 # The remaining blocks read key by key before a cluster is held, by checks that own the field sets
 # this loader cannot name: the curve protocol reads both gate blocks against the admitted identity
-# and schedule, and the baseline check and the FP8 route read the workload. Their shape is settled
-# here all the same, since a block declared as anything other than an object reaches an author from
-# inside one of those reads as a message about Python list indices or a missing `get`, which names
-# no part of the contract they are holding.
-OBJECT_SECTIONS = ("workload", "gate", "gate_policy")
+# and schedule, and the baseline check and the FP8 route read the workload. Settled here are the
+# two of them read before that protocol is even selected - the baseline check walks into the
+# workload, and an RL contract is matched to a protocol by the version pinned in its gate policy -
+# because a block declared as anything other than an object reaches an author from inside one of
+# those reads as a message about Python list indices or a missing `get`, which names no part of the
+# contract they are holding. The `gate` block is left to the protocol, which refuses it under the
+# same path an author edits it at, for the sake of the pod-side driver that holds a per-branch copy
+# of this contract with no loader in front of it.
+OBJECT_SECTIONS = ("workload", "gate_policy")
 
 
 def _declared(block: object, fields: Sequence[str], where: str) -> Mapping[str, object]:

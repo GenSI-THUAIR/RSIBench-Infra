@@ -9,7 +9,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Annotated, Any, Literal
 
@@ -46,6 +46,20 @@ PRIMARY_PATHS = {
     "loss_curve": ["steps[].loss"],
     "grad_norm_curve": ["steps[].global_grad_norm"],
 }
+# The document every curve protocol is handed, under the path an author edits it at.
+CONTRACT = "verifier.scoring"
+# What each of its two gate blocks is read for with no default, whatever the protocol and whatever
+# the run. The host loader settles the shape of both blocks before handing the whole contract over
+# and leaves what each owes here, because this is also read where that loader is not: on the pod,
+# by the driver a branch starts with nothing but the per-branch file it was given.
+POLICY_FIELDS = ("identity", "schedule", "version")
+GATE_FIELDS = ("replay_batch_size", "replay_steps")
+# What an admitted contract is read for on top of those: the three assets it admits, the path its
+# reference is published under, the receipt that admitted them, and the per-family thresholds a
+# verdict is read against. A recording run reaches none of those reads and owes none of them.
+ADMITTED_POLICY_FIELDS = tuple(sorted(
+    POLICY_FIELDS + ("admission", "assets", "reference", "semantic_families")))
+ADMITTED_GATE_FIELDS = tuple(sorted(GATE_FIELDS + ("frozen_trajectories",)))
 
 
 class StrictModel(BaseModel):
@@ -378,6 +392,36 @@ def validate_signals(payload: Any, frozen: Frozen, frozen_sha256: str, *, signal
     return signals
 
 
+def gate_block(config: Mapping[str, Any], section: str, fields: Sequence[str]) -> Mapping[str, Any]:
+    """Return one gate block of a compiled training contract once it declares what is read off it.
+
+    Every field absent from the block is named at once, under the path an author edits it at,
+    because both readers that get here hold the compiled contract and nothing else: the offline
+    compiler, which loads it before a cluster exists, and the trusted driver of a branch, which was
+    started with a per-branch copy of it and whose refusals reach an operator as a log tail. A bare
+    key error in either names neither the document nor the block it came out of.
+
+    A block declared as something other than a JSON object is refused here too, together with a
+    document that is not one - a recording run is pointed at a configuration an operator wrote by
+    hand. Indexing either reaches a reader as a message about Python list indices, which says
+    nothing about the contract being held. The host verifier settles the shape of the gate policy
+    before selecting a protocol, because it reads the version pinned there to make that choice; the
+    gate block is settled by this check alone, on the host as on a pod.
+    """
+    if not isinstance(config, Mapping):
+        raise TypeError(f"{CONTRACT} must be a JSON object, got {type(config).__name__}")
+    if section not in config:
+        raise ValueError(f"{CONTRACT} is missing the {section} block this curve gate is read from")
+    block = config[section]
+    where = f"{CONTRACT}.{section}"
+    if not isinstance(block, Mapping):
+        raise TypeError(f"{where} must be a JSON object, got {type(block).__name__}")
+    absent = [name for name in fields if name not in block]
+    if absent:
+        raise ValueError(f"{where} is missing the fields this curve gate reads: {absent}")
+    return block
+
+
 def validate_families(policy: Mapping[str, Any], *, primary_paths=PRIMARY_PATHS) -> None:
     """Require both loss and grad_norm families enabled with valid thresholds."""
     families = policy["semantic_families"]
@@ -407,7 +451,7 @@ def workload_fingerprint(config: Mapping[str, Any]) -> str:
 
 def validate_config(config: Mapping[str, Any], *, admitted: bool = True, protocol=PROTOCOL, identity_model=Identity, families_validator=validate_families) -> tuple[Identity, Schedule]:
     """Validate Gate config against workload and identity; admitted=False is for recording only."""
-    policy = config["gate_policy"]
+    policy = gate_block(config, "gate_policy", ADMITTED_POLICY_FIELDS if admitted else POLICY_FIELDS)
     if policy["version"] != protocol:
         raise ValueError(f"requires {protocol}; cannot reuse another protocol version")
     identity = identity_model.model_validate(policy["identity"])
@@ -430,7 +474,7 @@ def validate_config(config: Mapping[str, Any], *, admitted: bool = True, protoco
         raise ValueError("curve optimizer identity mismatch")
     if config["base_model_name"] != identity.base_model_name or config["model_config_sha256"] != identity.model_config_sha256:
         raise ValueError("curve model identity mismatch")
-    gate = config["gate"]
+    gate = gate_block(config, "gate", ADMITTED_GATE_FIELDS if admitted else GATE_FIELDS)
     if gate["replay_steps"] != schedule.batch_count or gate["replay_batch_size"] != schedule.datums_per_batch:
         raise ValueError("curve replay schedule mismatch")
     if admitted:

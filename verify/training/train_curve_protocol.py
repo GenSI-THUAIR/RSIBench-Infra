@@ -23,7 +23,11 @@ from pydantic import Field, field_validator, model_serializer, model_validator
 # on the host without duplicating protocol code.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from rl_curve_protocol import (
+    ADMITTED_GATE_FIELDS,
+    ADMITTED_POLICY_FIELDS,
+    GATE_FIELDS,
     GRAD_SOURCES,
+    POLICY_FIELDS,
     PRIMARY_PATHS,
     SHA,
     Asset,
@@ -35,6 +39,7 @@ from rl_curve_protocol import (
     Token,
     checked_asset,
     fingerprint,
+    gate_block,
     grad_norm_contract,
     policy_fingerprint,
     read_json,
@@ -423,7 +428,7 @@ def workload_fingerprint(config: Mapping[str, Any]) -> str:
 
 def validate_config(config: Mapping[str, Any], *, admitted: bool = True) -> tuple[Identity, Schedule]:
     """Validate Gate config against workload and identity; admitted=False is for recording only."""
-    policy = config["gate_policy"]
+    policy = gate_block(config, "gate_policy", ADMITTED_POLICY_FIELDS if admitted else POLICY_FIELDS)
     if policy["version"] != PROTOCOL:
         raise ValueError(f"requires {PROTOCOL}")
     identity = Identity.model_validate(policy["identity"])
@@ -476,7 +481,7 @@ def validate_config(config: Mapping[str, Any], *, admitted: bool = True) -> tupl
         raise ValueError("curve optimizer identity mismatch")
     if config["base_model_name"] != identity.base_model_name or config["model_config_sha256"] != identity.model_config_sha256:
         raise ValueError("curve model identity mismatch")
-    gate = config["gate"]
+    gate = gate_block(config, "gate", ADMITTED_GATE_FIELDS if admitted else GATE_FIELDS)
     batch_size = schedule.rollouts_per_batch if identity.training_kind == "swe" else schedule.datums_per_batch
     if gate["replay_steps"] != schedule.batch_count or gate["replay_batch_size"] != batch_size:
         raise ValueError("curve replay schedule mismatch")

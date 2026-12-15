@@ -293,14 +293,23 @@ def response(*currents) -> dict:
 # --- protocol selection and float32 recovery ------------------------------------------------
 
 
+def pinned(version):
+    """Return a contract pinning one curve protocol, declaring what selecting one reads.
+
+    The selection reads the gate policy for every field a protocol reads off it, not for the one
+    field it branches on, so that a contract declaring no policy at all is refused by the block it
+    owes rather than deeper in. A fixture here carries the other two for that reason alone.
+    """
+    return {"gate_policy": {"version": version, "identity": {}, "schedule": {}}}
+
+
 def test_protocol_for_returns_the_contract_the_gate_policy_declares():
     for module in (base_protocol, ppo_protocol, kl_protocol):
-        config = {"gate_policy": {"version": module.PROTOCOL}}
-        assert driver_module.protocol_for(config) is module
+        assert driver_module.protocol_for(pinned(module.PROTOCOL)) is module
     # A policy naming an unpublished protocol must not fall back to the closest contract.
     for version in ("rl-curve/7", "rl-curve/4.5", "train-curve/1", ""):
         with pytest.raises(ValueError, match="unknown RL curve protocol"):
-            driver_module.protocol_for({"gate_policy": {"version": version}})
+            driver_module.protocol_for(pinned(version))
 
 
 def test_float32_recovers_the_value_the_engine_computed():

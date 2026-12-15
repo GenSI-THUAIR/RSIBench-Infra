@@ -873,24 +873,41 @@ def test_every_section_read_for_shape_alone_stands_in_front_of_a_read_that_needs
     A section whose readers have all moved on would be the one requirement of this loader that no
     other case could report stale - it owns no field set to be held against a read, and the shape
     refusal fires before the read that would have proved it. So each is lifted in turn and the
-    mistyped contract is loaded anyway: it has to end in the Python-level message the shape read
-    stands in front of.
+    mistyped contract is loaded anyway: on one published contract at least, it has to end in the
+    Python-level message the shape read stands in front of. One is enough because a section can be
+    read for a value on the route of one training kind and nowhere else - an RL contract is matched
+    to its curve protocol by the version pinned in the gate policy, a read an SFT contract reaches
+    no counterpart of.
     """
     assert OBJECT_SECTIONS, f"{VERIFIER} reads no section for shape alone, so this reading is empty"
+    redundant = {}
     for section in OBJECT_SECTIONS:
         monkeypatch.setattr(
             train_verifier, "OBJECT_SECTIONS",
             tuple(name for name in OBJECT_SECTIONS if name != section),
         )
-        scoring = mis_shaped(scoring_config(), (section,))
-        with pytest.raises((*A_BARE_READ, TypeError)) as refusal:
-            _load_train_config(write_tests_dir(tmp_path, scoring))
-        assert isinstance(refusal.value, A_BARE_READ) or any(
-            phrase in str(refusal.value) for phrase in ABOUT_PYTHON
-        ), (
-            f"{CONTRACT}.{section} is refused under {refusal.value!r} with no shape read, so "
-            f"reading it for shape no longer stands in front of anything"
-        )
+        refusals = {}
+        for task in (TASK, RL_TASK):
+            scoring = mis_shaped(scoring_config(task), (section,))
+            try:
+                _load_train_config(write_tests_dir(tmp_path, scoring, task))
+            except (ValueError, TypeError, *A_BARE_READ) as refusal:
+                refusals[task.name] = refusal
+            else:
+                refusals[task.name] = None
+        if not any(
+            isinstance(refusal, A_BARE_READ)
+            or (refusal is not None and any(phrase in str(refusal) for phrase in ABOUT_PYTHON))
+            for refusal in refusals.values()
+        ):
+            redundant[f"{CONTRACT}.{section}"] = {
+                name: "loaded clean" if refusal is None else repr(refusal)
+                for name, refusal in refusals.items()
+            }
+    assert redundant == {}, (
+        f"{VERIFIER} reads a section for shape that every later read of it now names itself: "
+        f"{redundant}; drop it from OBJECT_SECTIONS"
+    )
 
 
 @pytest.mark.parametrize("task", [TASK, RL_TASK], ids=["sft", "rl"])
@@ -937,7 +954,11 @@ def test_every_field_a_section_is_required_to_declare_is_one_a_read_really_needs
     A field a set has outlived would be asked of every future contract for nothing, and no reading
     of the module could report it - the refusal fires before the read that would have proved it. So
     each requirement is lifted in turn and the contract that omits that field is loaded anyway: it
-    has to end in the bare read the requirement stands in front of. The profile names are left out
+    has to end in the bare read the requirement stands in front of, or in a refusal from a module
+    that is not this one. The second answer covers the two gate blocks, which the curve protocol
+    names itself for the sake of the pod-side driver holding a per-branch copy of the contract with
+    no loader in front of it. Requiring them here is still what names every block a document omits
+    at once, where that protocol is reached one block at a time. The profile names are left out
     because the loop over the branches drives them itself, pairing each with the driver its route
     runs under `strict=True`.
     """
@@ -947,8 +968,14 @@ def test_every_field_a_section_is_required_to_declare_is_one_a_read_really_needs
             train_verifier, required, tuple(name for name in declared if name != field)
         )
         scoring = without(scoring_config(), parts, field)
-        with pytest.raises(A_BARE_READ):
+        with pytest.raises((*A_BARE_READ, ValueError, TypeError)) as refusal:
             _load_train_config(write_tests_dir(tmp_path, scoring))
+        assert (isinstance(refusal.value, A_BARE_READ)
+                or Path(str(refusal.traceback[-1].path)).name != Path(VERIFIER).name), (
+            f"{section_path(parts)}.{field} is refused by {VERIFIER} itself under "
+            f"{refusal.value!r} once the requirement is lifted, so requiring it stands in front "
+            f"of nothing"
+        )
 
 
 @pytest.mark.parametrize("measured", ["180", None, 0, -1.0, float("nan"), float("inf"), True])

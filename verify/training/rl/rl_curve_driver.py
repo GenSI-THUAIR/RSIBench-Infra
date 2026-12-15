@@ -18,8 +18,10 @@ from typing import Any
 
 from rl_curve_protocol import (
     LOSS_SOURCE,
+    POLICY_FIELDS,
     Frozen,
     candidate_config_fingerprint,
+    gate_block,
     grad_norm_contract,
     load_curve_assets,
     read_json,
@@ -37,7 +39,12 @@ from rl_performance_contract import require_frozen_coverage
 
 
 def protocol_for(config):
-    version = config["gate_policy"]["version"]
+    """Select the curve protocol the contract pins, naming the block it is pinned in.
+
+    This is the first read of the per-branch file on the pod, so a contract that never declares a
+    gate policy is refused here with the block named rather than as a bare key error in a log tail.
+    """
+    version = gate_block(config, "gate_policy", POLICY_FIELDS)["version"]
     if version == rl_curve_protocol.PROTOCOL:
         return rl_curve_protocol
     if version == rl_ppo_curve_protocol.PROTOCOL:

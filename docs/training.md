@@ -149,7 +149,13 @@ with no acceptable status, a gate and performance pair whose critical configurat
 differ, or a recipe still pending real-cluster calibration — is therefore reported here rather than
 hours into a cluster run. The first of those names the section an author has to fix and every field
 it owes at once, so a block left out of a `verifier.scoring` recipe reads as that block rather than
-as whichever read of it the loader happened to reach first.
+as whichever read of it the loader happened to reach first. The two gate blocks of a curve recipe,
+`verifier.scoring.gate_policy` and `verifier.scoring.gate`, are read for what they owe by the curve
+protocol rather than by the loader, so the same naming holds for the per-branch copy of the contract
+a trusted driver is started with inside a pod, where no loader runs in front of it. A recording run
+reaches no admission receipt, no asset, and no threshold, and owes only the fields every route
+reads: the pinned protocol version, the identity, and the schedule of the policy, and the replay
+size and step count of the gate.
 
 ## 4. Launch the scored run
 
