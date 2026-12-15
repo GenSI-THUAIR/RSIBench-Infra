@@ -141,12 +141,15 @@ def validate_families(policy):
 
 
 def validate_config(config, *, admitted=True):
-    # Read the gate policy for what every protocol reads off it before reading it for the one field
-    # that stands in front of the rest, so a contract declaring no policy at all is refused by the
-    # block it owes rather than by this check's own descent into it.
-    if (admitted and base.gate_block(config, "gate_policy",
-                                     base.ADMITTED_POLICY_FIELDS)["admission"]["status"] != "admitted"):
-        raise ValueError("curve/6 is not admitted and cannot be scored")
+    # Read the gate policy and the receipt nested in it for what every protocol reads off them
+    # before reading either for the one field that stands in front of the rest, so a contract
+    # declaring no policy or no receipt at all is refused by the block it owes rather than by this
+    # check's own descent into it.
+    if admitted:
+        admission = base.admission_block(
+            base.gate_block(config, "gate_policy", base.ADMITTED_POLICY_FIELDS))
+        if admission["status"] != "admitted":
+            raise ValueError("curve/6 is not admitted and cannot be scored")
     workload = config["workload"]
     validate_ppo_kl_workload(workload)
     identity, schedule = base.validate_config(

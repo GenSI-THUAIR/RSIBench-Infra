@@ -60,6 +60,11 @@ GATE_FIELDS = ("replay_batch_size", "replay_steps")
 ADMITTED_POLICY_FIELDS = tuple(sorted(
     POLICY_FIELDS + ("admission", "assets", "reference", "semantic_families")))
 ADMITTED_GATE_FIELDS = tuple(sorted(GATE_FIELDS + ("frozen_trajectories",)))
+# What the admission receipt nested inside an admitted policy is read for: the verdict the two PPO
+# protocols refuse a run on, and the identifier every protocol binds the calibration asset to. Both
+# are owed by any scored contract, because the receipt is one document - one that names a
+# calibration but states no verdict, or the reverse, is one a tool stopped halfway through writing.
+ADMISSION_FIELDS = ("calibration_id", "status")
 
 
 class StrictModel(BaseModel):
@@ -392,7 +397,8 @@ def validate_signals(payload: Any, frozen: Frozen, frozen_sha256: str, *, signal
     return signals
 
 
-def gate_block(config: Mapping[str, Any], section: str, fields: Sequence[str]) -> Mapping[str, Any]:
+def gate_block(config: Mapping[str, Any], section: str, fields: Sequence[str], *,
+               under: str = CONTRACT) -> Mapping[str, Any]:
     """Return one gate block of a compiled training contract once it declares what is read off it.
 
     Every field absent from the block is named at once, under the path an author edits it at,
@@ -407,19 +413,33 @@ def gate_block(config: Mapping[str, Any], section: str, fields: Sequence[str]) -
     nothing about the contract being held. The host verifier settles the shape of the gate policy
     before selecting a protocol, because it reads the version pinned there to make that choice; the
     gate block is settled by this check alone, on the host as on a pod.
+
+    `under` is the path the block is nested at, so a block one level further in is refused under the
+    block that carries it rather than under the contract root; see `admission_block`.
     """
     if not isinstance(config, Mapping):
-        raise TypeError(f"{CONTRACT} must be a JSON object, got {type(config).__name__}")
+        raise TypeError(f"{under} must be a JSON object, got {type(config).__name__}")
     if section not in config:
-        raise ValueError(f"{CONTRACT} is missing the {section} block this curve gate is read from")
+        raise ValueError(f"{under} is missing the {section} block this curve gate is read from")
     block = config[section]
-    where = f"{CONTRACT}.{section}"
+    where = f"{under}.{section}"
     if not isinstance(block, Mapping):
         raise TypeError(f"{where} must be a JSON object, got {type(block).__name__}")
     absent = [name for name in fields if name not in block]
     if absent:
         raise ValueError(f"{where} is missing the fields this curve gate reads: {absent}")
     return block
+
+
+def admission_block(policy: Mapping[str, Any]) -> Mapping[str, Any]:
+    """Return the admission receipt of a gate policy once it declares the verdict and the id read.
+
+    The policy itself is settled by `gate_block` before this is reached, which is what makes the
+    receipt the first thing nested a level further in that is read by name: a receipt declared as a
+    list, or one missing the verdict, used to end a scored run as a message about Python indices or
+    as a bare key error, neither of which names the contract, the policy, or the receipt inside it.
+    """
+    return gate_block(policy, "admission", ADMISSION_FIELDS, under=f"{CONTRACT}.gate_policy")
 
 
 def validate_families(policy: Mapping[str, Any], *, primary_paths=PRIMARY_PATHS) -> None:
@@ -478,6 +498,7 @@ def validate_config(config: Mapping[str, Any], *, admitted: bool = True, protoco
     if gate["replay_steps"] != schedule.batch_count or gate["replay_batch_size"] != schedule.datums_per_batch:
         raise ValueError("curve replay schedule mismatch")
     if admitted:
+        admission_block(policy)
         families_validator(policy)
         if set(policy["assets"]) != {"frozen", "reference", "calibration"}:
             raise ValueError("curve assets must contain exactly frozen, reference, and calibration")
@@ -502,6 +523,9 @@ def load_curve_assets(config: Mapping[str, Any], paths: Mapping[str, Path] | Non
     validate_result = validate_signals if contract is None else contract.validate_signals
     identity, schedule = validate(config)
     policy = config["gate_policy"]
+    # Read by name rather than indexed: the contract check above settles the receipt, and this is
+    # also where a per-branch copy on a pod is read, so the name is what the refusal has to carry.
+    admission = admission_block(policy)
     paths = paths or {}
     assets = {key: Asset.model_validate(value) for key, value in policy["assets"].items()}
     frozen = frozen_model.model_validate(checked_asset(assets["frozen"], paths.get("frozen")))
@@ -517,7 +541,7 @@ def load_curve_assets(config: Mapping[str, Any], paths: Mapping[str, Path] | Non
         require_frozen_coverage(frozen, config)
     validate_result(reference.signals.model_dump(), frozen, assets["frozen"].sha256)
     expected = {
-        "calibration_id": policy["admission"]["calibration_id"],
+        "calibration_id": admission["calibration_id"],
         "identity_sha256": frozen.identity_sha256,
         "frozen_sha256": assets["frozen"].sha256,
         "reference_sha256": assets["reference"].sha256,

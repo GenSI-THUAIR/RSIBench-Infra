@@ -1,4 +1,5 @@
-"""The two gate blocks every curve protocol reads a compiled training contract for.
+"""The two gate blocks every curve protocol reads a compiled training contract for, and the
+admission receipt nested in one of them.
 
 `verifier.scoring.gate_policy` pins the protocol version, the admitted identity and schedule, the
 three assets a replay is scored against, the path its reference is published under, the receipt
@@ -13,13 +14,16 @@ the block it came out of, which is nothing an author can act on.
 So the shared check both routes read these blocks through is held here: every refusal it raises,
 the fields each published contract is read for on each of the two routes a run takes - scored and
 recording - and both directions of the field sets themselves, so a field a protocol starts reading
-cannot ship unrequired and a required one cannot outlive the read it stands in front of. The host
-loader's reading of the document these two blocks sit in is in `test_train_verifier_host.py`, and
-what an admitted contract is held to beyond declaring these fields is in `test_rl_gate.py` and the
-per-protocol driver suites.
+cannot ship unrequired and a required one cannot outlive the read it stands in front of. The same
+check settles `gate_policy.admission`, the receipt a scored contract carries one level further in,
+which is read for the verdict a run is refused on and for the identifier its calibration asset is
+bound to. The host loader's reading of the document these two blocks sit in is in
+`test_train_verifier_host.py`, and what an admitted contract is held to beyond declaring these
+fields is in `test_rl_gate.py` and the per-protocol driver suites.
 """
 from __future__ import annotations
 
+import ast
 import copy
 from pathlib import Path
 import re
@@ -27,6 +31,7 @@ import re
 import pytest
 
 from schemas.build import load_yaml
+from tests.guide_tables import parsed
 from tests.test_sft_driver_inputs import section_fields
 from verify.resources import payload_module
 
@@ -52,6 +57,11 @@ BLOCKS = (
     ("gate_policy", "policy", base_protocol.POLICY_FIELDS, base_protocol.ADMITTED_POLICY_FIELDS),
     ("gate", "gate", base_protocol.GATE_FIELDS, base_protocol.ADMITTED_GATE_FIELDS),
 )
+# The receipt nested inside the gate policy, by the path an author edits it at and the name it is
+# bound to inside those modules. A recording run declares none of it, which is why it is held apart
+# from the two blocks above rather than listed beside them.
+RECEIPT = "admission"
+POLICY_PATH = f"{CONTRACT}.gate_policy"
 A_BARE_READ = (KeyError, AttributeError, IndexError)
 # The phrases the interpreter writes when a block is indexed or descended into as the wrong type,
 # none of which can name a section of a contract.
@@ -64,9 +74,27 @@ def published(task: Path):
     return scoring, PROTOCOLS[scoring["gate_policy"]["version"]]
 
 
-def missing_fields(section: str, absent) -> str:
+def settled_blocks(module: str, bound: str) -> set[str]:
+    """Return the blocks one module reads off a bound section through the shared check itself.
+
+    `section_fields` reads what is indexed on a name, which is how every field of these blocks is
+    reached; a block nested inside one of them is instead handed to `gate_block`, which names it in
+    the refusal rather than letting the index speak. Counting those keeps the reading below honest
+    about what is read off a block once part of it stops being indexed on it directly.
+    """
+    found: set[str] = set()
+    for node in ast.walk(parsed(module)):
+        if (isinstance(node, ast.Call) and len(node.args) >= 2
+                and "gate_block" in (getattr(node.func, "id", None), getattr(node.func, "attr", None))
+                and bound in (getattr(node.args[0], "id", None), getattr(node.args[0], "attr", None))
+                and isinstance(node.args[1], ast.Constant) and isinstance(node.args[1].value, str)):
+            found.add(node.args[1].value)
+    return found
+
+
+def missing_fields(section: str, absent, under: str = CONTRACT) -> str:
     """Return the refusal a block is given once it declares none of what is read off it."""
-    return f"{CONTRACT}.{section} is missing the fields this curve gate reads: {sorted(absent)}"
+    return f"{under}.{section} is missing the fields this curve gate reads: {sorted(absent)}"
 
 
 # --- what the shared check refuses ---------------------------------------------------------
@@ -111,6 +139,43 @@ def test_every_field_a_gate_block_owes_is_named_at_once():
     # A block declaring everything read off it is handed back, which is what the callers index.
     block = {name: name for name in base_protocol.GATE_FIELDS}
     assert base_protocol.gate_block({"gate": block}, "gate", base_protocol.GATE_FIELDS) is block
+
+
+def test_an_admission_receipt_a_policy_never_declares_is_refused_by_the_policy_that_owes_it():
+    """The receipt sits one level inside the gate policy, so its refusals name the policy rather
+    than the contract root: an author editing a recipe fixes `gate_policy.admission`, and a reader
+    told only that `verifier.scoring` is short of something has to find which block that was."""
+    with pytest.raises(ValueError) as refusal:
+        base_protocol.admission_block({})
+    assert str(refusal.value) == (
+        f"{POLICY_PATH} is missing the {RECEIPT} block this curve gate is read from"
+    )
+
+
+def test_an_admission_receipt_declared_as_something_else_is_refused_by_the_path_it_is_edited_at():
+    """A receipt that is not an object is refused before the verdict is read off it. Descending into
+    one reaches a scored run as a message about Python indices, which was how a policy carrying
+    `admission: []` ended a trial: no part of the contract is named in that sentence."""
+    where = re.escape(f"{POLICY_PATH}.{RECEIPT}")
+    for receipt in ([], "admitted", 1, None):
+        with pytest.raises(TypeError, match=f"^{where} must be a JSON object, got "):
+            base_protocol.admission_block({RECEIPT: receipt})
+    # A policy that is not an object at all is refused under the policy, not under the receipt.
+    with pytest.raises(TypeError, match=f"^{re.escape(POLICY_PATH)} must be a JSON object, got "):
+        base_protocol.admission_block([])
+
+
+def test_every_field_the_admission_receipt_owes_is_named_at_once():
+    """One refusal rather than one per read, the way the blocks above are named: a receipt a
+    calibration tool wrote halfway through is worth one fix rather than one per missing field."""
+    with pytest.raises(ValueError) as refusal:
+        base_protocol.admission_block({RECEIPT: {}})
+    assert str(refusal.value) == missing_fields(
+        RECEIPT, base_protocol.ADMISSION_FIELDS, under=POLICY_PATH
+    )
+    # A receipt declaring everything read off it is handed back, which is what the callers index.
+    receipt = {name: name for name in base_protocol.ADMISSION_FIELDS}
+    assert base_protocol.admission_block({RECEIPT: receipt}) is receipt
 
 
 # --- what the published contracts are read for -----------------------------------------------
@@ -173,6 +238,57 @@ def test_a_recording_run_owes_only_the_fields_every_route_reads(task):
                     protocol.validate_config(config, admitted=True)
 
 
+@pytest.mark.parametrize("task", TASKS, ids=["sft", "rl"])
+def test_no_part_of_a_published_admission_receipt_reaches_a_reader_as_a_bare_read(task):
+    """The same reading as above, one level further in: neither a field the published receipt
+    declares nor the receipt itself may be dropped or mistyped into a read no author can act on.
+
+    This is where the two routes used to part. A contract whose receipt was written as a list loaded
+    cleanly on the SFT route and ended the RL one with `list indices must be integers`, and a receipt
+    short of the verdict ended it with `KeyError: 'status'` - the verdict is read by the two PPO
+    protocols before anything else, so that read is the first thing a malformed receipt reaches.
+    """
+    scoring, protocol = published(task)
+    cases = []
+    for shape in ({}, [], "admitted", 1, None):
+        config = copy.deepcopy(scoring)
+        config["gate_policy"][RECEIPT] = shape
+        cases.append((f"{POLICY_PATH}.{RECEIPT} = {shape!r}", config))
+    for field in sorted(scoring["gate_policy"][RECEIPT]):
+        config = copy.deepcopy(scoring)
+        config["gate_policy"][RECEIPT].pop(field)
+        cases.append((f"{POLICY_PATH}.{RECEIPT}.{field} dropped", config))
+
+    unreadable = {}
+    for where, config in cases:
+        try:
+            protocol.validate_config(config, admitted=True)
+        except A_BARE_READ as refusal:
+            unreadable[where] = f"{type(refusal).__name__}: {refusal}"
+        except (ValueError, TypeError) as refusal:
+            if any(phrase in str(refusal) for phrase in ABOUT_PYTHON):
+                unreadable[where] = f"{type(refusal).__name__}: {refusal}"
+    assert unreadable == {}, (
+        f"{protocol.PROTOCOL} ends a scored trial with a read no author can act on for a receipt "
+        f"that is: {unreadable}; settle the receipt before the verdict is read off it"
+    )
+
+
+@pytest.mark.parametrize("task", TASKS, ids=["sft", "rl"])
+def test_a_recording_run_owes_no_admission_receipt(task):
+    """A recording run is what produces the receipt, so it cannot be held to carrying one: the whole
+    block is dropped from a published contract and the recording route still loads, while the same
+    contract is refused once scored - by the policy, which is the block the receipt is missing from.
+    """
+    scoring, protocol = published(task)
+    config = copy.deepcopy(scoring)
+    config["gate_policy"].pop(RECEIPT)
+    protocol.validate_config(config, admitted=False)
+    expected = re.escape(missing_fields("gate_policy", {RECEIPT}))
+    with pytest.raises(ValueError, match=f"^{expected}$"):
+        protocol.validate_config(config, admitted=True)
+
+
 # --- what those field sets are held against ---------------------------------------------------
 
 
@@ -189,9 +305,12 @@ def test_every_field_a_protocol_reads_off_a_gate_block_is_one_the_block_must_dec
     vain - the refusal fires before the read that would have proved it, which is what leaves this
     reading as the only thing that could report it. The four protocol modules are read together
     because they share one base: the version, identity, and schedule are read off the policy there,
-    the admission receipt by the two PPO contracts, and the thresholds by the family check.
+    the admission receipt by the two PPO contracts, and the thresholds by the family check. The
+    receipt is counted as read even though nothing indexes it on the policy any more - it is handed
+    to the shared check, which names it, and `settled_blocks` is what reads that.
     """
-    read = set().union(*(section_fields(module, bound) for module in MODULES))
+    read = set().union(*(section_fields(module, bound) | settled_blocks(module, bound)
+                         for module in MODULES))
     assert read == set(admitted_fields), (
         f"{CONTRACT}.{section} is read for {sorted(read)} and required to declare "
         f"{sorted(admitted_fields)}; a read with no default is a field the contract owes, and a "
@@ -200,6 +319,24 @@ def test_every_field_a_protocol_reads_off_a_gate_block_is_one_the_block_must_dec
     assert set(always) <= read, (
         f"{CONTRACT}.{section} is required of a recording run for {sorted(set(always) - read)}, "
         f"which no module reads"
+    )
+
+
+def test_every_field_a_protocol_reads_off_the_admission_receipt_is_one_it_must_declare():
+    """Read in both directions, the way the two blocks above are, because the receipt is required of
+    every scored contract by one set and read by four modules in three places: the verdict before
+    anything else on the two PPO routes, and the calibration identifier where the three assets are
+    bound to the receipt that admitted them, on the host and on a pod alike.
+
+    The verdict is read by two of the four modules and the identifier by all of them, and the receipt
+    is one document either way: a contract that pins a calibration but states no verdict is one a
+    tool stopped halfway through writing, so both are held against the one set rather than per route.
+    """
+    read = set().union(*(section_fields(module, RECEIPT) for module in MODULES))
+    assert read == set(base_protocol.ADMISSION_FIELDS), (
+        f"{POLICY_PATH}.{RECEIPT} is read for {sorted(read)} and required to declare "
+        f"{sorted(base_protocol.ADMISSION_FIELDS)}; a read with no default is a field the receipt "
+        f"owes, and a required field no module reads is one every future receipt is asked for in vain"
     )
 
 

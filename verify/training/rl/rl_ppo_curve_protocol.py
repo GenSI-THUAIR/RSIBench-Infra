@@ -128,12 +128,15 @@ def step_inputs(frozen):
 
 
 def validate_config(config, *, admitted=True):
-    # Read the gate policy for what every protocol reads off it before reading it for the one field
-    # that stands in front of the rest, so a contract declaring no policy at all is refused by the
-    # block it owes rather than by this check's own descent into it.
-    if (admitted and base.gate_block(config, 'gate_policy',
-                                     base.ADMITTED_POLICY_FIELDS)['admission']['status'] != 'admitted'):
-        raise ValueError('curve/5 is not admitted and cannot be scored')
+    # Read the gate policy and the receipt nested in it for what every protocol reads off them
+    # before reading either for the one field that stands in front of the rest, so a contract
+    # declaring no policy or no receipt at all is refused by the block it owes rather than by this
+    # check's own descent into it.
+    if admitted:
+        admission = base.admission_block(
+            base.gate_block(config, 'gate_policy', base.ADMITTED_POLICY_FIELDS))
+        if admission['status'] != 'admitted':
+            raise ValueError('curve/5 is not admitted and cannot be scored')
     validate_ppo_workload(config["workload"])
     identity, schedule = base.validate_config(config, admitted=admitted, protocol=PROTOCOL, identity_model=Identity)
     for key in ("loss_reduction", "old_logprobs", "advantage_normalization"):
@@ -182,7 +185,8 @@ def load_preflight(config, payload, *, contract=None):
             or frozen.frozen_sha256 != assets['frozen'].sha256 or frozen.frozen_bytes != assets['frozen'].bytes):
         raise ValueError('remote preflight asset or identity binding mismatch')
     contract.validate_signals(value.reference.signals.model_dump(), frozen, assets['frozen'].sha256)
-    expected = {'calibration_id':policy['admission']['calibration_id'], 'identity_sha256':frozen.identity_sha256,
+    admission = base.admission_block(policy)
+    expected = {'calibration_id':admission['calibration_id'], 'identity_sha256':frozen.identity_sha256,
                 'frozen_sha256':assets['frozen'].sha256, 'reference_sha256':assets['reference'].sha256,
                 'policy_sha256':policy_fingerprint(policy)}
     if any(getattr(value.calibration, key) != item for key,item in expected.items()):

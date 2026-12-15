@@ -152,10 +152,12 @@ it owes at once, so a block left out of a `verifier.scoring` recipe reads as tha
 as whichever read of it the loader happened to reach first. The two gate blocks of a curve recipe,
 `verifier.scoring.gate_policy` and `verifier.scoring.gate`, are read for what they owe by the curve
 protocol rather than by the loader, so the same naming holds for the per-branch copy of the contract
-a trusted driver is started with inside a pod, where no loader runs in front of it. A recording run
-reaches no admission receipt, no asset, and no threshold, and owes only the fields every route
-reads: the pinned protocol version, the identity, and the schedule of the policy, and the replay
-size and step count of the gate.
+a trusted driver is started with inside a pod, where no loader runs in front of it. The admission
+receipt nested in that policy, `gate_policy.admission`, is read the same way and named under the
+policy that carries it: a scored contract owes it the verdict a run is refused on and the
+identifier its calibration asset is bound to. A recording run reaches no admission receipt,
+no asset, and no threshold, and owes only the fields every route reads: the pinned protocol version,
+the identity, and the schedule of the policy, and the replay size and step count of the gate.
 
 ## 4. Launch the scored run
 

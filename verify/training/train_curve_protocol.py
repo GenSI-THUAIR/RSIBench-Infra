@@ -37,6 +37,7 @@ from rl_curve_protocol import (
     StepInput,
     StrictModel,
     Token,
+    admission_block,
     checked_asset,
     fingerprint,
     gate_block,
@@ -486,6 +487,7 @@ def validate_config(config: Mapping[str, Any], *, admitted: bool = True) -> tupl
     if gate["replay_steps"] != schedule.batch_count or gate["replay_batch_size"] != batch_size:
         raise ValueError("curve replay schedule mismatch")
     if admitted:
+        admission_block(policy)
         validate_families(policy)
         if set(policy["assets"]) != {"frozen", "reference", "calibration"}:
             raise ValueError("curve assets must contain exactly frozen, reference, and calibration")
@@ -500,6 +502,9 @@ def load_curve_assets(config: Mapping[str, Any], paths: Mapping[str, Path] | Non
     """Shared host/remote preflight verifying frozen, reference, and calibration admission."""
     identity, schedule = validate_config(config)
     policy = config["gate_policy"]
+    # Read by name rather than indexed: the contract check above settles the receipt, and this is
+    # also where a per-branch copy on a pod is read, so the name is what the refusal has to carry.
+    admission = admission_block(policy)
     paths = paths or {}
     assets = {key: Asset.model_validate(value) for key, value in policy["assets"].items()}
     frozen = Frozen.model_validate(checked_asset(assets["frozen"], paths.get("frozen")))
@@ -513,7 +518,7 @@ def load_curve_assets(config: Mapping[str, Any], paths: Mapping[str, Path] | Non
         raise ValueError("curve frozen identity/schedule mismatch")
     validate_signals(reference.signals.model_dump(), frozen, assets["frozen"].sha256)
     expected = {
-        "calibration_id": policy["admission"]["calibration_id"],
+        "calibration_id": admission["calibration_id"],
         "identity_sha256": frozen.identity_sha256,
         "frozen_sha256": assets["frozen"].sha256,
         "reference_sha256": assets["reference"].sha256,
