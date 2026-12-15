@@ -103,7 +103,11 @@ import below except PyAV.
   is where one property ends and the count is read off; and to the number of checks the suite
   defines, since a list may group several checks under one property but cannot claim properties the
   suite has nothing left to cover them with. A header counting something other than properties —
-  `Both routes are covered:` — states no figure and opens no list.
+  `Both routes are covered:` — states no figure and opens no list. The list is the only shape the
+  figure is held in, so a count that runs on from its colon into a sentence — `Three units are
+  covered: run_grm.py, …` — is reported by
+  `tests/test_directory_readmes.py:inline_counted_claims()` and rewritten as a list rather than
+  split on its commas, which in this corpus separate appositives and clauses as often as items.
 - Workload identity, model precision, calibrated thresholds, and baseline denominators are asserted,
   not relaxed. A check that needs a cheaper workload builds its own fixture instead of weakening a
   task contract.

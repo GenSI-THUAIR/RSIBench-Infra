@@ -1,8 +1,11 @@
 """Optional compliance judging in the standalone evaluator.
 
-Three units are covered: `run_grm.py`, the judge entry point every bundle ships into `/tests` and
-runs with the isolated RewardKit interpreter, and the two `run_eval.py` helpers that wire it in --
-the best-effort launcher and the veto gate that can zero a reward.
+Three units are covered:
+  - `run_grm.py`, the judge entry point every bundle ships into `/tests` and runs with the isolated
+    RewardKit interpreter;
+  - the best-effort launcher of `run_eval.py`, which hands a finished benchmark run to that entry
+    point and translates every way it can fail into a status rather than into a failed run;
+  - and the veto gate beside it, which can zero a reward.
 
 Everything runs offline. No judge endpoint is contacted: the entry point is driven as a real
 subprocess against a stub judge module laid out in a temporary bundle, and the one case that loads

@@ -62,6 +62,9 @@ COUNTED_HEADER = re.compile(r'^(\w+) ([a-z]+) (?:is|are) \w+:$', re.MULTILINE)
 # One property of such a list, and the lines continuing it: both are indented by the dash's width.
 COUNTED_ITEM = '  - '
 COUNTED_CONTINUATION = '    '
+# The same figure stated inline, the colon running on into the properties themselves rather than
+# opening a list beneath them: `Three units are covered: run_grm.py, the judge entry point ...`.
+COUNTED_INLINE = re.compile(r'^(\w+) ([a-z]+) (?:is|are) \w+:[ \t]*(\S.*)$', re.MULTILINE)
 
 
 @lru_cache(maxsize=1)
@@ -178,6 +181,9 @@ def counted_coverage(text: str) -> Counted | None:
     about how many properties it covers. A header whose figure is a number word is read even where
     the list beneath it has been reformatted away, so a list the reading can no longer find is
     reported as a figure standing against nothing rather than passing as a suite listing nothing.
+
+    A figure stated inline, the colon running on into the properties themselves, opens no list for
+    this reading and is left to `counted_claim_inline()`, which reports it.
     """
     match = COUNTED_HEADER.search(text)
     if match is None or match.group(1).lower() not in NUMBER_WORDS:
@@ -199,16 +205,52 @@ def counted_coverage(text: str) -> Counted | None:
                    items=tuple(items))
 
 
+def counted_claim_inline(text: str) -> str | None:
+    """Return the line a docstring states a count on inline, where it states one that way.
+
+    A suite stating how many things it covers writes the figure the same way whether a list opens
+    beneath the colon or the things themselves run on from it, so the shape is read here too - but
+    only as a claim, never as the things claimed. Splitting that sentence on its commas is what this
+    reading refuses to do: an appositive, a backticked path and a subordinate clause each carry
+    commas of their own, so the segments answer for the punctuation rather than for the units, and a
+    figure the segment count happens to agree with keeps agreeing through an edit that redistributes
+    them. Reporting the claim instead leaves the figure held by the one shape a reading can hold it
+    in, which is the list `counted_coverage()` reads.
+
+    The direction is to report rather than to miss: a sentence that merely borrows this shape
+    without claiming coverage - `One case is skipped: ...` - is reported as well, and is written
+    around rather than exempted.
+    """
+    for match in COUNTED_INLINE.finditer(text):
+        if match.group(1).lower() in NUMBER_WORDS:
+            return match.group(0).strip()
+    return None
+
+
+@lru_cache(maxsize=1)
+def suite_docstrings() -> dict[str, str]:
+    """Return the docstring every suite of this checkout opens with, by module."""
+    return {name: ast.get_docstring(ast.parse((ROOT / name).read_text())) or ''
+            for name in sorted(tracked().tracked)
+            if name.startswith('tests/') and TEST_MODULE.fullmatch(Path(name).name)}
+
+
 @lru_cache(maxsize=1)
 def counted_lists() -> dict[str, Counted]:
     """Return the counted list every suite of this checkout that opens one declares, by module."""
     found = {}
-    for name in sorted(tracked().tracked):
-        if not name.startswith('tests/') or not TEST_MODULE.fullmatch(Path(name).name):
-            continue
-        counted = counted_coverage(ast.get_docstring(ast.parse((ROOT / name).read_text())) or '')
+    for module, docstring in suite_docstrings().items():
+        counted = counted_coverage(docstring)
         if counted is not None:
-            found[name] = counted
+            found[module] = counted
+    return found
+
+
+@lru_cache(maxsize=1)
+def inline_counted_claims() -> dict[str, str]:
+    """Return the counted claim every suite stating one inline makes, by module."""
+    found = {module: claim for module, docstring in suite_docstrings().items()
+             if (claim := counted_claim_inline(docstring)) is not None}
     return found
 
 
@@ -461,7 +503,7 @@ def test_every_counted_property_list_states_the_number_of_properties_it_enumerat
     way, as a figure standing against nothing.
     """
     found = counted_lists()
-    assert len(found) >= 2, ('the suites opening with a counted list of what they cover are read '
+    assert len(found) >= 3, ('the suites opening with a counted list of what they cover are read '
                              f'here; {len(found)} were found, so the header has been reworded')
     miscounted = {module: (counted.count, len(counted.items))
                   for module, counted in found.items() if counted.count != len(counted.items)}
@@ -502,6 +544,25 @@ def test_no_counted_property_list_claims_more_properties_than_its_suite_has_chec
                    if counted.count > len(suite_checks(module))}
     assert not overclaimed, ('a counted list cannot claim more properties than its suite defines '
                              f'checks, as (stated, checks): {overclaimed}')
+
+
+def test_no_suite_states_its_count_inline_where_nothing_can_hold_the_figure_to_the_list():
+    """The three readings above hold a figure to the list beneath it, so a suite that states the
+    figure and then runs straight on into the properties is making the same claim with nothing
+    holding it: the count is edited by hand like any other, and a property folded into the sentence
+    or lifted out of it moves no reading at all.
+
+    The claim is reported rather than parsed. A sentence of this shape reaches the figure through
+    its commas, and in this corpus commas belong to appositives, backticked paths and subordinate
+    clauses as readily as to the units themselves - `tests/test_standalone_grm.py` once stated three
+    units in a sentence whose commas cut it into a name, a clause describing that name, and a
+    segment naming two more units, which a splitter would have called three. A reading that lands on
+    the right figure for the wrong reason survives the edit it exists to catch, so the shape is sent
+    back to the list form instead of being taught to guess.
+    """
+    inline = inline_counted_claims()
+    assert not inline, ('a suite states how many things it covers as a list the reading holds, not '
+                        f'as a sentence the figure runs on into: {inline}')
 
 
 def suite_docstring(body: str) -> str:
@@ -552,6 +613,29 @@ def test_a_counted_list_reformatted_away_is_read_as_a_figure_standing_against_no
         'Two properties are covered:\nThe first, and the second.'))
     assert counted is not None
     assert (counted.count, counted.items) == (2, ())
+
+
+def test_a_count_stated_inline_is_read_as_the_claim_it_makes():
+    claim = counted_claim_inline(suite_docstring(
+        'Three units are covered: `a.py`, the one every bundle ships, and the two helpers of\n'
+        '`b.py` that wire it in.'))
+    assert claim == ('Three units are covered: `a.py`, the one every bundle ships, and the two '
+                     'helpers of')
+
+
+def test_a_count_stated_inline_opens_no_list_for_the_reading_that_holds_lists():
+    assert counted_coverage(
+        suite_docstring('Three units are covered: the first, second, third.')) is None
+
+
+def test_a_counted_list_is_not_read_as_a_count_stated_inline():
+    assert counted_claim_inline(suite_docstring(
+        'Two properties are covered:\n  - the first;\n  - and the second.')) is None
+
+
+def test_a_sentence_stating_no_figure_is_not_read_as_a_count_stated_inline():
+    assert counted_claim_inline(suite_docstring(
+        'Both routes are covered: the first, and the second.')) is None
 
 
 def test_documents_name_helpers_the_modules_they_quote_still_define():
